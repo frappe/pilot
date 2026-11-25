@@ -18,7 +18,8 @@ def run(benches_root: Path) -> None:
         if not (bench_dir / "bench.toml").is_file() or is_applied(bench_dir, PATCH_NAME):
             continue
         config = BenchConfig.read(bench_dir)
-        if config.db_type == "mariadb" and not config.mariadb.existing:
+        # A server on another host is sized there. A host that moved to one may still hold its old local data.
+        if config.db_type == "mariadb" and not (config.mariadb.existing or config.mariadb.remote):
             manager = MariaDBManager(config.mariadb)
             if manager.is_provisioned():
                 manager.memory.install_existing()
