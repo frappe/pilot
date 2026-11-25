@@ -255,7 +255,8 @@ class Monitor:
             if not isinstance(database, MariaDB) or not database.is_slow_log_enabled():
                 return
             log = SlowQueryLog(self.slow_query_log_path)
-            log.append(database.get_new_slow_queries(since=log.watermark()))
+            rows, log_size_bytes = database.get_new_slow_queries(log.watermark(), log.log_size_bytes)
+            log.append(rows, log_size_bytes)
         except Exception:
             return
 

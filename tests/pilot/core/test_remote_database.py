@@ -7,7 +7,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pilot.config import MariaDBConfig
-from pilot.core.database import make_database
+from pilot.core.database import QueryResult, make_database
+from pilot.core.database.engines.mariadb import SLOW_LOG_COLLECT_BYTES, SLOW_LOG_OVERLAP_BYTES
 from pilot.core.database.engines.remote_mariadb import RemoteMariaDB
 from pilot.exceptions import DatabaseError
 from tests.pilot.core.test_slow_log import LOG
@@ -87,11 +88,80 @@ def test_free_disk_comes_from_the_agent(answer: object, free_bytes: int | None) 
     assert _database(agent).get_free_disk_bytes() == free_bytes
 
 
-def test_local_files_still_resolve_against_the_data_directory(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("host", "size_bytes"),
+    [
+        pytest.param("localhost", 7, id="local-server"),
+        # An external server's files are on its own host, even when this host has a file of the same name.
+        pytest.param("10.0.0.5", 0, id="other-host"),
+    ],
+)
+def test_local_files_still_resolve_against_the_data_directory(
+    tmp_path: Path, host: str, size_bytes: int
+) -> None:
     from pilot.core.database.engines.mariadb import MariaDB
 
     (tmp_path / "mysql-bin.index").write_text("x" * 7)
-    database = MariaDB("localhost", 3306, "root", "", "")
+    database = MariaDB(host, 3306, "root", "", "")
     database.get_scalar = {"SELECT @@log_bin_index": "mysql-bin.index", "SELECT @@datadir": str(tmp_path)}.get  # type: ignore[method-assign]
 
-    assert database._variable_file_size("@@log_bin_index") == 7
+    assert database._variable_file_size("@@log_bin_index") == size_bytes
+
+
+def _agent_with_file(size_bytes: int, **state: object) -> MagicMock:
+    """An agent that sends the file's state for a stat and LOG for a tail."""
+    agent = MagicMock()
+    agent.get_file.side_effect = lambda path, tail_bytes=0: (
+        {"exists": True, "size_bytes": size_bytes, "text": LOG if tail_bytes else "", **state}
+    )
+    return agent
+
+
+@pytest.mark.parametrize(
+    ("previous_size", "size", "tail_bytes"),
+    [
+        pytest.param(5000, 5000, None, id="unchanged-reads-nothing"),
+        pytest.param(5000, 9000, 4000 + SLOW_LOG_OVERLAP_BYTES, id="grown-reads-the-growth-with-overlap"),
+        pytest.param(0, 50 * 1024**2, SLOW_LOG_COLLECT_BYTES, id="first-read-is-capped"),
+        pytest.param(9000, 5000, SLOW_LOG_COLLECT_BYTES, id="truncated-is-read-fresh"),
+    ],
+)
+def test_the_monitor_reads_only_what_the_slow_log_grew_by(
+    previous_size: int, size: int, tail_bytes: int | None
+) -> None:
+    agent = _agent_with_file(size)
+
+    rows, log_size_bytes = _database(agent).get_new_slow_queries(None, previous_size)
+
+    # One stat answers both whether the file exists and its size.
+    stats = [call for call in agent.get_file.call_args_list if not call.kwargs.get("tail_bytes")]
+    tails = [
+        call.kwargs["tail_bytes"] for call in agent.get_file.call_args_list if call.kwargs.get("tail_bytes")
+    ]
+    assert (len(stats), tails, log_size_bytes) == (1, [tail_bytes] if tail_bytes else [], size)
+    assert len(rows) == (3 if tail_bytes else 0)
+
+
+@pytest.mark.parametrize(
+    ("state", "modified_ms"),
+    [
+        pytest.param({"modified_ms": 1794489601000}, 1794489601000, id="sent-by-the-agent"),
+        pytest.param({}, None, id="older-agent-sends-none"),
+    ],
+)
+def test_binlog_times_come_from_the_database_vm(tmp_path: Path, state: dict, modified_ms: int | None) -> None:
+    """A host moved with --migrate keeps its old data directory, with binlogs of the same names."""
+    (tmp_path / "mysql-bin.000001").write_bytes(b"x")
+    agent = _agent_with_file(4096, **state)
+    database = _database(agent)
+    database.get_scalar = {
+        "SELECT @@log_bin": 1,
+        "SELECT @@log_bin_basename": str(tmp_path / "mysql-bin"),
+    }.get  # type: ignore[method-assign]
+    logs = QueryResult(columns=["Log_name", "File_size"], rows=[["mysql-bin.000001", 4096]], duration_ms=0)
+
+    with patch.object(RemoteMariaDB, "execute", return_value=logs):
+        files = database.get_binlog_files()
+
+    assert [(file.name, file.modified_ms) for file in files] == [("mysql-bin.000001", modified_ms)]
+    agent.get_file.assert_called_once_with(str(tmp_path / "mysql-bin.000001"))

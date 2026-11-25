@@ -172,7 +172,7 @@ const binlogRows = computed(() =>
   binlogs.value.map((file, index) => ({
     number: index + 1,
     name: file.name,
-    date: relativeTime(file.modified_ms ?? 0),
+    date: file.modified_ms == null ? '—' : relativeTime(file.modified_ms),
     size: formatBytes(file.size_bytes),
     index,
     isActive: index === binlogs.value.length - 1,

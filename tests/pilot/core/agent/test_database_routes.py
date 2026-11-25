@@ -36,8 +36,9 @@ def test_server_files_are_read_and_other_files_refused(manager) -> None:
     outside = manager.data_dir / ".." / ".." / "config" / "my.cnf"
     refused = client.get("/database/files", params={"path": str(outside)})
 
-    assert log == {"exists": True, "size_bytes": 11, "text": "last\n"}
-    assert missing == {"exists": False, "size_bytes": 0, "text": ""}
+    modified_ms = int(manager.error_log_path.stat().st_mtime * 1000)
+    assert log == {"exists": True, "size_bytes": 11, "modified_ms": modified_ms, "text": "last\n"}
+    assert missing == {"exists": False, "size_bytes": 0, "modified_ms": None, "text": ""}
     assert refused.status_code == 422
 
 

@@ -52,7 +52,8 @@ class DatabaseAgentClient:
         self.request("POST", f"/service/{action}", timeout=timeout)
 
     def get_file(self, path: str, tail_bytes: int = 0) -> dict[str, Any]:
-        """Whether a server file exists, its size, and its last `tail_bytes` as text."""
+        """Whether a server file exists, its size, its modification time, and its last `tail_bytes` as text. An
+        older agent sends no modification time."""
         query = urllib.parse.urlencode({"path": path, "tail_bytes": tail_bytes})
         return self.request("GET", f"/files?{query}")
 

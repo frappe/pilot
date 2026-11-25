@@ -381,6 +381,22 @@ def test_an_unreachable_or_older_agent_is_skipped(tmp_path: Path, error: Excepti
     assert _last_record(monitor.db_log_path)["total_ram_bytes"] is None
 
 
+def test_slow_queries_are_collected_from_the_log_size_of_the_previous_tick(tmp_path: Path) -> None:
+    """Each tick has a new monitor and engine, so the size lives with the collected queries."""
+    from pilot.core.database.engines import MariaDB
+
+    monitor = _database_monitor(tmp_path, remote=True)
+    database = MagicMock(spec=MariaDB)
+    database.is_slow_log_enabled.return_value = True
+    database.get_new_slow_queries.side_effect = [([], 4096), ([], 4096)]
+
+    with patch("pilot.core.database.make_database", return_value=database):
+        monitor.collect_slow_queries()
+        monitor.collect_slow_queries()
+
+    assert [call.args for call in database.get_new_slow_queries.call_args_list] == [(None, 0), (None, 4096)]
+
+
 def _alerting_monitor(tmp_path: Path, **limits: int) -> Monitor:
     bench = _make_bench(tmp_path / "my-bench")
     for name, value in {

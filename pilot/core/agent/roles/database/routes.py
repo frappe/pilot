@@ -71,6 +71,7 @@ class DatabaseRole(AgentRole):
         return {
             "exists": exists,
             "size_bytes": file.size_bytes,
+            "modified_ms": file.modified_ms,
             "text": file.read_tail(min(tail_bytes, self.max_tail_bytes)) if exists and tail_bytes > 0 else "",
         }
 

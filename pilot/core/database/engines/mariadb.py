@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 import re
 import time
 from collections.abc import Sequence
@@ -26,7 +25,6 @@ from pilot.core.database.deadlocks import DeadlockLog, DeadlockReport
 from pilot.core.database.engines.helpers import (
     DEFAULT_CONNECT_TIMEOUT,
     MAX_ROWS,
-    file_modified_ms,
     is_local_host,
     rows_as_dicts,
     validated_process_id,
@@ -39,6 +37,9 @@ from pilot.exceptions import DatabaseConnectError, DatabaseError
 
 # The monitor collects every minute, so a short tail holds everything new.
 SLOW_LOG_COLLECT_BYTES = 2 * 1024 * 1024
+# Read again before the previous end of the slow log, so an entry that was half written then is read whole. The
+# parser drops an entry cut at the start of a tail.
+SLOW_LOG_OVERLAP_BYTES = 64 * 1024
 
 
 class MariaDB(Database):
@@ -204,13 +205,24 @@ class MariaDB(Database):
         queries = SlowLogFile(log).get_top_queries(database, limit)
         return SlowQueryReport(str(log.path), enabled, long_query_time, queries)
 
-    def get_new_slow_queries(self, since: tuple[str, str, int] | None) -> list[dict]:
-        """Slow log rows after `since`, from the log file when the server writes one, else mysql.slow_log."""
+    def get_new_slow_queries(
+        self, since: tuple[str, str, int] | None, log_size_bytes: int = 0
+    ) -> tuple[list[dict], int]:
+        """Slow log rows after `since`, and the log file's size now (0 for mysql.slow_log). Rows come from the
+        log file when the server writes one, else mysql.slow_log. `log_size_bytes` is the file's size at the
+        previous read: a file of that size is not read, a larger one only from a little before that size."""
         log = self.get_slow_log_file()
         if log is None:
-            return self.scan_slow_queries(since=since)
-        rows = [entry.to_row() for entry in SlowLogFile(log).get_entries(SLOW_LOG_COLLECT_BYTES)]
-        return [row for row in rows if since is None or slow_row_key(row) > since]
+            return self.scan_slow_queries(since=since), 0
+        size_bytes = log.size_bytes
+        if size_bytes == log_size_bytes:
+            return [], size_bytes
+        # A smaller file was rotated or truncated, so its whole tail is new.
+        tail_bytes = SLOW_LOG_COLLECT_BYTES
+        if size_bytes > log_size_bytes:
+            tail_bytes = min(size_bytes - log_size_bytes + SLOW_LOG_OVERLAP_BYTES, SLOW_LOG_COLLECT_BYTES)
+        rows = [entry.to_row() for entry in SlowLogFile(log).get_entries(tail_bytes)]
+        return [row for row in rows if since is None or slow_row_key(row) > since], size_bytes
 
     def get_slow_log_file(self) -> LogFile | None:
         """The slow log file, or None when it is not written to a file Pilot can read."""
@@ -391,14 +403,17 @@ class MariaDB(Database):
         """None when errors go to stderr (the journal) or the file is out of reach."""
         return self.get_log_file("@@log_error")
 
+    @property
+    def has_server_files(self) -> bool:
+        """Whether Pilot can read the server's files: only when it runs on this host."""
+        return is_local_host(self._host, self._socket)
+
     def get_log_file(self, variable: str) -> LogFile | None:
-        """The readable file a log variable names, on this host only."""
-        if not is_local_host(self._host, self._socket):
+        """The readable file a log variable names, or None when it is unset, missing or out of reach."""
+        if not self.has_server_files or (path := self.get_variable_path(variable)) is None:
             return None
-        path = self.get_variable_path(variable)
-        if path is None or not path.is_file() or not os.access(path, os.R_OK):
-            return None
-        return self.open_server_file(path)
+        file = self.open_server_file(path)
+        return file if file.is_readable else None
 
     def get_variable_path(self, variable: str) -> Path | None:
         """The path a file variable names, resolved against the data directory, or None when unset."""
@@ -446,31 +461,28 @@ class MariaDB(Database):
 
     def get_binlog_status(self) -> BinlogStatus:
         """Whether binary logging is on, with the file count and size."""
-        files = self.get_binlog_files()
-        if not files:
-            return BinlogStatus(enabled=False, file_count=0, size_bytes=0)
-        return BinlogStatus(
-            enabled=True,
-            file_count=len(files),
-            size_bytes=sum(file.size_bytes for file in files),
-        )
+        sizes = self.get_binlog_sizes()
+        return BinlogStatus(enabled=bool(sizes), file_count=len(sizes), size_bytes=sum(sizes.values()))
 
-    def get_binlog_files(self) -> list[BinlogFile]:
-        """An enabled binlog always has at least one file (the active one),
-        so an empty list doubles as "binlog is off"."""
+    def get_binlog_sizes(self) -> dict[str, int]:
+        """The size of each binlog file, oldest first. An enabled binlog always has at least one file (the
+        active one), so an empty dict doubles as "binlog is off"."""
         if not int(self.get_scalar("SELECT @@log_bin")):
-            return []
-        directory = Path(str(self.get_scalar("SELECT @@log_bin_basename"))).parent
+            return {}
         logs = self.execute("SHOW BINARY LOGS")
         name_column = logs.columns.index("Log_name")
         size_column = logs.columns.index("File_size")
+        return {row[name_column]: int(row[size_column]) for row in logs.rows}
+
+    def get_binlog_files(self) -> list[BinlogFile]:
+        """The binlog files with their sizes and, where the server's files can be read, their times."""
+        sizes = self.get_binlog_sizes()
+        if not sizes or not self.has_server_files:
+            return [BinlogFile(name, size_bytes, None) for name, size_bytes in sizes.items()]
+        directory = Path(str(self.get_scalar("SELECT @@log_bin_basename"))).parent
         return [
-            BinlogFile(
-                name=row[name_column],
-                size_bytes=int(row[size_column]),
-                modified_ms=file_modified_ms(directory / row[name_column]),
-            )
-            for row in logs.rows
+            BinlogFile(name, size_bytes, self.open_server_file(directory / name).modified_ms)
+            for name, size_bytes in sizes.items()
         ]
 
     def purge_binlogs(self, up_to: str) -> None:
@@ -478,8 +490,7 @@ class MariaDB(Database):
 
         PURGE is server-managed: it refuses the active file and updates the
         binlog index, so it is safe where deleting files on disk is not."""
-        names = [file.name for file in self.get_binlog_files()]
-        if up_to not in names:
+        if up_to not in self.get_binlog_sizes():
             raise DatabaseError(f"Unknown binlog file: {up_to}")
         self.execute(f"PURGE BINARY LOGS TO '{up_to}'", read_only=False)
 
@@ -519,8 +530,9 @@ class MariaDB(Database):
     def _variable_file_size(self, variable: str) -> int:
         """Size of the file a system variable points at. Unset variables and
         unreadable paths both mean "nothing to count here"."""
-        path = self.get_variable_path(variable)
-        return self.open_server_file(path).size_bytes if path else 0
+        if not self.has_server_files or (path := self.get_variable_path(variable)) is None:
+            return 0
+        return self.open_server_file(path).size_bytes
 
     def get_status_value(self, variable: str) -> int:
         """One global status value; raise for an unknown one."""

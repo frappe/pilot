@@ -78,12 +78,17 @@ class SlowQueryLog:
         watermark = self._read_all().get("watermark")
         return (watermark["time"], watermark["sql_text"], watermark["thread_id"]) if watermark else None
 
+    @property
+    def log_size_bytes(self) -> int:
+        """The size of the server's slow log file when it was last read, 0 before the first read."""
+        return self._read_all().get("log_size_bytes", 0)
+
     def records(self) -> list[dict]:
         """The saved slow query records."""
         return self._read_all().get("records", [])
 
-    def append(self, rows: list[dict]) -> None:
-        """Add new rows, skipping ones already saved."""
+    def append(self, rows: list[dict], log_size_bytes: int = 0) -> None:
+        """Add new rows, skipping ones already saved, and the size of the slow log file they were read from."""
         data = self._read_all()
         existing = data.get("records", [])
         # Defense-in-depth: two rows can share the exact keyset cursor value
@@ -112,11 +117,13 @@ class SlowQueryLog:
                 "query_time": seconds,
                 "fp": fp,
             })
-        if not new_records and watermark == data.get("watermark"):
+        is_unchanged = watermark == data.get("watermark") and log_size_bytes == data.get("log_size_bytes", 0)
+        if not new_records and is_unchanged:
             return
         records = existing + new_records
         records.sort(key=lambda r: r["time"])
-        self.path.write_text(json.dumps({"watermark": watermark, "records": records[-MAX_RECORDS:]}))
+        position = {"watermark": watermark, "log_size_bytes": log_size_bytes}
+        self.path.write_text(json.dumps({**position, "records": records[-MAX_RECORDS:]}))
 
     def _read_all(self) -> dict:
         """The saved data, or an empty dict."""

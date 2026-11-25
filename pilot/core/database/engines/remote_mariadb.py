@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pilot.core.agent.roles.database.client import DatabaseAgentClient
 from pilot.core.database.engines.mariadb import MariaDB
-from pilot.core.database.log_file import LogFile, RemoteLogFile
+from pilot.core.database.log_file import RemoteLogFile
 from pilot.exceptions import DatabaseError
 
 
@@ -15,12 +15,10 @@ class RemoteMariaDB(MariaDB):
         super().__init__(*args, **kwargs)
         self.agent = agent
 
-    def get_log_file(self, variable: str) -> LogFile | None:
-        """The file a log variable names on the database VM, or None when it is unset or missing."""
-        path = self.get_variable_path(variable)
-        if path is None or not (file := self.open_server_file(path)).exists:
-            return None
-        return file
+    @property
+    def has_server_files(self) -> bool:
+        """The agent reads the server's files on the database VM."""
+        return True
 
     def open_server_file(self, path: Path) -> RemoteLogFile:
         """A file on the database VM."""

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from pilot.core.database.base import QueryResult
 from pilot.exceptions import DatabaseError
 
@@ -27,14 +25,6 @@ def validated_process_id(process_id: int) -> int:
     if process_id <= 0:
         raise DatabaseError(f"Process id must be positive, got {process_id}")
     return process_id
-
-
-def file_modified_ms(path: Path) -> int | None:
-    """Best-effort: the server may be remote or its datadir unreadable."""
-    try:
-        return int(path.stat().st_mtime * 1000)
-    except OSError:
-        return None
 
 
 def is_local_host(host: str, socket: str | None = None) -> bool:
