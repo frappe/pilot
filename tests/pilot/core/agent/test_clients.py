@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import http.client
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -19,6 +20,29 @@ def _answers(*answers):
     agent = AgentClient("fdaa:1:2::9", 7781, TOKEN)
     agent.pilot_update_poll_interval = 0
     return agent, patch.object(AgentClient, "request", side_effect=answers)
+
+
+def _web_page() -> MagicMock:
+    """A response whose body is a web server's page, not the agent's JSON."""
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = b"<html>Welcome to nginx</html>"
+    return response
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param({"return_value": _web_page()}, id="web-server"),
+        # MariaDB on 3306 greets with its own protocol, which is no HTTP status line.
+        pytest.param({"side_effect": http.client.BadStatusLine("\x00\x00\x00\n11.8")}, id="not-http"),
+    ],
+)
+def test_another_service_on_the_agents_port_is_named_not_parsed(answer: dict) -> None:
+    with (
+        patch("pilot.core.agent.client.urllib.request.urlopen", **answer),
+        pytest.raises(AgentError, match="Port 7781 on fdaa:1:2::9 answered, but not as a Pilot agent"),
+    ):
+        AgentClient("fdaa:1:2::9", 7781, TOKEN).get_health()
 
 
 def test_the_app_vm_waits_for_the_update_through_the_agent_restart() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -51,6 +52,10 @@ class AgentClient:
             ) from exc
         except (urllib.error.URLError, OSError) as exc:
             raise AgentError(f"Pilot cannot reach the Pilot agent on {self.host}: {exc}") from exc
+        except (ValueError, http.client.HTTPException) as exc:
+            raise AgentError(
+                f"Port {self.port} on {self.host} answered, but not as a Pilot agent. Check the agent's port."
+            ) from exc
 
     def get_health(self) -> dict[str, Any]:
         """The VM's state and the health of each of its roles; raise when the agent speaks another API version."""

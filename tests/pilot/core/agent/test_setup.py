@@ -59,6 +59,34 @@ def test_a_second_run_keeps_the_server_password_and_changes_the_token(root: Path
     assert CommonConfig.read(root / "benches").mariadb.root_password == password
 
 
+def test_a_second_run_refuses_another_port_before_any_step(root: Path, steps) -> None:
+    """The option file keeps the first port, so a new one in the config would only apply at a later resize."""
+    DatabaseServerSetup("fdaa:1:2::7", port=3307).run()
+    steps.reset_mock()
+
+    with pytest.raises(BenchError, match="already listens on port 3307"):
+        DatabaseServerSetup("fdaa:1:2::7").run()
+
+    assert steps.mock_calls == []
+    assert CommonConfig.read(root / "benches").mariadb.port == 3307
+
+
+@pytest.mark.parametrize(
+    ("client_address", "address"),
+    [
+        pytest.param("fdaa:1:2::7", "::", id="ipv6"),
+        pytest.param("10.0.0.7", "0.0.0.0", id="ipv4"),
+    ],
+)
+def test_the_agent_listens_on_the_address_family_of_the_app_vm(
+    root: Path, steps, client_address: str, address: str
+) -> None:
+    """A socket on `::` takes only IPv6, so an IPv4 app VM could never reach the agent."""
+    DatabaseServerSetup(client_address).run()
+
+    assert CommonConfig.read(root / "benches").agent.address == address
+
+
 @pytest.mark.parametrize(
     ("client_address", "benches", "message"),
     [

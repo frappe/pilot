@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import subprocess
 from unittest.mock import patch
 
+from pilot.core.agent.roles.database.routes import DatabaseRole
 from pilot.managers.database.dedicated_mariadb import DedicatedMariaDBManager
 from tests.pilot.core.agent.testing import APP_VM, make_client
 
@@ -39,6 +41,18 @@ def test_server_files_are_read_and_other_files_refused(manager) -> None:
     assert refused.status_code == 422
 
 
+def test_a_file_tail_is_capped_whatever_the_caller_asks(manager) -> None:
+    """Any file of the data directory may be read, so the caller must not set how much of it loads."""
+    manager.error_log_path.write_text("first\nlast\n")
+
+    with patch.object(DatabaseRole, "max_tail_bytes", 5):
+        log = make_client().get(
+            "/database/files", params={"path": str(manager.error_log_path), "tail_bytes": 10**12}
+        )
+
+    assert log.json()["text"] == "last\n"
+
+
 def test_the_admin_account_is_granted_to_the_callers_address(manager) -> None:
     with patch.object(DedicatedMariaDBManager, "_run_sql_as_superuser") as run_sql:
         response = make_client().post(
@@ -49,6 +63,29 @@ def test_the_admin_account_is_granted_to_the_callers_address(manager) -> None:
     assert (
         f"CREATE USER IF NOT EXISTS 'pilot'@'{APP_VM}' IDENTIFIED BY 'secret';" in run_sql.call_args.args[0]
     )
+
+
+def test_a_refused_admin_account_reaches_the_app_vm_with_the_clients_reason(manager) -> None:
+    """A stopped server fails the superuser login. The app VM must see why, not a bare status."""
+    error = subprocess.CalledProcessError(1, ["mariadb"], stderr="ERROR 2002 (HY000): Can't connect\n")
+    with patch("pilot.managers.database.mariadb.subprocess.run", side_effect=error):
+        response = make_client().post(
+            "/database/accounts/admin", json={"user": "pilot", "password": "secret"}
+        )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "MariaDB refused Pilot's superuser SQL: ERROR 2002 (HY000): Can't connect"
+    }
+
+
+def test_an_unexpected_failure_reaches_the_app_vm_with_its_name(manager) -> None:
+    failure = subprocess.TimeoutExpired(["systemctl", "is-active"], 5)
+    with patch.object(DedicatedMariaDBManager, "is_running", side_effect=failure):
+        response = make_client(raise_server_exceptions=False).get("/health")
+
+    assert response.status_code == 500
+    assert response.json()["detail"].startswith("TimeoutExpired: ")
 
 
 def test_the_dedicated_server_listens_on_the_network_sized_for_the_whole_vm(manager) -> None:

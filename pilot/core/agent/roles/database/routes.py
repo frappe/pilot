@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from pilot.config.common import CommonConfig
 from pilot.core.agent.auth import ClientAddress
 from pilot.core.agent.roles import AgentRole
+from pilot.core.database.slow_log import TAIL_BYTES
 from pilot.managers.database.dedicated_mariadb import DedicatedMariaDBManager
 
 
@@ -24,6 +25,9 @@ class DatabaseRole(AgentRole):
     """This VM's MariaDB: fixed operations on it for the app VM's Pilot, and nothing else."""
 
     name = "database"
+    # The longest tail Pilot reads, for the slow query and deadlock reports. A caller cannot make the agent
+    # load more of a file into memory.
+    max_tail_bytes = TAIL_BYTES
 
     @classmethod
     def is_enabled(cls, config: CommonConfig) -> bool:
@@ -67,7 +71,7 @@ class DatabaseRole(AgentRole):
         return {
             "exists": exists,
             "size_bytes": file.size_bytes,
-            "text": file.read_tail(tail_bytes) if exists and tail_bytes > 0 else "",
+            "text": file.read_tail(min(tail_bytes, self.max_tail_bytes)) if exists and tail_bytes > 0 else "",
         }
 
     def get_disk(self) -> dict:

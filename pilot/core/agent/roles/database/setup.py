@@ -31,11 +31,19 @@ class DatabaseServerSetup:
         return self.agent.run(on_progress)
 
     def check(self) -> None:
-        """Refuse a client that is not an address, or a VM that already runs benches."""
+        """Refuse a client that is not an address, a VM that already runs benches, or another port for a
+        server that is set up. A second run writes no option file, so the server would keep its port until
+        a resize rewrote the file and moved it away from the app VM."""
         self.agent.check()
         if benches := [path.name for path, _ in Server().benches.iter_configs()]:
             raise BenchError(
                 f"This VM runs benches ({', '.join(benches)}), so it cannot be a database server."
+            )
+        mariadb = CommonConfig.read(Server().benches_dir).mariadb
+        if mariadb.dedicated and mariadb.port != self.port:
+            raise BenchError(
+                f"MariaDB on this VM already listens on port {mariadb.port}. "
+                f"Run the command with --port {mariadb.port}."
             )
 
     def save(self) -> MariaDBConfig:

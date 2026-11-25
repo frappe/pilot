@@ -49,10 +49,17 @@ class AgentSetup:
         benches_dir.mkdir(parents=True, exist_ok=True)
         with CommonConfig.open(benches_dir) as common:
             common.agent = AgentConfig(
+                address=self.listen_address,
                 port=self.port,
                 token_hash=hashlib.sha256(token.encode()).hexdigest(),
                 client_address=self.client_address,
             )
+
+    @property
+    def listen_address(self) -> str:
+        """Every address of the app VM's address family. The agent's socket takes one family, so `::` would
+        refuse an IPv4 app VM."""
+        return "::" if ipaddress.ip_address(self.client_address).version == 6 else "0.0.0.0"
 
     def get_unit(self) -> str:
         """The agent's user unit. It runs in the admin venv, which has its web server."""

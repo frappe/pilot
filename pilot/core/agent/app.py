@@ -50,12 +50,18 @@ def refused(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": str(exc)}, status_code=422)
 
 
+def failed(request: Request, exc: Exception) -> JSONResponse:
+    """A failure Pilot did not expect, named for the app VM. Its traceback is in this VM's agent log."""
+    return JSONResponse({"detail": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+
 def create_app(config: CommonConfig) -> FastAPI:
     """The Pilot agent: fixed operations on this VM for the app VM's Pilot, one group per role, and nothing else."""
     app = FastAPI(title="Pilot agent", dependencies=[Depends(authorize)], openapi_url=None)
     app.state.agent_config = config.agent
     app.state.roles = [role(config) for role in ROLES if role.is_enabled(config)]
     app.add_exception_handler(BenchError, refused)
+    app.add_exception_handler(Exception, failed)
     app.include_router(router)
     for role in app.state.roles:
         app.include_router(role.router, prefix=f"/{role.name}")
