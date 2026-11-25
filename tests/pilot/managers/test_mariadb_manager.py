@@ -1618,18 +1618,64 @@ def test_removing_the_local_server_stops_it_and_deletes_its_units_and_data(tmp_p
         patch.object(MariaDBManager, "user_unit_dir", new_callable=PropertyMock, return_value=units),
         patch.object(MariaDBManager, "state_dir", new_callable=PropertyMock, return_value=state),
         patch(f"{MODULE}.HostPlatform") as platform,
+        patch("pilot.managers.database.base.HostPlatform", platform),
         patch(f"{MODULE}.subprocess.run") as run,
         patch(f"{MODULE}.run_command") as run_command,
     ):
         platform.return_value.is_macos = False
+        run.return_value.returncode = 3
         manager.remove_local_server()
 
-    assert run.call_args.args[0][-4:] == [
-        "disable",
-        "--now",
-        "pilot-mariadb.service",
-        "pilot-mariadb-sizing.service",
+    # One call for each unit, so a missing sizing unit does not keep the server running.
+    assert [call.args[0][-3:] for call in run.call_args_list] == [
+        ["disable", "--now", "pilot-mariadb.service"],
+        ["disable", "--now", "pilot-mariadb-sizing.service"],
+        ["--user", "is-active", "pilot-mariadb.service"],
     ]
     assert run_command.call_args.args[0][-1] == "daemon-reload"
     assert list(units.iterdir()) == []
     assert not state.exists()
+
+
+def test_a_local_server_that_does_not_stop_keeps_its_units_and_data(tmp_path) -> None:
+    """Deleting the unit and the data directory of a running server would orphan it."""
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "pilot-mariadb.service").write_text("[Unit]\n")
+    state = tmp_path / "databases" / "mariadb"
+    (state / "data").mkdir(parents=True)
+    manager = _manager()
+
+    with (
+        patch.object(MariaDBManager, "user_unit_dir", new_callable=PropertyMock, return_value=units),
+        patch.object(MariaDBManager, "state_dir", new_callable=PropertyMock, return_value=state),
+        patch(f"{MODULE}.HostPlatform") as platform,
+        patch("pilot.managers.database.base.HostPlatform", platform),
+        patch(f"{MODULE}.subprocess.run") as run,
+        patch(f"{MODULE}.run_command") as run_command,
+        pytest.raises(DatabaseError, match="did not stop"),
+    ):
+        platform.return_value.is_macos = False
+        # `systemctl is-active` exits 0 for a running unit.
+        run.return_value.returncode = 0
+        manager.remove_local_server()
+
+    run_command.assert_not_called()
+    assert (units / "pilot-mariadb.service").exists()
+    assert (state / "data").is_dir()
+
+
+def test_macos_has_no_local_server_of_pilots_to_remove(tmp_path) -> None:
+    """Homebrew owns the server there, so a host that moved to a remote server leaves it alone."""
+    manager = _manager()
+
+    with (
+        patch(f"{MODULE}.HostPlatform") as platform,
+        patch(f"{MODULE}.subprocess.run") as run,
+        patch(f"{MODULE}.run_command") as run_command,
+    ):
+        platform.return_value.is_macos = True
+        manager.remove_local_server()
+
+    run.assert_not_called()
+    run_command.assert_not_called()

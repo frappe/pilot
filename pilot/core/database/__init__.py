@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pilot.core.database.base import (
     BinlogFile,
@@ -67,7 +67,7 @@ def make_database(config: "BenchConfig") -> Database:
             database="",
         )
     mariadb = config.mariadb
-    settings = dict(
+    settings: dict[str, Any] = dict(
         host=mariadb.host,
         port=mariadb.port,
         user=mariadb.admin_user,

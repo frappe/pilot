@@ -200,18 +200,27 @@ class MariaDBManager(UserOwnedDBManager):
 
     def remove_local_server(self, keep_data: bool = False) -> None:
         """Stop Pilot's own server on this host and delete its units, after the host moved away from it.
-        Its option files and data stay in `state_dir` with `keep_data`, so the host can go back to it."""
+        Its option files and data stay in `state_dir` with `keep_data`, so the host can go back to it.
+        Raise before anything is deleted when the server does not stop."""
         if HostPlatform().is_macos:
-            raise DatabaseError("Pilot does not run its own MariaDB on macOS.")
+            # Homebrew's server is not Pilot's to remove.
+            return
         env = self._systemctl_env()
         sizing_unit = self.user_unit_dir / "pilot-mariadb-sizing.service"
-        # A unit that was never installed makes systemctl fail, and there is nothing to stop.
-        subprocess.run(
-            self._systemctl("disable", "--now", self._UNIT_NAME, sizing_unit.name),
-            env=env,
-            capture_output=True,
-            timeout=self.admin_sql_timeout,
-        )
+        # A unit that was never installed makes systemctl fail, and there is nothing to stop. One call for
+        # each unit, so a missing one does not keep the other running.
+        for unit in (self._UNIT_NAME, sizing_unit.name):
+            subprocess.run(
+                self._systemctl("disable", "--now", unit),
+                env=env,
+                capture_output=True,
+                timeout=self.admin_sql_timeout,
+            )
+        if self.is_running():
+            raise DatabaseError(
+                "Pilot's local MariaDB server did not stop, so its units and data are left in place. "
+                f"Stop {self._UNIT_NAME}, then remove them by hand."
+            )
         self.unit_path.unlink(missing_ok=True)
         sizing_unit.unlink(missing_ok=True)
         shutil.rmtree(self.memory.limits_path.parent, ignore_errors=True)
@@ -1312,13 +1321,16 @@ class MariaDBManager(UserOwnedDBManager):
         return "\n".join(statements)
 
     def _run_sql_as_superuser(self, sql: str) -> None:
-        """Run SQL as the database superuser."""
+        """Run SQL as the database superuser; raise DatabaseError with the client's reason."""
         cmd = ["mariadb"]
         if not HostPlatform().is_macos:
             # mariadb-install-db grants this OS user unix_socket admin access.
             cmd.append(f"--socket={self.socket_path}")
         # macOS uses Homebrew's default socket, not our Linux state dir.
-        subprocess.run(cmd, input=sql, text=True, check=True)
+        try:
+            subprocess.run(cmd, input=sql, text=True, check=True, capture_output=True)
+        except subprocess.CalledProcessError as error:
+            raise DatabaseError(f"MariaDB refused Pilot's superuser SQL: {error.stderr.strip()}") from error
 
     def get_admin_host(self) -> str:
         """The host part of the admin account. Pilot reaches its own server over the socket or loopback."""
