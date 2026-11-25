@@ -212,11 +212,12 @@ def migration(bench: Bench, steps, workloads):
     """A host with one MariaDB site, one SQLite site and a running production bench, against fake servers."""
     bench.config.production.enabled, bench.config.production.process_manager = True, "systemd"
     for name, config in {
+        # The connection keys come first, so a restore that moved them to the end would show.
         "site.local": {
-            "db_name": "_site",
-            "db_password": "site-secret",
             "db_host": "127.0.0.1",
             "db_port": 3310,
+            "db_name": "_site",
+            "db_password": "site-secret",
         },
         "lite.local": {"db_type": "sqlite", "db_name": "lite"},
     }.items():
@@ -464,7 +465,12 @@ def test_a_failed_switch_restores_the_host_so_the_move_can_run_again(
     with pytest.raises(BenchError, match="failed"):
         bench.setup_remote_database("fdaa:1:2::3", "token", migrate=True)
 
-    assert {path: json.loads(path.read_text()) for path in files} == before
+    after = {path: json.loads(path.read_text()) for path in files}
+    assert after == before
+    # The keys stay in their order, so a restored file differs from the old one in nothing.
+    assert {path: list(config) for path, config in after.items()} == {
+        path: list(config) for path, config in before.items()
+    }
     assert CommonConfig.read(bench.path.parent).mariadb.remote is False
     assert migration.remote.databases == {"other": {"BASE TABLE kept"}} and migration.remote.accounts == set()
     assert workloads(bench).running and workloads(other).running

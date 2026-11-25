@@ -166,8 +166,10 @@ class SiteDatabase:
         return previous
 
     def restore_connection(self, previous: dict[str, object]) -> None:
-        """Put back the connection keys that `point_site_at` replaced."""
+        """Put back the connection keys that `point_site_at` replaced, each where it is in the file."""
         with self.site.config_file.updating() as config:
             for key in CONNECTION_KEYS:
-                config.pop(key, None)
-            config.update(previous)
+                if key in previous:
+                    config[key] = previous[key]
+                else:
+                    config.pop(key, None)
