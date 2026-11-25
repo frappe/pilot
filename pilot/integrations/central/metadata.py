@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,10 @@ CONFIG_ATTRIBUTES = {
     "bench_config": "pilot-config",
     "common_site_config": "pilot-common-site-config",
 }
+
+
+class MetadataUnavailableError(CentralClientError):
+    """The metadata service did not answer, so an attribute's value is unknown."""
 
 
 def attribute_name() -> str:
@@ -91,37 +96,43 @@ class InstanceMetadata:
         return ConfigPatch(**patches)
 
     def get_object_attribute(self, name: str) -> dict[str, Any] | None:
-        """A JSON object attribute, or None when it is unset. A malformed attribute raises."""
-        raw = self.get_attribute(name)
+        """A JSON object attribute, or None when the service answers that it is unset. Raises
+        MetadataUnavailableError when the service does not answer, and CentralClientError when it is malformed."""
+        raw = self.read_attribute(name)
         return _parse_object(raw, f"Instance metadata '{name}'") if raw else None
 
     def get_attribute(self, name: str) -> str | None:
-        """A metadata attribute, or None when it cannot be read."""
-        token = self._token()
-        if not token:
+        """A metadata attribute, or None when it is unset or cannot be read."""
+        try:
+            return self.read_attribute(name) or None
+        except MetadataUnavailableError:
             return None
 
-        return self._read(
-            f"{self.base_url}/meta-data/attributes/{name}",
-            {"X-metadata-token": token},
-        )
-
-    def _token(self) -> str | None:
-        """A metadata session token, or None."""
-        return self._read(
+    def read_attribute(self, name: str) -> str:
+        """A metadata attribute, empty when it is unset. Raises MetadataUnavailableError when the service does not
+        answer."""
+        token = self._request(
             f"{self.base_url}/api/token",
             {"X-metadata-token-ttl-seconds": str(TOKEN_TTL_SECONDS)},
             method="PUT",
         )
+        if not token:
+            raise MetadataUnavailableError("The metadata service returned no session token.")
 
-    def _read(self, url: str, headers: dict[str, str], method: str = "GET") -> str | None:
-        """The response body, or None when the request fails."""
+        return self._request(f"{self.base_url}/meta-data/attributes/{name}", {"X-metadata-token": token})
+
+    def _request(self, url: str, headers: dict[str, str], method: str = "GET") -> str:
+        """The response body, empty for HTTP 404. Raises MetadataUnavailableError for any other failure."""
         request = urllib.request.Request(url, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return response.read().decode().strip() or None
-        except (OSError, ValueError):
-            return None
+                return response.read().decode().strip()
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return ""
+            raise MetadataUnavailableError(f"The metadata service returned HTTP {error.code}.") from error
+        except (OSError, ValueError) as error:
+            raise MetadataUnavailableError(f"The metadata service did not answer: {error}") from error
 
 
 def apply_central_config(
@@ -140,6 +151,15 @@ def apply_central_config(
     metadata = metadata or InstanceMetadata()
     credentials = metadata.get_credentials()
     if credentials is None:
+        return False
+
+    from pilot.integrations.central.database import CentralDatabaseAssignment
+
+    # The boot unit moves the host to its database host first. The Admin's watcher must not get ahead of it.
+    try:
+        if CentralDatabaseAssignment(bench, metadata).is_pending:
+            return False
+    except MetadataUnavailableError:
         return False
 
     config_patch = metadata.get_config_patch()

@@ -87,7 +87,7 @@ class CentralClient:
 
     def get_database_access(self) -> dict[str, Any]:
         """The database host Central created for this server: `status` is Pending, Ready or Failed, and a
-        Ready answer carries `host`, `port`, `ssh_user` and `ssh_private_key`."""
+        Ready answer carries `host`, `port`, `agent_port` and `agent_token`."""
         return self.forward("central.api.pilot.get_database_access", "GET")
 
     def is_server_access_locked(self) -> bool:

@@ -7,8 +7,9 @@ import pytest
 
 from pilot.integrations.central.client import CentralClientError
 from pilot.integrations.central.database import CentralDatabaseAssignment
-from pilot.integrations.central.metadata import InstanceMetadata
+from pilot.integrations.central.metadata import InstanceMetadata, MetadataUnavailableError
 
+UNREADABLE = MetadataUnavailableError("The metadata service did not answer: timed out")
 READY = {
     "status": "Ready",
     "host": "fdaa:1:2::3",
@@ -18,10 +19,19 @@ READY = {
 }
 
 
-def _metadata(database: str | None, credentials: list | None = None) -> MagicMock:
+def _metadata(*database: str | Exception | None, credentials: list | None = None) -> MagicMock:
+    """Each read of the database attribute takes the next answer, and the last one repeats."""
+    answers = list(database)
+
+    def read(name: str) -> dict | None:
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return json.loads(answer) if answer else None
+
     metadata = MagicMock(spec=InstanceMetadata)
     metadata.get_credentials.side_effect = credentials or [{"central_endpoint": "https://central"}]
-    metadata.get_object_attribute.side_effect = lambda name: json.loads(database) if database else None
+    metadata.get_object_attribute.side_effect = read
     return metadata
 
 
@@ -68,14 +78,44 @@ def test_a_vm_without_a_new_database_host_is_left_alone(database: str | None, re
     bench.setup_remote_database.assert_not_called()
 
 
-def test_the_flag_is_read_only_once_the_metadata_service_answers() -> None:
-    assignment = CentralDatabaseAssignment(
-        MagicMock(), _metadata('{"remote": true}', [None, None, {}]), MagicMock()
-    )
-    assignment.poll_seconds = 0
+@pytest.mark.parametrize(
+    ("credentials", "database", "assigned"),
+    [
+        pytest.param([None, None, {}], ['{"remote": true}'], True, id="waits-for-the-credential"),
+        pytest.param([{}], [UNREADABLE, UNREADABLE, '{"remote": true}'], True, id="waits-to-read-assigned"),
+        pytest.param([{}], [UNREADABLE, None], False, id="waits-to-read-unset"),
+    ],
+)
+def test_the_assignment_is_read_only_once_the_metadata_service_answers(
+    credentials: list, database: list, assigned: bool, caplog
+) -> None:
+    assignment, _, _ = _assignment(None)
+    assignment.metadata = _metadata(*database, credentials=credentials)
 
-    assert assignment.is_assigned() is True
-    assert assignment.metadata.get_credentials.call_count == 3
+    with caplog.at_level("INFO"):
+        assert assignment.is_assigned() is assigned
+
+    assert assignment.metadata.get_credentials.call_count == len(credentials)
+    assert assignment.metadata.get_object_attribute.call_count == len(database)
+    assert len(caplog.records) == database.count(UNREADABLE)
+
+
+@pytest.mark.parametrize(
+    ("database", "remote", "pending"),
+    [
+        pytest.param('{"remote": true}', False, True, id="assigned-and-not-moved"),
+        pytest.param('{"remote": true}', True, False, id="already-moved"),
+        pytest.param('{"remote": false}', False, False, id="not-assigned"),
+        pytest.param(None, False, False, id="no-attribute"),
+    ],
+)
+def test_an_assignment_is_pending_until_the_host_moves(
+    database: str | None, remote: bool, pending: bool
+) -> None:
+    assignment, _, _ = _assignment(database, remote=remote)
+
+    assert assignment.is_pending is pending
+    assignment.metadata.get_credentials.assert_not_called()
 
 
 @pytest.mark.parametrize(

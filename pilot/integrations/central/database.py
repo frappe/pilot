@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from pilot.integrations.central.client import CentralClient, CentralClientError
-from pilot.integrations.central.metadata import InstanceMetadata
+from pilot.integrations.central.metadata import InstanceMetadata, MetadataUnavailableError
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
@@ -46,10 +46,23 @@ class CentralDatabaseAssignment:
         return True
 
     def is_assigned(self) -> bool:
-        """Whether Central created this VM with its database on another host. Waits for the metadata service,
-        since an unreadable attribute must not read as "no remote database"."""
+        """Whether this host still has to move to a database host Central assigned. Reads the assignment once the
+        credential is staged, and waits while the metadata service does not answer."""
         while self.metadata.get_credentials() is None:
             time.sleep(self.poll_seconds)
+        while True:
+            try:
+                return self.is_pending
+            except MetadataUnavailableError as error:
+                logging.info("Waiting for the metadata service to report the database host: %s", error)
+                time.sleep(self.poll_seconds)
+
+    @property
+    def is_pending(self) -> bool:
+        """Whether this host still has to move to the database host Central assigned. The credential waits
+        for that move. Raises MetadataUnavailableError when the metadata service does not answer."""
+        if self.bench.config.mariadb.remote:
+            return False
         assignment = self.metadata.get_object_attribute(DATABASE_ATTRIBUTE) or {}
         return assignment.get("remote") is True
 

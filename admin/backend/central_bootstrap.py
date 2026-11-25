@@ -107,7 +107,7 @@ def tune_database(config: "BenchConfig") -> None:
 
 
 def main() -> None:
-    """Apply the Central credential at boot."""
+    """Move the host to its assigned database host, then apply the Central credential at boot."""
     parser = argparse.ArgumentParser(description="Apply this host's Central credential.")
     parser.add_argument("--bench-root", required=True, type=Path, help="Path of the bench directory.")
     args = parser.parse_args()
@@ -123,9 +123,15 @@ def main() -> None:
         return
 
     bench = Bench(config, args.bench_root)
-    CentralDatabaseAssignment(bench).apply()
+    assignment = CentralDatabaseAssignment(bench)
+    assignment.apply()
     tune_database(bench.config)
-    CentralBootstrapWatcher(args.bench_root).run_until_applied()
+
+    # Only this unit moves the host, so it applies an assignment that shows up while the credential waits.
+    watcher = CentralBootstrapWatcher(args.bench_root)
+    while not watcher.check_once():
+        assignment.apply()
+        time.sleep(watcher.interval)
     logging.info("Central bootstrap applied; this host is configured.")
 
 

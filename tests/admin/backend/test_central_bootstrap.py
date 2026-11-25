@@ -18,6 +18,7 @@ from pilot.config import BenchConfig, MariaDBConfig
 from pilot.config.common import CommonConfig
 from pilot.exceptions import ConfigError, DatabaseError
 from pilot.integrations.central import CentralClientError
+from pilot.integrations.central.metadata import MetadataUnavailableError
 from tests.admin.backend.test_jwks import _jwks_document
 from tests.pilot.integrations.test_central_client import _bench
 from tests.pilot.integrations.test_central_metadata import _ATTRIBUTE
@@ -38,12 +39,20 @@ def _awaiting_host(tmp_path: Path) -> Path:
     return bench.path
 
 
-def _staged(value: str | None):
-    """The raw attribute, so the real parsing still runs."""
-    return patch(
-        "pilot.integrations.central.metadata.InstanceMetadata.get_attribute",
-        side_effect=lambda name: value if name == "pilot-central" else None,
-    )
+def _staged(value: str | None, *database: str | Exception | None):
+    """The raw attributes, so the real parsing still runs. Each read of `pilot-database` takes the next answer,
+    and the last one repeats. An exception answer is raised."""
+    answers = list(database) or [None]
+
+    def read(name: str) -> str:
+        if name != "pilot-database":
+            return (value if name == "pilot-central" else None) or ""
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer or ""
+
+    return patch("pilot.integrations.central.metadata.InstanceMetadata.read_attribute", side_effect=read)
 
 
 def test_a_pass_without_the_attribute_keeps_waiting(tmp_path: Path) -> None:
@@ -356,27 +365,66 @@ def test_the_watcher_stops_when_another_process_bootstrapped_the_host(tmp_path: 
         assert CentralBootstrapWatcher(bench_root).check_once() is True
 
 
+@pytest.mark.parametrize(
+    "database",
+    [
+        pytest.param('{"remote": true}', id="assigned"),
+        pytest.param(MetadataUnavailableError("timed out"), id="unreadable"),
+    ],
+)
+def test_the_admin_watcher_leaves_the_credential_until_the_database_host_is_taken_over(
+    tmp_path: Path, database: str | Exception, caplog
+) -> None:
+    """Both watchers poll. Only the boot unit moves the host, so the other one must wait for it."""
+    bench_root = _awaiting_host(tmp_path)
+    watcher = CentralBootstrapWatcher(bench_root)
+
+    with _staged(json.dumps(_ATTRIBUTE), database), caplog.at_level("ERROR"):
+        assert watcher.check_once() is False
+        assert BenchConfig.read(bench_root).central.bootstrapped is False
+
+        with CommonConfig.open(bench_root.parent) as common:
+            common.mariadb = MariaDBConfig(host="fdaa::3", remote=True, agent_token="token")
+        assert watcher.check_once() is True
+
+    assert BenchConfig.read(bench_root).central.bootstrapped is True
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ("database", "is_tuned"),
+    [
+        pytest.param(['{"remote": true}'], False, id="assigned-at-first-read"),
+        pytest.param([None, '{"remote": true}'], True, id="assigned-after-first-read"),
+        pytest.param(
+            [MetadataUnavailableError("timed out"), '{"remote": true}'], False, id="first-read-fails"
+        ),
+    ],
+)
 def test_boot_run_takes_over_the_assigned_database_before_the_credential(
-    tmp_path: Path, mariadb_manager
+    tmp_path: Path, mariadb_manager, database: list, is_tuned: bool
 ) -> None:
     bench_root = _awaiting_host(tmp_path)
     order = []
 
-    def take_over(assignment) -> bool:
+    def take_over(bench, **access) -> None:
         order.append(BenchConfig.read(bench_root).central.bootstrapped)
-        remote = MariaDBConfig(host="fdaa::3", remote=True, agent_token="token")
+        remote = MariaDBConfig(host=access["host"], remote=True, agent_token=access["agent_token"])
         with CommonConfig.open(bench_root.parent) as common:
             common.mariadb = remote
-        assignment.bench.config.mariadb = remote
-        return True
+        bench.config.mariadb = remote
 
+    access = {"status": "Ready", "host": "fdaa::3", "port": 3306, "agent_port": 7781, "agent_token": "token"}
     with (
-        _staged(json.dumps(_ATTRIBUTE)),
+        _staged(json.dumps(_ATTRIBUTE), *database),
         patch("sys.argv", ["central_bootstrap", "--bench-root", str(bench_root)]),
-        patch("pilot.integrations.central.database.CentralDatabaseAssignment.apply", take_over),
+        patch("pilot.integrations.central.client.CentralClient.get_database_access", return_value=access),
+        patch("pilot.core.bench.Bench.setup_remote_database", take_over),
+        patch("pilot.integrations.central.database.time.sleep"),
+        patch("admin.backend.central_bootstrap.time.sleep"),
     ):
         main()
 
     assert order == [False]
-    mariadb_manager.for_config.assert_not_called()
+    assert mariadb_manager.for_config.called is is_tuned
     assert BenchConfig.read(bench_root).central.bootstrapped is True
