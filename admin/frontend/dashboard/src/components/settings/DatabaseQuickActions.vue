@@ -491,6 +491,11 @@ onMounted(load)
       title="Database actions only work on MariaDB that Pilot manages."
       :dismissible="false"
     />
+    <Alert
+      v-else-if="capabilities && !action('restart').available"
+      :title="action('restart').reason"
+      :dismissible="false"
+    />
 
     <template v-if="capabilities">
       <div

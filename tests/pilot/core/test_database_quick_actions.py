@@ -339,3 +339,35 @@ def test_a_memory_share_that_fails_to_apply_is_not_saved(tmp_path) -> None:
 
     assert CommonConfig.read(tmp_path).mariadb.memory_share != 0.65
     manager.tune_to_host_locked.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("healthy", "manage_binlogs"),
+    [
+        pytest.param(True, (True, ""), id="sql-reachable"),
+        pytest.param(False, (False, DatabaseQuickActions.unreachable), id="sql-unreachable"),
+    ],
+)
+def test_an_unreachable_agent_disables_only_the_actions_that_need_it(
+    healthy: bool, manage_binlogs: tuple[bool, str]
+) -> None:
+    agent_down = "Pilot cannot reach the Pilot agent on fdaa::3: Connection refused"
+    manager = _manager(healthy=healthy)
+    manager.is_installed.side_effect = DatabaseError(agent_down)
+    type(manager).host_memory_mb = host_memory = PropertyMock(return_value=4096)
+
+    with patch("pilot.managers.platform.HostPlatform.is_linux", new_callable=PropertyMock, return_value=True):
+        actions = DatabaseQuickActions(_config(remote=True), manager).capabilities()["actions"]
+
+    reasons = {name: (action["available"], action["reason"]) for name, action in actions.items()}
+    assert reasons == {
+        "restart": (False, agent_down),
+        "performance_schema": (False, agent_down),
+        "innodb_buffer_pool_size": (False, agent_down),
+        "max_connections": (False, agent_down),
+        "memory_share": (False, DatabaseQuickActions.dedicated_server),
+        "manage_binlogs": manage_binlogs,
+    }
+    # One failed agent request answers for every action, so the request waits for it once.
+    manager.is_installed.assert_called_once()
+    host_memory.assert_not_called()
