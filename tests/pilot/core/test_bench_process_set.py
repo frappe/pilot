@@ -35,6 +35,25 @@ def test_a_failed_rebuild_still_starts_the_workload(tmp_path: Path) -> None:
     manager.start_workload.assert_called_once()
 
 
+@pytest.mark.parametrize(("arguments", "starts"), [({}, True), ({"start": False}, False)])
+def test_a_rebuild_starts_the_workload_unless_told_not_to(
+    tmp_path: Path, arguments: dict, starts: bool
+) -> None:
+    bench = make_bench(tmp_path)
+    bench.config.production.enabled = True
+    manager = MagicMock()
+
+    with (
+        patch("pilot.managers.processes.local.ProcessManager.for_bench", return_value=manager),
+        patch.object(type(bench), "write_common_site_config"),
+        patch("pilot.core.bench.settings.BenchSettings.regenerate_nginx", autospec=True),
+    ):
+        BenchProduction(bench).rebuild_process_set(on_progress=lambda message: None, **arguments)
+
+    manager.install_config.assert_called_once()
+    assert manager.start_workload.called is starts
+
+
 def test_a_config_that_cannot_build_fails_the_rebuild_before_the_bench_stops(tmp_path: Path) -> None:
     bench = make_bench(tmp_path)
     bench.config.production.enabled = True

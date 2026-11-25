@@ -582,11 +582,14 @@ class Bench:
 
         BenchProduction(self).restart_processes()
 
-    def rebuild_process_set(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
-        """Reinstall the production process units for the current process set."""
+    def rebuild_process_set(
+        self, on_progress: Callable[[str], None] = lambda message: None, start: bool = True
+    ) -> None:
+        """Reinstall the production process units for the current process set. Without `start` the workload
+        stays stopped."""
         from pilot.core.bench.production import BenchProduction
 
-        BenchProduction(self).rebuild_process_set(on_progress)
+        BenchProduction(self).rebuild_process_set(on_progress, start=start)
 
     def remove_production(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Remove the production setup."""

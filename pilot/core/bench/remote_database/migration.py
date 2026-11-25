@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -10,6 +10,7 @@ from pilot.exceptions import BenchError, InsufficientDiskSpaceError
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
+    from pilot.core.site import Site
     from pilot.managers.database import MariaDBManager
     from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
     from pilot.managers.processes.local import ProcessManager
@@ -41,15 +42,19 @@ class RemoteDatabaseMigration:
         self.on_progress = on_progress
 
     @cached_property
+    def sites(self) -> list[Site]:
+        """Every site on the host, as the checks saw it."""
+        return [site for bench in self.benches for site in bench.sites()]
+
+    @cached_property
     def databases(self) -> list[SiteDatabase]:
         """The database of every site on the host that keeps it on MariaDB."""
         databases = []
-        for bench in self.benches:
-            for site in bench.sites():
-                if database := SiteDatabase.for_site(site, self.local):
-                    databases.append(database)
-                else:
-                    self.on_progress(f"Skipping {get_site_label(site)}: its database is not on MariaDB")
+        for site in self.sites:
+            if database := SiteDatabase.for_site(site, self.local):
+                databases.append(database)
+            else:
+                self.on_progress(f"Skipping {get_site_label(site)}: its database is not on MariaDB")
         return databases
 
     @property
@@ -158,13 +163,31 @@ class RemoteDatabaseMigration:
                 f"without one of that name. Drop them on {self.remote.config.host}, then run the move again."
             )
 
-    def run(self, switch: Callable[[], None]) -> None:
-        """With the workloads stopped, copy and verify every database, then `switch` the benches to the remote server."""
+    def check_unchanged(self) -> None:
+        """Refuse when work or a site appeared after the checks. The Admin ran until the workloads stopped, so it
+        may have queued a task or created a site on the local server."""
+        self.check_running_work()
+        checked = {get_site_label(site) for site in self.sites}
+        current = {get_site_label(site) for bench in self.benches for site in bench.sites()}
+        if current != checked:
+            raise BenchError(
+                f"These sites were created or deleted after Pilot checked the host: "
+                f"{', '.join(sorted(current ^ checked))}. Nothing was copied. Run the move again."
+            )
+
+    def run(self, switch: Callable[[Sequence[SiteDatabase]], None]) -> None:
+        """With the workloads stopped, copy and verify every database, then `switch` the benches to the remote
+        server. A failed switch drops the copies, which no site uses until the switch completes."""
         self.check_remote_names()
         host = self.remote.get_account_host()
         with self.stopped_workloads():
+            self.check_unchanged()
             self.copy(host)
-            switch()
+            try:
+                switch(self.databases)
+            except BaseException as error:
+                self.drop(self.databases, host, error)
+                raise
 
     def copy(self, host: str) -> None:
         """Create, copy and verify each database and its login at `host`. On failure drop what this run created."""
@@ -196,11 +219,22 @@ class RemoteDatabaseMigration:
     def longer_dump_timeout(self) -> Iterator[None]:
         """Let a dump wait for a slow import on the remote server, as a large table makes it."""
         previous = int(get_rows(self.local, "SELECT @@global.net_write_timeout;")[0])
-        self.local.run_admin_sql(f"SET GLOBAL net_write_timeout = {self.dump_write_timeout};")
+        self.set_net_write_timeout(self.dump_write_timeout)
         try:
             yield
-        finally:
-            self.local.run_admin_sql(f"SET GLOBAL net_write_timeout = {previous};")
+        except BaseException as error:
+            try:
+                self.set_net_write_timeout(previous)
+            except Exception as failure:
+                error.add_note(
+                    f"Pilot could not set net_write_timeout on the local server back to {previous}: {failure}"
+                )
+            raise
+        self.set_net_write_timeout(previous)
+
+    def set_net_write_timeout(self, seconds: int) -> None:
+        """Set how long the local server waits for a client to read what it sends."""
+        self.local.run_admin_sql(f"SET GLOBAL net_write_timeout = {seconds};")
 
     @contextmanager
     def stopped_workloads(self) -> Iterator[None]:

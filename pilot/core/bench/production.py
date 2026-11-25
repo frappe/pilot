@@ -28,10 +28,11 @@ class BenchProduction:
         manager.reload_manager_config()
         manager.restart()
 
-    def rebuild_process_set(self, on_progress: Callable[[str], None]) -> None:
+    def rebuild_process_set(self, on_progress: Callable[[str], None], start: bool = True) -> None:
         """Apply a changed process set, as when lite mode is switched. Unlike a
         restart this rewrites the bench configuration and reinstalls the units, so
-        the ones lite mode drops are stopped and unlinked instead of lingering."""
+        the ones lite mode drops are stopped and unlinked instead of lingering.
+        Without `start` the workload stays stopped afterwards."""
         if not self.bench.config.production.enabled:
             return
 
@@ -54,8 +55,9 @@ class BenchProduction:
             manager.install_config()
             manager.reload_manager_config()
         finally:
-            on_progress("Starting the new process set")
-            manager.start_workload()
+            if start:
+                on_progress("Starting the new process set")
+                manager.start_workload()
 
     def remove_production(self, on_progress: Callable[[str], None]) -> None:
         """Remove the process units, nginx config and admin domain, and turn production off."""

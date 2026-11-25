@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ import pytest
 
 from pilot.config.common import CommonConfig
 from pilot.core.bench import Bench
+from pilot.core.bench.remote_database.site_database import SiteDatabase
 from pilot.exceptions import BenchError
 from pilot.managers.database.mariadb import MariaDBManager
 from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
@@ -28,30 +31,42 @@ def bench(tmp_path: Path) -> Bench:
 
 
 @pytest.fixture
-def steps():
-    """Record the remote takeover, the unit rebuild and the local removal instead of running them."""
+def steps(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Record the remote takeover, the unit rebuild and the local removal instead of running them. The local
+    server holds only MariaDB's own schemas.
+
+    Patched through `monkeypatch`, as the tests patch the same methods again: one owner undoes them in order.
+    """
     calls = MagicMock()
-    with (
-        patch.object(RemoteMariaDBManager, "provision", lambda self: calls.provision(self.config)),
-        patch.object(
-            MariaDBManager,
-            "remove_local_server",
-            lambda self, keep_data=False: calls.remove_local_server(self.config, keep_data=keep_data),
-        ),
-        patch.object(
-            Bench, "rebuild_process_set", lambda self, on_progress: calls.rebuild_process_set(self.path)
-        ),
-    ):
-        yield calls
+    monkeypatch.setattr(RemoteMariaDBManager, "provision", lambda self: calls.provision(self.config))
+    monkeypatch.setattr(MariaDBManager, "run_admin_sql", lambda self, sql: "SCHEMA_NAME\nmysql\nsys\n")
+    monkeypatch.setattr(
+        MariaDBManager,
+        "remove_local_server",
+        lambda self, keep_data=False: calls.remove_local_server(self.config, keep_data=keep_data),
+    )
+    monkeypatch.setattr(
+        Bench,
+        "rebuild_process_set",
+        lambda self, on_progress, start=True: calls.rebuild_process_set(self.path, start=start),
+    )
+    return calls
+
+
+def _add_bench(bench: Bench, name: str, production: bool = False) -> Bench:
+    other = make_bench(bench.path.parent / name)
+    other.config.name = name
+    other.config.production.enabled, other.config.production.process_manager = production, "systemd"
+    other.config.admin.domain = f"{name}.example.com"
+    (other.path / "sites").mkdir(parents=True)
+    other.config.write(other.path)
+    return other
 
 
 def test_every_bench_on_the_host_moves_to_the_remote_server_and_the_local_one_goes(
     bench: Bench, steps
 ) -> None:
-    other = make_bench(bench.path.parent / "other-bench")
-    other.config.name = "other-bench"
-    (other.path / "sites").mkdir(parents=True)
-    other.config.write(other.path)
+    other = _add_bench(bench, "other-bench")
 
     bench.setup_remote_database("fdaa:1:2::3", "token")
 
@@ -125,8 +140,11 @@ class FakeServer:
         self.net_write_timeout = 60
         self.accepts_login = True
         self.definer_objects: list[str] = []
+        self.failing_sql = ""
 
     def run_admin_sql(self, sql: str) -> str:
+        if self.failing_sql and re.search(self.failing_sql, sql):
+            raise subprocess.CalledProcessError(1, "mariadb", stderr="Lost connection")
         if match := re.match(r"SET GLOBAL net_write_timeout = (\d+)", sql):
             self.net_write_timeout = int(match[1])
             return ""
@@ -147,6 +165,8 @@ class FakeServer:
             return ["11.8.6-MariaDB"]
         if "DATA_LENGTH" in sql:
             return [str(40 * 1024**3)]
+        if sql == "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA;":
+            return sorted([*self.databases, "information_schema", "mysql", "performance_schema", "sys"])
         if "SCHEMATA" in sql:
             names = [f"database {name}" for name in self.databases if f"'{name}'" in sql]
             return names + [f"account {account}" for account in self.accounts if account.split("@")[0] in sql]
@@ -158,7 +178,37 @@ class FakeServer:
 
 
 @pytest.fixture
-def migration(bench: Bench, steps):
+def workloads(steps, monkeypatch: pytest.MonkeyPatch):
+    """A production workload for each bench path, which runs until it is stopped. A rebuild of the process set
+    stops it, as the real one does, and starts it again only when asked."""
+    by_path: dict[Path, MagicMock] = {}
+
+    def for_bench(bench: Bench) -> MagicMock:
+        if bench.path not in by_path:
+            workload = MagicMock(bench=bench, running=True)
+            workload.is_running.side_effect = lambda: workload.running
+            workload.stop.side_effect = lambda: (setattr(workload, "running", False), steps.stop(bench.path))
+            workload.start_workload.side_effect = lambda: (
+                setattr(workload, "running", True),
+                steps.start(bench.path),
+            )
+            by_path[bench.path] = workload
+        return by_path[bench.path]
+
+    def rebuild_process_set(bench: Bench, on_progress, start: bool = True) -> None:
+        steps.rebuild_process_set(bench.path, start=start)
+        if bench.config.production.enabled:
+            for_bench(bench).running = False
+            if start:
+                for_bench(bench).start_workload()
+
+    monkeypatch.setattr(ProcessManager, "for_bench", staticmethod(for_bench))
+    monkeypatch.setattr(Bench, "rebuild_process_set", rebuild_process_set)
+    return for_bench
+
+
+@pytest.fixture
+def migration(bench: Bench, steps, workloads):
     """A host with one MariaDB site, one SQLite site and a running production bench, against fake servers."""
     bench.config.production.enabled, bench.config.production.process_manager = True, "systemd"
     for name, config in {
@@ -175,10 +225,6 @@ def migration(bench: Bench, steps):
 
     local = FakeServer(steps, {"_site": {"BASE TABLE tabUser", "VIEW tabReport"}}, {"'_site'@'localhost'"})
     remote = FakeServer(steps, {"other": {"BASE TABLE kept"}}, set())
-    workload = MagicMock(bench=bench, is_running=lambda: workload.running)
-    workload.running = True
-    workload.stop.side_effect = lambda: (setattr(workload, "running", False), steps.stop())
-    workload.start_workload.side_effect = lambda: (setattr(workload, "running", True), steps.start())
     agent = MagicMock(**{"get_free_disk_bytes.return_value": 100 * 1024**3})
     health = {"version": [11, 8]}
 
@@ -196,7 +242,6 @@ def migration(bench: Bench, steps):
         patch.object(RemoteMariaDBManager, "get_health", lambda self: health),
         patch.object(RemoteMariaDBManager, "get_account_host", lambda self: "fdaa::7"),
         patch.object(RemoteMariaDBManager, "agent", agent),
-        patch.object(ProcessManager, "for_bench", staticmethod(lambda bench: workload)),
         patch(
             "pilot.core.bench.remote_database.site_database.stream_database", side_effect=stream
         ) as streamer,
@@ -339,3 +384,190 @@ def test_a_failed_copy_drops_only_its_copies_and_restarts_on_the_local_server(
     bench.setup_remote_database("fdaa:1:2::3", "token", migrate=True)
 
     assert CommonConfig.read(bench.path.parent).mariadb.remote is True
+
+
+def _create_a_site(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    (bench.sites_path / "new.local").mkdir()
+    (bench.sites_path / "new.local" / "site_config.json").write_text(
+        json.dumps({"db_name": "_new", "db_password": "new-secret"})
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        pytest.param(_create_a_site, "created or deleted after .*test-bench/new.local", id="site-created"),
+        pytest.param(
+            lambda bench, monkeypatch: _queue_a_task(SimpleNamespace(), monkeypatch),
+            "has queued or running tasks",
+            id="task-queued",
+        ),
+    ],
+)
+def test_work_that_appears_after_the_checks_refuses_before_anything_is_copied(
+    bench: Bench, steps, migration, monkeypatch: pytest.MonkeyPatch, change, message: str
+) -> None:
+    monkeypatch.setattr(RemoteMariaDBManager, "provision", lambda self: change(bench, monkeypatch))
+
+    with pytest.raises(BenchError, match=message):
+        bench.setup_remote_database("fdaa:1:2::3", "token", migrate=True)
+
+    assert [call[0] for call in steps.mock_calls] == ["stop", "start"]
+    assert CommonConfig.read(bench.path.parent).mariadb.remote is False
+
+
+def _fail_once(monkeypatch: pytest.MonkeyPatch, owner: type, name: str, applies=lambda target: True) -> None:
+    original = getattr(owner, name)
+    failed: list[bool] = []
+
+    def failing(target, *args, **kwargs):
+        if not failed and applies(target):
+            failed.append(True)
+            raise BenchError(f"{name} failed")
+        return original(target, *args, **kwargs)
+
+    monkeypatch.setattr(owner, name, failing)
+
+
+@pytest.mark.parametrize(
+    "fail",
+    [
+        pytest.param(
+            lambda monkeypatch, other: _fail_once(monkeypatch, SiteDatabase, "point_site_at"), id="saved"
+        ),
+        pytest.param(
+            lambda monkeypatch, other: _fail_once(monkeypatch, Bench, "write_common_site_config"),
+            id="site-pointed",
+        ),
+        pytest.param(
+            lambda monkeypatch, other: _fail_once(
+                monkeypatch, Bench, "rebuild_process_set", lambda target: target.path == other.path
+            ),
+            id="second-bench",
+        ),
+    ],
+)
+def test_a_failed_switch_restores_the_host_so_the_move_can_run_again(
+    bench: Bench, steps, migration, workloads, monkeypatch: pytest.MonkeyPatch, fail
+) -> None:
+    other = _add_bench(bench, "other-bench", production=True)
+    bench.write_common_site_config()
+    other.write_common_site_config()
+    files = [
+        *bench.sites_path.glob("*/site_config.json"),
+        bench.sites_path / "common_site_config.json",
+        other.sites_path / "common_site_config.json",
+    ]
+    before = {path: json.loads(path.read_text()) for path in files}
+    fail(monkeypatch, other)
+
+    with pytest.raises(BenchError, match="failed"):
+        bench.setup_remote_database("fdaa:1:2::3", "token", migrate=True)
+
+    assert {path: json.loads(path.read_text()) for path in files} == before
+    assert CommonConfig.read(bench.path.parent).mariadb.remote is False
+    assert migration.remote.databases == {"other": {"BASE TABLE kept"}} and migration.remote.accounts == set()
+    assert workloads(bench).running and workloads(other).running
+    assert "remove_local_server" not in {call[0] for call in steps.mock_calls}
+
+    bench.setup_remote_database("fdaa:1:2::3", "token", migrate=True)
+
+    assert CommonConfig.read(bench.path.parent).mariadb.remote is True
+
+
+def test_a_restore_step_that_fails_is_a_note_on_the_original_error(
+    bench: Bench, steps, migration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fail_once(monkeypatch, Bench, "rebuild_process_set")
+    monkeypatch.setattr(
+        SiteDatabase, "restore_connection", lambda self, previous: (_ for _ in ()).throw(OSError("disk full"))
+    )
+
+    with pytest.raises(BenchError, match="rebuild_process_set failed") as error:
+        bench.setup_remote_database("fdaa:1:2::3", "token", migrate=True)
+
+    assert any(
+        "test-bench/site.local still connects to the remote server: disk full" in note
+        for note in error.value.__notes__
+    )
+    assert CommonConfig.read(bench.path.parent).mariadb.remote is False
+    assert migration.remote.databases == {"other": {"BASE TABLE kept"}}
+
+
+def _remove_the_sites(bench: Bench, migration: SimpleNamespace) -> None:
+    for site in ("site.local", "lite.local"):
+        shutil.rmtree(bench.sites_path / site)
+
+
+@pytest.mark.parametrize(
+    ("migrate", "leave", "reason"),
+    [
+        pytest.param(False, _remove_the_sites, "did not copy: _site", id="plain-uncopied"),
+        pytest.param(
+            True,
+            lambda bench, migration: migration.local.databases.update(_old=set()),
+            "did not copy: _old",
+            id="migrate-uncopied",
+        ),
+        pytest.param(
+            False,
+            lambda bench, migration: (
+                _remove_the_sites(bench, migration),
+                setattr(migration.local, "failing_sql", "SCHEMATA;"),
+            ),
+            "could not list them",
+            id="plain-unreadable",
+        ),
+        pytest.param(
+            True,
+            lambda bench, migration: setattr(migration.local, "failing_sql", "SCHEMATA;"),
+            "could not list them",
+            id="migrate-unreadable",
+        ),
+    ],
+)
+def test_the_local_data_stays_while_the_local_server_holds_a_database_the_move_did_not_copy(
+    bench: Bench, steps, migration, migrate: bool, leave, reason: str
+) -> None:
+    leave(bench, migration)
+    messages: list[str] = []
+
+    bench.setup_remote_database(
+        "fdaa:1:2::3", "token", migrate=migrate, delete_local_data=migrate, on_progress=messages.append
+    )
+
+    assert CommonConfig.read(bench.path.parent).mariadb.remote is True
+    assert steps.remove_local_server.call_args.kwargs == {"keep_data": True}
+    assert any("rm -rf" in message and reason in message for message in messages)
+
+
+@pytest.mark.parametrize("migrate", [False, True])
+def test_benches_stopped_before_the_move_stay_stopped(
+    bench: Bench, steps, migration, workloads, migrate: bool
+) -> None:
+    other = _add_bench(bench, "other-bench", production=True)
+    workloads(other).running = False
+    if not migrate:
+        _remove_the_sites(bench, migration)
+
+    bench.setup_remote_database("fdaa:1:2::3", "token", migrate=migrate)
+
+    # No workload starts until every bench is switched: a later bench can still fail and undo the switch.
+    assert [call[0] for call in steps.mock_calls if call[0] in ("rebuild_process_set", "start")] == [
+        "rebuild_process_set",
+        "rebuild_process_set",
+        "start",
+    ]
+    assert not any(call.kwargs["start"] for call in steps.rebuild_process_set.call_args_list)
+    assert [call.args[0] for call in steps.start.call_args_list] == [bench.path]
+    assert workloads(bench).running and not workloads(other).running
+
+
+def test_a_failed_timeout_restore_does_not_hide_the_copy_error(bench: Bench, steps, migration) -> None:
+    migration.streamer.side_effect = BenchError("dump exit 2, import exit 1")
+    migration.local.failing_sql = r"net_write_timeout = 60;"
+
+    with pytest.raises(BenchError, match="Copying the database of test-bench/site.local failed") as error:
+        bench.setup_remote_database("fdaa:1:2::3", "token", migrate=True)
+
+    assert any("net_write_timeout on the local server back to 60" in note for note in error.value.__notes__)

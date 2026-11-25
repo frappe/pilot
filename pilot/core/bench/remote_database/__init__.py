@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import secrets
+import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.config import MariaDBConfig
 from pilot.core.bench.directory import BenchDirectory
+from pilot.core.bench.remote_database.site_database import get_rows
 from pilot.exceptions import BenchError
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
     from pilot.core.bench.remote_database.migration import RemoteDatabaseMigration
     from pilot.core.bench.remote_database.site_database import SiteDatabase
+    from pilot.managers.database import MariaDBManager
 
 
 class RemoteDatabaseSetup:
@@ -20,7 +25,10 @@ class RemoteDatabaseSetup:
 
     Without `migrate` the host must have no sites, and the local server and its data are deleted. With `migrate`
     the site databases are copied first, and the local server's data stays unless `delete_local_data` is set.
+    The data also stays while the local server holds a database that the move did not copy.
     """
+
+    system_schemas = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
 
     def __init__(
         self,
@@ -54,14 +62,20 @@ class RemoteDatabaseSetup:
         migration = self.get_migration(local, remote, benches, on_progress) if self.migrate else None
         if migration:
             migration.check()
+        switch = RemoteDatabaseSwitch(
+            self.bench.path.parent, remote, benches, self.get_running_benches(benches), on_progress
+        )
 
         on_progress(f"Taking over MariaDB on {self.host}")
+        # A failed move leaves the admin account in place. The takeover of the next run resets it.
         MariaDBManager.for_config(remote).provision()
         if migration:
-            migration.run(lambda: self.switch(remote, benches, on_progress, migration.databases))
+            # The migration stops the workloads for the copy and starts them again.
+            migration.run(switch.run)
         else:
-            self.switch(remote, benches, on_progress)
-        self.remove_local_server(local, on_progress)
+            switch.run()
+            switch.start_workloads()
+        self.remove_local_server(local, migration.databases if migration else (), on_progress)
 
     def get_config(self) -> MariaDBConfig:
         """The remote server's settings, with a new admin password."""
@@ -82,6 +96,17 @@ class RemoteDatabaseSetup:
         others = [Bench(path) for path, _ in BenchDirectory.siblings_of(self.bench.path).iter_configs()]
         return [self.bench, *others]
 
+    @staticmethod
+    def get_running_benches(benches: list[Bench]) -> set[Path]:
+        """The production benches whose workload runs. Only these run again after the move."""
+        from pilot.managers.processes.local import ProcessManager
+
+        return {
+            bench.path
+            for bench in benches
+            if bench.config.production.enabled and ProcessManager.for_bench(bench).is_running()
+        }
+
     def get_migration(
         self,
         local: MariaDBConfig,
@@ -100,19 +125,26 @@ class RemoteDatabaseSetup:
 
     def check(self, remote: MariaDBConfig, benches: list[Bench]) -> None:
         """Refuse before any change: a wrong engine, an incomplete server, or sites to lose without `migrate`."""
-        if self.bench.config.db_type != "mariadb":
-            raise BenchError("A remote database server is supported only for MariaDB benches.")
-        if self.bench.config.mariadb.existing:
-            raise BenchError("This host uses an existing MariaDB server that Pilot does not manage.")
-        if self.bench.config.mariadb.remote:
-            raise BenchError(
-                f"This host already uses the MariaDB server on {self.bench.config.mariadb.host}."
-            )
+        self.check_local_server()
         if self.delete_local_data and not self.migrate:
             raise BenchError("--delete-local-data applies only with --migrate.")
         remote.validate()
-        if self.migrate:
-            return
+        if not self.migrate:
+            self.check_no_sites(benches)
+
+    def check_local_server(self) -> None:
+        """Refuse a host that does not run its sites on a MariaDB server of its own that Pilot manages."""
+        mariadb = self.bench.config.mariadb
+        if self.bench.config.db_type != "mariadb":
+            raise BenchError("A remote database server is supported only for MariaDB benches.")
+        if mariadb.existing:
+            raise BenchError("This host uses an existing MariaDB server that Pilot does not manage.")
+        if mariadb.remote:
+            raise BenchError(f"This host already uses the MariaDB server on {mariadb.host}.")
+
+    @staticmethod
+    def check_no_sites(benches: list[Bench]) -> None:
+        """Refuse sites, whose databases a move without `migrate` would leave on the local server."""
         if sites := sorted(
             f"{bench.config.name}/{site.config.name}" for bench in benches for site in bench.sites()
         ):
@@ -121,43 +153,142 @@ class RemoteDatabaseSetup:
                 "Run the command with --migrate to copy them to the remote server."
             )
 
-    def switch(
-        self,
-        remote: MariaDBConfig,
-        benches: list[Bench],
-        on_progress: Callable[[str], None],
-        databases: Sequence[SiteDatabase] = (),
+    def remove_local_server(
+        self, local: MariaDBConfig, copied: Sequence[SiteDatabase], on_progress: Callable[[str], None]
     ) -> None:
-        """Point every bench and every copied site at the remote server."""
-        on_progress("Saving the remote server for every bench on this host")
-        self.save(remote, benches)
-        for database in databases:
-            database.point_site_at(remote)
-        for bench in benches:
-            on_progress(f"Pointing {bench.config.name} at the remote server")
-            bench.write_common_site_config()
-            # The web unit of a production bench must stop depending on the local server before it goes.
-            bench.rebuild_process_set(on_progress)
-
-    def save(self, remote: MariaDBConfig, benches: list[Bench]) -> None:
-        """Write the remote server to common_config.toml, which every bench on the host shares."""
-        from pilot.config.common import CommonConfig
-
-        with CommonConfig.open(self.bench.path.parent) as common:
-            common.mariadb = replace(remote)
-        for bench in benches:
-            bench.config.mariadb = replace(remote)
-
-    def remove_local_server(self, local: MariaDBConfig, on_progress: Callable[[str], None]) -> None:
-        """Stop the local server and remove its units. A migration keeps its data unless told to delete it."""
+        """Stop the local server and remove its units. Its data stays when `get_reason_to_keep_data` gives one."""
         from pilot.managers.database import MariaDBManager
 
         manager = MariaDBManager(local)
-        keep_data = self.migrate and not self.delete_local_data
+        reason = self.get_reason_to_keep_data(manager, copied)
         on_progress("Removing the local MariaDB server")
-        manager.remove_local_server(keep_data=keep_data)
-        if keep_data:
+        manager.remove_local_server(keep_data=reason is not None)
+        if reason is not None:
             on_progress(
                 f"The local server's data stays in {manager.state_dir}. Delete it with `rm -rf {manager.state_dir}` "
-                "once the sites work on the remote server."
+                f"{reason}."
             )
+
+    def get_reason_to_keep_data(self, manager: MariaDBManager, copied: Sequence[SiteDatabase]) -> str | None:
+        """When to delete the local server's data that stays, or None when the move deletes it.
+
+        1. A migration keeps it unless `delete_local_data` is set.
+        2. A database that the move did not copy keeps it, as a site created during the move has.
+        3. A list of databases that cannot be read keeps it.
+        """
+        if self.migrate and not self.delete_local_data:
+            return "once the sites work on the remote server"
+        try:
+            names = set(get_rows(manager, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA;"))
+        except (subprocess.SubprocessError, OSError) as error:
+            return f"after you check its databases. Pilot could not list them: {error}"
+        if uncopied := sorted(names - self.system_schemas - {database.name for database in copied}):
+            return (
+                f"after you move or back up the databases that the move did not copy: {', '.join(uncopied)}"
+            )
+        return None
+
+
+class RemoteDatabaseSwitch:
+    """Point every bench and every copied site of a host at the remote server. When a step fails, point what it
+    changed back at the local server, so the host stays as it was and the move can run again. Of the production
+    workloads, only those in `running` run afterwards."""
+
+    def __init__(
+        self,
+        benches_root: Path,
+        remote: MariaDBConfig,
+        benches: list[Bench],
+        running: set[Path],
+        on_progress: Callable[[str], None],
+    ) -> None:
+        self.benches_root = benches_root
+        self.remote = remote
+        self.benches = benches
+        self.running = running
+        self.on_progress = on_progress
+        self.previous_common: MariaDBConfig | None = None
+        self.previous: dict[Path, MariaDBConfig] = {}
+        self.pointed: list[tuple[SiteDatabase, dict[str, object]]] = []
+        self.rewritten: list[Bench] = []
+
+    def run(self, databases: Sequence[SiteDatabase] = ()) -> None:
+        """Switch the host to the remote server, or restore it and raise."""
+        try:
+            self.apply(databases)
+        except BaseException as error:
+            self.restore(error)
+            raise
+
+    def apply(self, databases: Sequence[SiteDatabase]) -> None:
+        """Save the remote server, point each copied site at it, then rewrite each bench for it. No workload
+        starts here: a site must not write to the remote server while a later bench can still fail and undo
+        the switch."""
+        self.on_progress("Saving the remote server for every bench on this host")
+        self.save()
+        for database in databases:
+            self.pointed.append((database, database.point_site_at(self.remote)))
+        for bench in self.benches:
+            self.on_progress(f"Pointing {bench.config.name} at the remote server")
+            self.rewritten.append(bench)
+            self.rebuild(bench, start=False)
+
+    def save(self) -> None:
+        """Write the remote server to common_config.toml, which every bench on the host shares."""
+        from pilot.config.common import CommonConfig
+
+        with CommonConfig.open(self.benches_root) as common:
+            self.previous_common = common.mariadb
+            common.mariadb = replace(self.remote)
+        for bench in self.benches:
+            self.previous[bench.path] = bench.config.mariadb
+            bench.config.mariadb = replace(self.remote)
+
+    def rebuild(self, bench: Bench, start: bool) -> None:
+        """Rewrite the bench's common_site_config.json and process set for the server its config names."""
+        bench.write_common_site_config()
+        # The web unit of a production bench must stop depending on the local server before it goes.
+        bench.rebuild_process_set(self.on_progress, start=start)
+
+    def start_workloads(self) -> None:
+        """Start each workload that ran before the move and that the rebuild left stopped."""
+        from pilot.managers.processes.local import ProcessManager
+
+        for bench in self.benches:
+            if bench.path not in self.running:
+                continue
+            manager = ProcessManager.for_bench(bench)
+            if not manager.is_running():
+                self.on_progress(f"Starting bench {bench.config.name}")
+                manager.start_workload()
+
+    def restore(self, error: BaseException) -> None:
+        """Point what `apply` changed back at the local server. A step that fails is noted on `error`."""
+        self.on_progress("Pointing this host back at the local server")
+        self.attempt(self.restore_config, "common_config.toml may still name the remote server", error)
+        for database, previous in self.pointed:
+            restore_site = partial(database.restore_connection, previous)
+            self.attempt(restore_site, f"{database.label} still connects to the remote server", error)
+        for bench in self.rewritten:
+            state = f"bench {bench.config.name} may still be set up for the remote server"
+            self.attempt(partial(self.rebuild, bench, bench.path in self.running), state, error)
+
+    def restore_config(self) -> None:
+        """Put back the previous server in each bench's config and in common_config.toml."""
+        from pilot.config.common import CommonConfig
+
+        for bench in self.benches:
+            if bench.path in self.previous:
+                bench.config.mariadb = self.previous[bench.path]
+        if self.previous_common is None:
+            return
+        with CommonConfig.open(self.benches_root) as common:
+            common.mariadb = self.previous_common
+
+    @staticmethod
+    def attempt(step: Callable[[], None], state: str, error: BaseException) -> None:
+        """Run a restore step. A failure is noted on `error` with the state it leaves."""
+        try:
+            step()
+        except Exception as failure:
+            error.add_note(f"Pilot could not point this host back at the local server, so {state}: {failure}")

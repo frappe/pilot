@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from pilot.managers.database import MariaDBManager
 
 LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
+CONNECTION_KEYS = ("db_host", "db_port", "db_socket")
 
 
 def get_rows(manager: MariaDBManager, sql: str) -> list[str]:
@@ -154,9 +155,19 @@ class SiteDatabase:
             f"Missing on the remote server: {missing}. Only on the remote server: {unexpected}."
         )
 
-    def point_site_at(self, remote: MariaDBConfig) -> None:
-        """Make the site connect to the remote server, as a site created there does."""
+    def point_site_at(self, remote: MariaDBConfig) -> dict[str, object]:
+        """Make the site connect to the remote server, as a site created there does. Return the connection keys
+        it replaced, for `restore_connection`."""
         with self.site.config_file.updating() as config:
+            previous = {key: config[key] for key in CONNECTION_KEYS if key in config}
             config["db_host"] = remote.host
             config["db_port"] = remote.port
             config.pop("db_socket", None)
+        return previous
+
+    def restore_connection(self, previous: dict[str, object]) -> None:
+        """Put back the connection keys that `point_site_at` replaced."""
+        with self.site.config_file.updating() as config:
+            for key in CONNECTION_KEYS:
+                config.pop(key, None)
+            config.update(previous)
