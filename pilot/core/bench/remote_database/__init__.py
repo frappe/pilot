@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from pilot.core.bench.remote_database.migration import RemoteDatabaseMigration
     from pilot.core.bench.remote_database.site_database import SiteDatabase
     from pilot.managers.database import MariaDBManager
+    from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
 
 
 class RemoteDatabaseSetup:
@@ -53,7 +54,7 @@ class RemoteDatabaseSetup:
     def run(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Take over the remote server, copy the site databases with `migrate`, point every bench at the remote
         server, then remove the local server."""
-        from pilot.managers.database import MariaDBManager
+        from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
 
         local = self.bench.config.mariadb
         remote = self.get_config()
@@ -68,7 +69,9 @@ class RemoteDatabaseSetup:
 
         on_progress(f"Taking over MariaDB on {self.host}")
         # A failed move leaves the admin account in place. The takeover of the next run resets it.
-        MariaDBManager.for_config(remote).provision()
+        manager = RemoteMariaDBManager(remote)
+        manager.provision()
+        self.report_confinement(manager, on_progress)
         if migration:
             # The migration stops the workloads for the copy and starts them again.
             migration.run(switch.run)
@@ -76,6 +79,16 @@ class RemoteDatabaseSetup:
             switch.run()
             switch.start_workloads()
         self.remove_local_server(local, migration.databases if migration else (), on_progress)
+
+    def report_confinement(self, manager: RemoteMariaDBManager, on_progress: Callable[[str], None]) -> None:
+        """Warn when the database VM reports that no enforcing AppArmor profile confines its server."""
+        # An older agent does not report it, which means unknown.
+        if manager.get_health().get("is_confined") is False:
+            on_progress(
+                f"Warning: MariaDB on {self.host} does not run under an enforcing AppArmor profile, so this "
+                "host's database admin can make it write files as that VM's user outside Pilot's database "
+                "directory. Use an image whose mariadbd profile is in enforce mode for the database VM."
+            )
 
     def get_config(self) -> MariaDBConfig:
         """The remote server's settings, with a new admin password."""

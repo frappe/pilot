@@ -49,6 +49,16 @@ def test_the_vm_gets_a_dedicated_server_and_an_agent_for_the_app_vm_only(root: P
     assert steps.run_command.call_args.args[0][-2:] == ["restart", AgentSetup.unit_name]
 
 
+@pytest.mark.parametrize("is_confined", [False, True])
+def test_a_server_without_an_enforcing_apparmor_profile_is_reported(steps, is_confined: bool) -> None:
+    messages: list[str] = []
+
+    with patch.object(DedicatedMariaDBManager, "is_confined", is_confined):
+        DatabaseServerSetup("fdaa:1:2::7").run(messages.append)
+
+    assert any("enforcing AppArmor profile" in message for message in messages) is not is_confined
+
+
 def test_a_second_run_keeps_the_server_password_and_changes_the_token(root: Path, steps) -> None:
     first = DatabaseServerSetup("fdaa:1:2::7").run()
     password = CommonConfig.read(root / "benches").mariadb.root_password

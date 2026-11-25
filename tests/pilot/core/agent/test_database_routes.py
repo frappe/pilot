@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from pilot.core.agent.roles.database.routes import DatabaseRole
 from pilot.managers.database.dedicated_mariadb import DedicatedMariaDBManager
@@ -102,3 +105,28 @@ def test_the_dedicated_server_listens_on_the_network_sized_for_the_whole_vm(mana
     assert f"secure-file-priv = {manager.client_files_dir}\n" in content
     assert manager.client_files_dir.is_dir() and manager.client_files_dir.is_relative_to(manager.state_dir)
     assert "port = 3306\n" in content
+
+
+@pytest.mark.parametrize(
+    ("pid", "label", "is_confined"),
+    [
+        pytest.param("42", "mariadbd (enforce)\n", True, id="enforce"),
+        pytest.param("42", "mariadbd (complain)\n", False, id="complain"),
+        pytest.param("42", "unconfined\n", False, id="unconfined"),
+        pytest.param(None, "mariadbd (enforce)\n", False, id="no-pid-file"),
+        pytest.param("42", None, False, id="unreadable-label"),
+    ],
+)
+def test_the_server_is_confined_only_by_an_enforcing_apparmor_profile(
+    manager, tmp_path: Path, pid: str | None, label: str | None, is_confined: bool
+) -> None:
+    attributes = tmp_path / "proc" / "42" / "attr"
+    attributes.mkdir(parents=True)
+    if pid is not None:
+        manager.pid_file.parent.mkdir(parents=True)
+        manager.pid_file.write_text(f"{pid}\n")
+    if label is not None:
+        (attributes / "current").write_text(label)
+
+    with patch.object(DedicatedMariaDBManager, "proc_root", tmp_path / "proc"):
+        assert manager.is_confined is is_confined

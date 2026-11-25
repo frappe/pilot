@@ -32,6 +32,7 @@ def test_health_reports_the_vm_the_callers_address_and_each_role(manager) -> Non
         patch.object(DedicatedMariaDBManager, "is_running", return_value=True),
         patch.object(DedicatedMariaDBManager, "get_server_version", return_value=(11, 8)),
         patch.object(DedicatedMariaDBManager, "_total_memory_mb", return_value=8192),
+        patch.object(DedicatedMariaDBManager, "apparmor_label", "mariadbd (enforce)"),
         patch("pilot.core.agent.app.get_installed_version", return_value="v0.1.0"),
     ):
         health = make_client().get("/health").json()
@@ -47,6 +48,7 @@ def test_health_reports_the_vm_the_callers_address_and_each_role(manager) -> Non
                 "is_running": True,
                 "version": [11, 8],
                 "memory_mb": 8192,
+                "is_confined": True,
             }
         },
     }

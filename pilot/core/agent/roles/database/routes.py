@@ -54,6 +54,7 @@ class DatabaseRole(AgentRole):
             "is_running": self.manager.is_running(),
             "version": self.manager.get_server_version() if is_installed else None,
             "memory_mb": self.manager.host_memory_mb,
+            "is_confined": self.manager.is_confined,
         }
 
     def read_managed_config(self) -> ManagedConfig:

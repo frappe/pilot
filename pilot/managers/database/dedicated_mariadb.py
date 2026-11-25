@@ -28,6 +28,8 @@ class DedicatedMariaDBManager(MariaDBManager):
         | MariaDBMemory.sized_options
         | {"performance-schema"}
     )
+    # Tests point this at a directory of their own.
+    proc_root = Path("/proc")
 
     @property
     def memory_share(self) -> float:
@@ -68,6 +70,26 @@ class DedicatedMariaDBManager(MariaDBManager):
     def free_disk_bytes(self) -> int:
         """Free bytes on the file system that holds the data directory."""
         return shutil.disk_usage(self.data_dir).free
+
+    @property
+    def apparmor_label(self) -> str | None:
+        """The running server's AppArmor label, such as `mariadbd (enforce)`, or None when it cannot be read."""
+        try:
+            attributes = self.proc_root / self.pid_file.read_text().strip() / "attr"
+        except OSError:
+            return None
+        for path in (attributes / "apparmor" / "current", attributes / "current"):
+            try:
+                return path.read_text().strip("\x00\n ")
+            except OSError:
+                continue
+        return None
+
+    @property
+    def is_confined(self) -> bool:
+        """Whether an AppArmor profile in enforce mode confines the running server's file writes."""
+        # A profile in complain mode only logs what it would deny.
+        return (self.apparmor_label or "").endswith("(enforce)")
 
     def grant_client_admin(self, user: str, password: str, host: str) -> None:
         """Create or reset the admin account the app VM's Pilot logs in with, from its address only."""

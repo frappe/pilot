@@ -39,6 +39,7 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """
     calls = MagicMock()
     monkeypatch.setattr(RemoteMariaDBManager, "provision", lambda self: calls.provision(self.config))
+    monkeypatch.setattr(RemoteMariaDBManager, "get_health", lambda self: {"is_confined": True})
     monkeypatch.setattr(MariaDBManager, "run_admin_sql", lambda self, sql: "SCHEMA_NAME\nmysql\nsys\n")
     monkeypatch.setattr(
         MariaDBManager,
@@ -90,6 +91,26 @@ def test_every_bench_on_the_host_moves_to_the_remote_server_and_the_local_one_go
             "fdaa:1:2::3",
             3306,
         ), sites_path
+
+
+@pytest.mark.parametrize(
+    ("health", "is_reported"),
+    [
+        pytest.param({"is_confined": False}, True, id="not-confined"),
+        pytest.param({"is_confined": True}, False, id="confined"),
+        pytest.param({}, False, id="older-agent"),
+    ],
+)
+def test_a_database_vm_without_an_enforcing_apparmor_profile_is_reported(
+    bench: Bench, steps, monkeypatch: pytest.MonkeyPatch, health: dict, is_reported: bool
+) -> None:
+    monkeypatch.setattr(RemoteMariaDBManager, "get_health", lambda self: health)
+    messages: list[str] = []
+
+    bench.setup_remote_database("fdaa:1:2::3", "token", on_progress=messages.append)
+
+    warnings = [message for message in messages if "enforcing AppArmor profile" in message]
+    assert [("fdaa:1:2::3" in warning) for warning in warnings] == ([True] if is_reported else [])
 
 
 def test_a_host_with_sites_is_refused_before_any_change(bench: Bench, steps) -> None:

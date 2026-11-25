@@ -27,7 +27,14 @@ class DatabaseServerSetup:
         self.check()
         mariadb = self.save()
         on_progress("Setting up MariaDB for the whole VM")
-        DedicatedMariaDBManager(mariadb).provision()
+        manager = DedicatedMariaDBManager(mariadb)
+        manager.provision()
+        if not manager.is_confined:
+            on_progress(
+                "Warning: MariaDB on this VM does not run under an enforcing AppArmor profile, so the app VM's "
+                "database admin can make it write files as this user outside Pilot's database directory. "
+                "Use an image whose mariadbd profile is in enforce mode."
+            )
         return self.agent.run(on_progress)
 
     def check(self) -> None:

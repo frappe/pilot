@@ -21,6 +21,7 @@ class FakeAgent:
             "is_running": True,
             "version": [11, 8],
             "memory_mb": 8192,
+            "is_confined": True,
         }
         self.managed_config = "# Managed by Pilot's database variable editor.\n[mysqld]\n"
         self.calls: list[tuple] = []
