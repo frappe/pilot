@@ -6,10 +6,10 @@ import { apiErrorMessage, hasApiError } from '@/api/client'
 import { settingsApi } from '@/api/settings'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import CommonSiteConfig from '@/components/settings/CommonSiteConfig.vue'
-import WebWorkers from '@/components/settings/WebWorkers.vue'
-import Workers from '@/components/settings/Workers.vue'
+import BackgroundWorkers from '@/components/settings/workers/BackgroundWorkers.vue'
+import WebWorkers from '@/components/settings/workers/WebWorkers.vue'
 import { useSession } from '@/composables/auth/useSession'
-import type { GunicornSettings } from '@/types/settings'
+import type { GunicornSettings, WorkerGroupSettings } from '@/types/settings'
 import { errorMessage } from '@/utils/error'
 
 const { session } = useSession()
@@ -24,6 +24,7 @@ const hasBucket = ref(false)
 const bucketBackups = ref(true)
 const production = ref(false)
 const gunicorn = ref<GunicornSettings>()
+const workers = ref<WorkerGroupSettings[]>([])
 const restartOpen = ref(false)
 const restarting = ref(false)
 const restartError = ref('')
@@ -104,6 +105,7 @@ onMounted(async () => {
     bucketBackups.value = data?.s3?.upload_migration_backups ?? true
     production.value = Boolean(data?.production?.enabled)
     gunicorn.value = data?.gunicorn
+    workers.value = data?.workers ?? []
   } catch {
     error.value = 'Could not load settings.'
   } finally {
@@ -165,25 +167,9 @@ onMounted(async () => {
         />
       </SettingsRow>
 
-      <section v-if="gunicorn && !liteMode" class="px-3 py-3.5">
-        <h4 class="text-base-medium text-ink-gray-8">Web workers</h4>
+      <WebWorkers v-if="gunicorn && !liteMode" v-model="gunicorn" />
 
-        <p class="mt-1 mb-3 text-ink-gray-6 text-p-sm">
-          Gunicorn processes that serve requests. Leave workers blank for one per CPU.
-        </p>
-
-        <WebWorkers :settings="gunicorn" />
-      </section>
-
-      <section class="px-3 py-3.5">
-        <h4 class="text-base-medium text-ink-gray-8">Background workers</h4>
-
-        <p class="mt-1 mb-3 text-ink-gray-6 text-p-sm">
-          Configure background worker groups and queues.
-        </p>
-
-        <Workers :key="String(liteMode)" />
-      </section>
+      <BackgroundWorkers :key="String(liteMode)" v-model="workers" :lite-mode="liteMode" />
 
       <section class="px-3 py-3.5">
         <CommonSiteConfig />
