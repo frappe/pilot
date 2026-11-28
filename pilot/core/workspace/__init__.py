@@ -202,7 +202,7 @@ class Workspace:
         if not separator or validate_site_name(site_name):
             raise BenchError("Use --from-site BENCH/SITE.")
         BenchConfig.default(name).validate()
-        path = benches_dir() / name
+        path = Server().benches_dir / name
         if not (path / "bench.toml").is_file():
             raise BenchError(f"Source bench '{name}' does not exist.")
         source = Bench(path).site(site_name)
@@ -328,7 +328,6 @@ class Workspace:
         """Catch up with a pulled repository: new requirements, schema changes, and
         the app's assets. Also finishes the site's setup if an interrupted setup
         left the site without the app."""
-        from pilot.core.site.config import read_site_config
         from pilot.managers.environment import PythonEnvManager
         from pilot.managers.redis import RedisManager
 
@@ -337,7 +336,7 @@ class Workspace:
         self.bench.install_requirements(on_progress)
         with RedisManager(self.bench.config.redis, self.bench).running():
             if self.app_name not in site.installed_apps():
-                if read_site_config(site.path).get("pause_scheduler"):
+                if site.config_file.read().get("pause_scheduler"):
                     site.install_app(app)
                 else:
                     site.finish_provisioning([self.app_name], on_progress)
