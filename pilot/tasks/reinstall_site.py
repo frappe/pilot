@@ -13,11 +13,18 @@ class ReinstallSiteTask(Task):
     site: str
     admin_password: Annotated[str, Arg(cli=False)]
 
+    @property
+    def resource_keys(self) -> list[str]:
+        """The resources this task holds while active."""
+        return [self.get_site_resource_key(self.site)]
+
     def run(self) -> None:
+        """Reinstall the site."""
         self.reinstall()
 
-    @step("reinstall", lambda self: f"Reinstall site {self.site}")
+    @step("reinstall", "Reinstall site", icon="lucide-package-plus")
     def reinstall(self) -> None:
+        """Reinstall the site with the new password."""
         self.bench.site(self.site).reinstall(self.admin_password)
 
 

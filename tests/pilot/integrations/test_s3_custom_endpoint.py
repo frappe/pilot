@@ -6,7 +6,7 @@ from flask import Flask
 from admin.backend.api.v1.settings import ConfigPatcher, s3_provider_options, settings_bp
 from pilot.config import S3Config
 from pilot.config.bench import BenchConfig
-from pilot.core.bench.settings import s3_payload
+from pilot.core.bench.settings.payload import SettingsPayload
 from pilot.integrations.central import CentralClient, CentralClientError
 from pilot.integrations.s3 import base
 from pilot.internal.toml import Toml
@@ -101,7 +101,7 @@ def test_s3_payload_tracks_the_custom_endpoint() -> None:
     config = bench_config()
     config.s3.endpoint_url = "https://s3.in-mumbai.example.test"
 
-    assert s3_payload(config)["endpoint_url"] == "https://s3.in-mumbai.example.test"
+    assert SettingsPayload(config).s3["endpoint_url"] == "https://s3.in-mumbai.example.test"
 
 
 def test_migration_backups_go_to_the_bucket_until_turned_off() -> None:
@@ -115,7 +115,7 @@ def test_migration_backups_go_to_the_bucket_until_turned_off() -> None:
 
     assert error is None
     assert not config.s3.stores_migration_backups
-    assert s3_payload(config)["upload_migration_backups"] is False
+    assert SettingsPayload(config).s3["upload_migration_backups"] is False
     assert BenchConfig._from_dict(Toml.loads(config.dumps())).s3.upload_migration_backups is False
 
 
@@ -168,7 +168,7 @@ def test_frappe_storage_reports_an_unreachable_central(monkeypatch) -> None:
 
     error = ConfigPatcher(bench_config(), frappe_s3_update("Aradhya-Local")).apply()
 
-    assert error == "Could not read Frappe storage regions from Central: Cannot reach Central"
+    assert error == "Could not read Frappe storage regions from the dashboard: Cannot reach Central"
 
 
 def test_frappe_is_offered_only_on_a_central_bench_without_asking_central(monkeypatch) -> None:
@@ -208,7 +208,7 @@ def test_frappe_regions_route_reports_an_unreachable_central(monkeypatch) -> Non
 
     assert response.status_code == 502
     assert response.get_json()["error"]["message"] == (
-        "Could not read Frappe storage regions from Central: Cannot reach Central"
+        "Could not read Frappe storage regions from the dashboard: Cannot reach Central"
     )
 
 

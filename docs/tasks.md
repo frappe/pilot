@@ -20,8 +20,6 @@ task_id = GetAndInstallAppTask.queue(
 )
 ```
 
-Use `queue_submission()` when the caller needs to know whether an idempotent submission created a new task.
-
 ## Task Shape
 
 ```python
@@ -42,17 +40,17 @@ class ExampleTask(Task):
         self.bench.site(self.site).migrate()
 
     @on_success
-    def refresh_site(self) -> dict:
-        return {"site": self.site}
+    def reload_workers(self) -> dict:
+        return {"web_only": True}
 
     @on_failure
-    def reload_task_list(self) -> dict:
-        return {}
+    def disable_site_ssl(self) -> dict:
+        return {"site": self.site}
 ```
 
 `command` is the stable task name stored in task records. Constructor fields are validated before submission.
 
-Class flags tune runtime behavior: `audit_on_queue`, `is_cancellable_while_running`, and `is_listed`. Set `is_listed = False` on frequent polling tasks to keep them out of task listings (`TaskReader.list_tasks` and `GET /api/v1/tasks`, which honors a positive integer `limit` parameter, default 50); unlisted tasks stay readable by task id.
+Class flags tune runtime behavior: `audit_on_queue`, `is_cancellable_while_running`, and `is_listed`. Set `is_listed = False` on frequent polling tasks to keep them out of task listings (`TaskReader.list_tasks` and `GET /api/v1/tasks`, which honors a positive integer `limit` parameter, default 50); unlisted tasks stay readable by task id. Pilot keeps every finished listed task; it keeps only the newest 100 finished unlisted tasks.
 
 ## Deadlines and recovery
 
@@ -89,8 +87,10 @@ The limits below are conservative safety limits, not expected operation times. L
 | `new-app` | 1 hour | No |
 | `new-site` | 1 hour | Yes |
 | `new-site-from-backup` | 24 hours | Yes |
+| `refresh-bench-storage` | 15 minutes | Yes |
 | `refresh-storage-usage` | 5 minutes | Yes |
 | `reinstall-site` | 24 hours | No |
+| `relocate-renamed-blobs` | 24 hours | Yes |
 | `remove-app` | 1 hour | Yes |
 | `rename-site` | 1 hour | No |
 | `restart-database` | 1 hour | No |
@@ -126,6 +126,7 @@ The limits below are conservative safety limits, not expected operation times. L
 | Domain provider command | 30 seconds | Per provider invocation. |
 | Git revision probe / branch switch | 30 / 300 seconds | Clone and other fetch paths rely on the outer task deadline. |
 | Remote backup API / download read | 30 / 300 seconds | Download reads have an idle limit, not a total transfer deadline. |
+| Backup File index | 300 seconds | The `frappe execute` call after an offsite backup with files. A timeout skips the index, not the backup. |
 | Prebuilt asset download read | 60 seconds | Per socket operation; the task deadline bounds total work. |
 | Site login / app enable or disable | 30 / 110 seconds | These can run directly in Admin requests rather than as queued tasks. |
 
@@ -143,15 +144,21 @@ Call `self.step_failed()` only when a task handles an error internally and still
 
 ## Callbacks
 
-`@on_success`, `@on_failure`, and `@on_cancel` take no arguments. The decorated method returns callback args, and the method name becomes the operation with underscores converted to hyphens.
+`@on_success`, `@on_failure`, and `@on_cancel` take no arguments. The decorated method returns callback args, and the method name becomes the operation with underscores converted to hyphens. The operation must exist in `CallbackOperations.operations` (`pilot/internal/tasks/callbacks.py`); the decorator raises `ValueError` for any other name when the task class is defined.
 
 Return `None` to skip a callback for that task instance.
 
-Explicit callbacks passed to `queue()` override callbacks declared on the task.
+Explicit callbacks passed to `queue()` override callbacks declared on the task. They are checked against the same operations at queue time.
+
+A callback can run more than once. If its process stops before the wrapper removes `callbacks.json`, for example on a host restart, an out-of-memory kill, or a worker crash during a replayed callback, recovery runs the callback again from the start. Write each operation so that repeating it is safe.
 
 ## Idempotency
 
-Use `idempotency_key` when duplicate submissions should return the same task. Use `resource_key` when only one active task should own a resource.
+Use `idempotency_key` when duplicate submissions should return the same task.
+
+## Resource keys
+
+A task declares the resources it holds while queued or running in its `resource_keys` property. `Task.queue()` refuses the task with `TaskConflictError` while another active task holds one of them. Build site and hostname keys with `get_site_resource_key()` and `get_host_resource_key()`; set `static_resource_keys` for fixed keys such as `"database-server"`. Pass `resource_key=` to `queue()` only to replace the task's own keys, as a migration chain does with its operation's keys.
 
 Required submit-only args can be named in `required_submit_args` when the runner needs a value that is not a dataclass constructor field.
 
@@ -198,18 +205,18 @@ For example, an admin API route:
 task_id = WizardSetupTask.queue(bench)
 ```
 
-`Task.queue()` in `pilot/tasks/base.py:65-81` does almost nothing itself — it forwards to `bench.tasks`, which is a `pilot.tasks.base.TaskRunner` (the facade), which forwards again to the real engine:
+`Task.queue()` in `pilot/tasks/base.py` builds the task to read its callbacks and resource keys, then forwards to `bench.tasks`, which is a `pilot.tasks.base.TaskRunner` (the facade), which forwards again to the real engine:
 
 ```python
 # pilot/tasks/base.py
 @classmethod
 def queue(cls, bench, callbacks=None, idempotency_key=None, resource_key=None, **args) -> str:
-    callbacks = cls._queue_callbacks(bench, args, callbacks)
+    task = cls.get_queued_task(bench, args)
     return bench.tasks.run_task(
         cls,
-        callbacks=callbacks,
+        callbacks=task.get_callbacks(callbacks),
         idempotency_key=idempotency_key,
-        resource_key=resource_key,
+        resource_key=task.resource_keys if resource_key is None else resource_key,
         **args,
     )
 ```
@@ -221,7 +228,7 @@ Two facades deep, no real work yet — just arg-filtering. The real engine is `p
 `pilot/internal/tasks/runner.py` + `payload.py`:
 
 ```python
-# internal/tasks/runner.py TaskRunner.submit()
+# internal/tasks/runner.py TaskRunner.run()
 payload = self._payloads.build(command, args, callbacks)
 self._store.create_queued(payload.metadata, payload.private_files, resource_key=resource_key)
 ```

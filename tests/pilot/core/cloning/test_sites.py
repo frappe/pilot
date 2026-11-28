@@ -39,6 +39,20 @@ def test_clone_uses_site_engine_instead_of_bench_defaults(
     assert imported[0]["db_port"] == getattr(destination.config, site_engine).port
 
 
+def test_clone_reaches_pilot_mariadb_over_tcp(source, monkeypatch):
+    """Not localhost: MySQL clients take it to mean the default socket, which may be a system MariaDB."""
+    imported = []
+    monkeypatch.setattr(
+        "pilot.managers.database.mariadb.MariaDBManager.client_socket", property(lambda self: "/pilot/run/mysqld.sock")
+    )
+    monkeypatch.setattr(SiteDatabaseClone, "run", lambda self: imported.append(self.config.copy()))
+    monkeypatch.setattr(SiteClone, "finish", lambda *args: None)
+    monkeypatch.setattr("pilot.core.site.clone_runtime.CloneRuntime", lambda *args, **kwargs: nullcontext())
+    source.site("source.localhost").clone("copy.localhost", on_progress=lambda message: None)
+    assert "db_socket" not in imported[0]
+    assert (imported[0]["db_host"], imported[0]["db_port"]) == ("127.0.0.1", source.config.mariadb.port)
+
+
 def test_clone_rejects_unsupported_site_engine_even_on_mariadb_bench(source):
     original = source.site("source.localhost")
     path = original.path / "site_config.json"
@@ -72,7 +86,7 @@ def test_clone_does_not_clean_database_before_import_starts(source, monkeypatch)
     def fail(*args):
         raise OSError("config write failed")
 
-    monkeypatch.setattr("pilot.core.site.clone.write_private_text", fail)
+    monkeypatch.setattr("pilot.internal.private_files.PrivateFile.write_text", fail)
     monkeypatch.setattr(
         SiteDatabaseClone, "cleanup", lambda database: cleaned.append(database.config["db_name"])
     )
@@ -259,7 +273,7 @@ def test_late_clone_failure_removes_owned_hosts_and_refreshes_nginx(
         if cleanup_failure == "database":
             raise RuntimeError("database cleanup failed")
 
-    def remove_hosts(name):
+    def remove_hosts(self, name):
         events.append("hosts removed")
         if cleanup_failure == "hosts":
             raise RuntimeError("hosts cleanup failed")
@@ -268,7 +282,7 @@ def test_late_clone_failure_removes_owned_hosts_and_refreshes_nginx(
     monkeypatch.setattr(SiteCommands, "set_admin_password", lambda *args: None)
     monkeypatch.setattr(SiteProvisioner, "write_pilot_communication_config", lambda *args: None)
     monkeypatch.setattr(SiteProvisioner, "add_to_hosts", lambda *args: events.append("hosts added"))
-    monkeypatch.setattr("pilot.managers.platform.remove_hosts_entry", remove_hosts)
+    monkeypatch.setattr("pilot.managers.platform.HostsFile.remove", remove_hosts)
     monkeypatch.setattr("pilot.core.site.clone_runtime.CloneRuntime", lambda *args, **kwargs: nullcontext())
 
     def reload(self):

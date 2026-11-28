@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib
 import logging
 import pkgutil
 import secrets
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,21 +21,13 @@ from pilot.tasks import Task
 from pilot.tasks.callbacks import TaskCallback as TaskCallback
 from pilot.tasks.callbacks import TaskCallbacks
 
-TASK_RETENTION_LIMIT = 100
-_TASK_PACKAGE_DIR = Path(__file__).resolve().parents[2] / "tasks"
-_NOT_A_TASK_MODULE = {"base"}
-_REGISTRY: tuple[dict[str, type[Task]], dict[str, list[str]]] | None = None
-_RUNNER_CLASS: type | None = None
+# Unlisted polling tasks are pruned; listed tasks are kept for good.
+UNLISTED_TASK_RETENTION_LIMIT = 100
 
 
 def generate_task_id() -> str:
+    """A new task id: the local time and a random suffix."""
     return datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
-
-
-@dataclass(frozen=True)
-class SubmissionResult:
-    task_id: str
-    created: bool
 
 
 class TaskRunner:
@@ -66,24 +58,7 @@ class TaskRunner:
         resource_key: str | list[str] | None = None,
         resource_handoff_from: str | None = None,
     ) -> str:
-        return self.submit(
-            command,
-            args,
-            callbacks=callbacks,
-            idempotency_key=idempotency_key,
-            resource_key=resource_key,
-            resource_handoff_from=resource_handoff_from,
-        ).task_id
-
-    def submit(
-        self,
-        command: str,
-        args: dict,
-        callbacks: TaskCallbacks | None = None,
-        idempotency_key: str | None = None,
-        resource_key: str | list[str] | None = None,
-        resource_handoff_from: str | None = None,
-    ) -> SubmissionResult:
+        """Queue the task and return its id, reusing an active task with the same idempotency key."""
         payload = self._payloads.build(command, args, callbacks)
         if idempotency_key is None:
             self._store.create_queued(
@@ -92,23 +67,22 @@ class TaskRunner:
                 resource_key=resource_key,
                 resource_handoff_from=resource_handoff_from,
             )
-            submission = SubmissionResult(payload.task_id, True)
         else:
-            idempotency_digest = self._idempotency_digest(idempotency_key)
             creation = self._store.create_idempotent_queued(
                 payload.metadata,
                 payload.private_files,
-                idempotency_digest,
+                self._idempotency_digest(idempotency_key),
                 payload.request_fingerprint,
                 resource_key=resource_key,
+                resource_handoff_from=resource_handoff_from,
             )
             if not creation.created:
-                return SubmissionResult(creation.task_id, False)
-            submission = SubmissionResult(creation.task_id, True)
+                return creation.task_id
         self._run_post_submission_housekeeping()
-        return submission
+        return payload.task_id
 
     def find_idempotent_task(self, command: str, args: dict, key: str | None) -> str | None:
+        """The active task queued with this idempotency key, if any."""
         if key is None:
             return None
         digest = self._idempotency_digest(key)
@@ -116,9 +90,12 @@ class TaskRunner:
         return self._store.find_idempotent_task(digest, payload.request_fingerprint)
 
     def _run_post_submission_housekeeping(self) -> None:
+        """Wake the worker and purge old unlisted tasks; a failure here does not fail the submit."""
         for operation in (
             TaskWorkerControl(self._bench_root).wake,
-            lambda: self._store.purge_terminal(TASK_RETENTION_LIMIT),
+            lambda: self._store.purge_terminal(
+                UNLISTED_TASK_RETENTION_LIMIT, lambda command: not is_command_listed(command)
+            ),
         ):
             try:
                 operation()
@@ -126,6 +103,7 @@ class TaskRunner:
                 logging.debug("Post-submission housekeeping step failed: %s", exc)
 
     def kill(self, task_id: str) -> None:
+        """Cancel a queued task or stop a running one."""
         status = self._store.read_status(task_id)
         if not status.is_active:
             raise TaskNotRunningError(f"Task is not active: {task_id} (status={status.value})")
@@ -141,8 +119,9 @@ class TaskRunner:
                 TaskStatus.KILLED,
                 {"finished_at": datetime.now(UTC).isoformat()},
             ):
-                current = self._store.read_status(task_id)
-                raise TaskNotRunningError(f"Task is not active: {task_id} (status={current.value})")
+                # The task started or ended since the status read; status only moves forward.
+                self.kill(task_id)
+                return
             self._store.remove_private_files(task_id, "secrets.json")
             try:
                 task_workers.wake(self._bench_root)
@@ -153,33 +132,35 @@ class TaskRunner:
 
     @staticmethod
     def _idempotency_digest(key: str) -> str:
+        """SHA-256 of a valid idempotency key."""
         if not isinstance(key, str) or not key or len(key) > 255:
             raise ValueError("Idempotency-Key must contain between 1 and 255 characters")
         return hashlib.sha256(key.encode()).hexdigest()
 
 
+@functools.cache
 def runner_class() -> type:
-    global _RUNNER_CLASS
-    if _RUNNER_CLASS is not None:
-        return _RUNNER_CLASS
+    """The TaskRunner subclass bound to the discovered task registry."""
 
     class BoundTaskRunner(TaskRunner):
         def __init__(self, bench_root: Path) -> None:
             jobs, required_args = task_registry()
             super().__init__(bench_root, jobs, required_args)
 
-    _RUNNER_CLASS = BoundTaskRunner
-    return _RUNNER_CLASS
+    return BoundTaskRunner
 
 
+@functools.cache
 def task_registry() -> tuple[dict[str, type[Task]], dict[str, list[str]]]:
-    global _REGISTRY
-    if _REGISTRY is None:
-        tasks = discover_tasks()
-        jobs = {cls.command: cls for cls in tasks}
-        required_args = {cls.command: required_task_args(cls) for cls in tasks}
-        _REGISTRY = (jobs, required_args)
-    return _REGISTRY
+    """Every task class by command, with each command's required arguments."""
+    jobs: dict[str, type[Task]] = {}
+    for cls in discover_tasks():
+        if jobs.setdefault(cls.command, cls) is not cls:
+            raise ValueError(
+                f"Task command {cls.command!r} is declared by both {jobs[cls.command]} and {cls}"
+            )
+    required_args = {command: required_task_args(cls) for command, cls in jobs.items()}
+    return jobs, required_args
 
 
 def is_command_cancellable_while_running(command: str) -> bool:
@@ -198,9 +179,12 @@ def is_command_listed(command: str) -> bool:
 
 
 def discover_tasks() -> list[type[Task]]:
+    """Every Task subclass in the pilot.tasks modules."""
     tasks = []
-    for module_info in pkgutil.iter_modules([str(_TASK_PACKAGE_DIR)], prefix="pilot.tasks."):
-        if module_info.name.rsplit(".", 1)[-1] in _NOT_A_TASK_MODULE:
+    for module_info in pkgutil.iter_modules(
+        [str(Path(__file__).resolve().parents[2] / "tasks")], prefix="pilot.tasks."
+    ):
+        if module_info.name.rsplit(".", 1)[-1] in {"base"}:
             continue
         module = importlib.import_module(module_info.name)
         for value in vars(module).values():

@@ -18,11 +18,10 @@ if TYPE_CHECKING:
 # Frappe builds every app's page islands here. Its archive holds only Frappe's own.
 PAGE_ISLAND_DIR = Path("frappe/public/dist/page-island")
 PAGE_ISLAND_URL = "/assets/frappe/dist/page-island/"
-_DOWNLOAD_TIMEOUT_SECONDS = 60
-_CHUNK_BYTES = 1024 * 1024
 
 
 def _asset_tables(app: App) -> list[dict]:
+    """The asset tables from the app's bench config."""
     from pilot.core.app.validator.base import bench_table
 
     assets = bench_table(app).get("assets", [])
@@ -30,6 +29,7 @@ def _asset_tables(app: App) -> list[dict]:
 
 
 def _build_dir(spa: dict) -> str:
+    """The normalized build directory of an asset table."""
     return posixpath.normpath(str(spa.get("build_dir", "")) or ".")
 
 
@@ -56,6 +56,8 @@ class PrebuiltAssets:
     """Assets the app's CI built for one commit (scripts/build-app-assets.sh), published on
     its GitHub release `assets-<branch>` as `<app>-<commit>.tar.gz` with a `.sha256`."""
 
+    download_timeout_seconds = 60
+
     def __init__(self, app: App) -> None:
         self.app = app
         # The archive's assets.json entries; None for archives without them.
@@ -70,15 +72,15 @@ class PrebuiltAssets:
         commit = self.app.installed_hash
         if not base_url or not commit:
             return False
-        name = f"{self.app.config.name}-{commit}.tar.gz"
+        name = f"{self.app.module_name}-{commit}.tar.gz"
         try:
-            with urllib.request.urlopen(f"{base_url}/{name}.sha256", timeout=_DOWNLOAD_TIMEOUT_SECONDS) as response:
+            with urllib.request.urlopen(f"{base_url}/{name}.sha256", timeout=self.download_timeout_seconds) as response:
                 expected = response.read().decode().split()[0]
         except (urllib.error.URLError, OSError, IndexError) as error:
-            print(f"  No prebuilt assets for {self.app.config.name} at {commit[:10]} ({error}).")
+            print(f"  No prebuilt assets for {self.app.module_name} at {commit[:10]} ({error}).")
             return False
 
-        print(f"  Downloading prebuilt assets for {self.app.config.name} at {commit[:10]}...")
+        print(f"  Downloading prebuilt assets for {self.app.module_name} at {commit[:10]}...")
         with tempfile.TemporaryDirectory(dir=self.app.path.parent, prefix=f".{name}-") as work:
             archive = Path(work) / name
             try:
@@ -93,6 +95,7 @@ class PrebuiltAssets:
 
     @property
     def release_url(self) -> str | None:
+        """The release download URL for the prebuilt assets, if any."""
         from pilot.integrations.git.base import GitProviderError
         from pilot.integrations.git.github import parse_github_owner_repo
         from pilot.internal.git import GitRepo
@@ -109,27 +112,56 @@ class PrebuiltAssets:
 
     def _swap_in(self, archive: Path, extracted: Path, commit: str) -> None:
         """Replace each published path whole, so files a newer build dropped do not linger."""
-        from pilot.utils import extract_tar_archive
+        from pilot.internal.archive import TarArchive
 
-        extract_tar_archive(archive, extracted)
-        manifest = json.loads((extracted / "manifest.json").read_text())
-        if manifest.get("app") != self.app.config.name or manifest.get("commit") != commit:
-            raise BenchError(f"Prebuilt assets for {self.app.config.name} were built for another commit.")
-        paths = [Path(relative) for relative in manifest.get("paths") or []]
+        TarArchive(archive).extract_to(extracted)
+        manifest = self._read_manifest(extracted / "manifest.json")
+        if manifest.get("app") != self.app.module_name or manifest.get("commit") != commit:
+            raise BenchError(f"Prebuilt assets for {self.app.module_name} were built for another commit.")
+        published = manifest.get("paths", [])
+        if not isinstance(published, list) or not all(isinstance(relative, str) for relative in published):
+            raise BenchError("The prebuilt asset manifest must list its published paths.")
+        paths = [Path(relative) for relative in published]
         for path in paths:
-            if not path.parts or path.is_absolute() or ".." in path.parts:
+            if not path.parts or path.is_absolute() or ".." in path.parts or "\0" in str(path):
                 raise BenchError(f"Prebuilt assets name a path outside the app: {str(path)!r}")
             if not (extracted / path).exists():
                 raise BenchError(f"Prebuilt assets list {str(path)!r} but do not contain it.")
         self.asset_maps = self._asset_maps(manifest)
-        self.has_studio_apps = Path(self.app.config.name, "public", "app_builds") in paths
+        self._validate_asset_files(extracted, paths)
+        self.has_studio_apps = Path(self.app.module_name, "public", "app_builds") in paths
         self._carry_over_page_islands(extracted, paths)
         for path in paths:
             self._replace(extracted / path, self.app.path / path)
 
+    @staticmethod
+    def _read_manifest(path: Path) -> dict:
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError) as error:
+            raise BenchError("Cannot read the prebuilt asset manifest.") from error
+        if not isinstance(manifest, dict):
+            raise BenchError("The prebuilt asset manifest must be a JSON object.")
+        return manifest
+
+    def _validate_asset_files(self, extracted: Path, paths: list[Path]) -> None:
+        """Check each URL against the files the archive is about to publish."""
+        app = self.app.module_name
+        prefix = f"/assets/{app}/"
+        for entries in (self.asset_maps or {}).values():
+            for url in entries.values():
+                relative = Path(url.removeprefix(prefix))
+                if not relative.parts or relative.is_absolute() or ".." in relative.parts or "\0" in url:
+                    raise BenchError(f"Prebuilt asset manifest references an invalid URL: {url}")
+                target = Path(app, "public", relative)
+                if not (extracted / target).is_file() or not any(
+                    target.is_relative_to(path) for path in paths
+                ):
+                    raise BenchError(f"Prebuilt asset manifest references a missing file: {url}")
+
     def _carry_over_page_islands(self, extracted: Path, paths: list[Path]) -> None:
         """Use the archive's islands when only Frappe has pages; else keep the bench's for its rebuild."""
-        if self.app.config.name != "frappe" or PAGE_ISLAND_DIR.parent not in paths:
+        if self.app.module_name != "frappe" or PAGE_ISLAND_DIR.parent not in paths:
             return
         if (extracted / PAGE_ISLAND_DIR).is_dir() and not self.has_other_page_islands:
             self.has_page_islands = True
@@ -146,13 +178,15 @@ class PrebuiltAssets:
 
     @property
     def has_other_page_islands(self) -> bool:
-        return any(app.has_page_islands for app in self.app.bench.apps() if app.config.name != "frappe")
+        """Whether another app uses page islands."""
+        return any(app.has_page_islands for app in self.app.bench.apps() if app.module_name != "frappe")
 
     def _asset_maps(self, manifest: dict) -> dict[str, dict[str, str]] | None:
+        """The asset maps from the manifest, or None when it has none."""
         names = [name for name in ("assets.json", "assets-rtl.json") if name in manifest]
         if not names:
             return None
-        prefix = f"/assets/{self.app.config.name}/"
+        prefix = f"/assets/{self.app.module_name}/"
         maps = {}
         for name in names:
             entries = manifest[name]
@@ -160,12 +194,13 @@ class PrebuiltAssets:
                 isinstance(key, str) and isinstance(url, str) and url.startswith(prefix)
                 for key, url in entries.items()
             ):
-                raise BenchError(f"Prebuilt assets for {self.app.config.name} have an invalid {name}.")
+                raise BenchError(f"Prebuilt assets for {self.app.module_name} have an invalid {name}.")
             maps[name] = entries
         return maps
 
     @staticmethod
     def _replace(source: Path, target: Path) -> None:
+        """Replace the target with the source, keeping the old copy until it succeeds."""
         previous = target.with_name(f".{target.name}.previous")
         shutil.rmtree(previous, ignore_errors=True)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -184,9 +219,10 @@ class PrebuiltAssets:
 
     @staticmethod
     def _download(url: str, destination: Path) -> str:
+        """Download the URL to the file and return its SHA-256."""
         digest = hashlib.sha256()
-        with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as response, destination.open("wb") as file:
-            while chunk := response.read(_CHUNK_BYTES):
+        with urllib.request.urlopen(url, timeout=PrebuiltAssets.download_timeout_seconds) as response, destination.open("wb") as file:
+            while chunk := response.read(1024 * 1024):
                 digest.update(chunk)
                 file.write(chunk)
         return digest.hexdigest()

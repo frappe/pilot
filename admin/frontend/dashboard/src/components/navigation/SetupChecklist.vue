@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import {
   Button,
   Checkbox,
@@ -12,6 +10,8 @@ import {
   TextInput,
   toast,
 } from 'frappe-ui'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '@/components/apps/AppIcon.vue'
 import CircularProgress from '@/components/common/CircularProgress.vue'
@@ -33,7 +33,16 @@ const github = reactive(useGithubConnection())
 const site = reactive(useNewSite())
 
 const onboarding = ref('')
-const siteStarted = ref(false)
+// The step is done once a site finished creating, not when its task was queued.
+const siteReady = computed(() => sites.value.some((entry) => entry.exists && !entry.provisioning))
+const siteCreating = computed(() => sites.value.some((entry) => entry.provisioning))
+let sitePoll: ReturnType<typeof setInterval> | null = null
+
+watch(siteCreating, (creating) => {
+  if (sitePoll) clearInterval(sitePoll)
+  sitePoll = creating ? setInterval(loadSites, 5000) : null
+})
+onUnmounted(() => sitePoll && clearInterval(sitePoll))
 const useToken = ref(false)
 const origin = window.location.origin
 
@@ -100,9 +109,9 @@ const steps = computed(() => [
     title: 'Launch your first site',
     description: 'Pick a name and apps. Pilot handles the rest.',
     action: 'Create site',
-    savingLabel: undefined,
-    done: siteStarted.value || sites.value.length > 0,
-    saving: site.creating,
+    savingLabel: siteCreating.value ? 'Creating site' : undefined,
+    done: siteReady.value,
+    saving: site.creating || siteCreating.value,
     canSave: !site.nameError,
     save: createSite,
   },
@@ -180,8 +189,7 @@ const createSite = async () => {
 
   if (!taskId) return false
 
-  siteStarted.value = true
-  loadSites()
+  await loadSites()
   openTaskDetailPage(router, taskId)
 
   return true
@@ -272,12 +280,13 @@ onMounted(refresh)
                 class="size-3.5"
                 :class="nodeStyles[nodeState(index)].icon"
               />
+
               <template v-else>{{ index + 1 }}</template>
             </span>
 
             <span
               class="whitespace-nowrap"
-              :class="index === current ? 'text-ink-gray-8 text-sm-medium' : 'text-ink-gray-6 text-sm'"
+              :class="index === current ? 'text-ink-gray-8 text-base-medium' : 'text-ink-gray-6 text-base'"
             >
               {{ step.name }}
             </span>
@@ -299,6 +308,7 @@ onMounted(refresh)
           <template v-if="currentStep.id === 'storage'">
             <div class="gap-3 grid sm:grid-cols-2">
               <TextInput v-model="storage.bucket" label="Bucket" placeholder="pilot-backups" />
+
               <Select
                 v-model="storage.region"
                 side="bottom"
@@ -488,6 +498,14 @@ onMounted(refresh)
                 </div>
               </template>
 
+              <div
+                v-if="site.registryError && !site.availableApps.length"
+                class="flex justify-between items-center gap-3 mt-5 text-ink-gray-6 text-p-sm"
+              >
+                Could not load the app list.
+                <Button label="Retry" @click="site.reloadApps()" />
+              </div>
+
               <ErrorMessage class="mt-4" :message="site.error" />
             </template>
           </template>
@@ -502,6 +520,7 @@ onMounted(refresh)
             label="Back"
             @click="current--"
           />
+
           <Button v-else class="mr-auto" variant="ghost" label="Finish later" @click="minimize" />
 
           <Button
@@ -535,7 +554,7 @@ onMounted(refresh)
     </template>
 
     <template #prefix>
-      <CircularProgress :value="progress" />
+      <CircularProgress :value="progress" class="size-4" />
     </template>
 
     <template #description>{{ doneCount }} of {{ steps.length }} done</template>

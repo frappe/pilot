@@ -58,12 +58,31 @@ server {
         return 301 {{ alias.redirect }}$request_uri;
     }
     {% else %}
+    {# the edge terminates TLS, so trust its scheme, but only from a known proxy #}
+    set $pilot_scheme $scheme;
+    {% if proxy_gate_enabled %}
+    if ({{ proxy_gate_variable }} = 1) { set $pilot_scheme $http_x_forwarded_proto; }
+    if ($pilot_scheme = "") { set $pilot_scheme $scheme; }
+    {% endif %}
+
     {% if alias.site %}
     root {{ sites_root }};
     client_max_body_size {{ client_max_body_size }};
 
 {{ site_embed }}
-    location /assets {
+    {# on a sandboxed bench a workload can write below sites/, so a link there must not reach a file it
+       cannot read. Only the locations that read sites/ refuse links: ACME and the embed serve folders
+       outside the bench. #}
+    location @previous_bundles {
+        root {{ previous_bundles_root }};
+        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+{{ asset_locations }}    location /assets {
+{{ asset_snapshot_rule }}        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri =404;
         expires 1y;
         add_header Cache-Control "public, immutable";
@@ -72,12 +91,14 @@ server {
     {# frappe's FORCE_DOWNLOAD_EXTENSIONS; inline markup would be stored XSS #}
     location ~* ^/files/.*\.(svg|svgz|html|htm|xhtml|xht|shtml|shtm|mhtml|mht|xml|xsl|xslt|swf)$ {
         root {{ alias.public_root }};
+        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         add_header Content-Disposition "attachment";
         try_files $uri @app;
     }
 
     location /files/ {
         root {{ alias.public_root }};
+        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri @app;
     }
 
@@ -88,7 +109,7 @@ server {
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    $proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto  $scheme;
+        proxy_set_header   X-Forwarded-Proto  $pilot_scheme;
         proxy_set_header   X-Frappe-Site-Name {{ alias.site }};
     }
 
@@ -98,7 +119,7 @@ server {
         proxy_set_header   Upgrade $http_upgrade;
         proxy_set_header   Connection "upgrade";
         proxy_set_header   X-Frappe-Site-Name {{ alias.site }};
-        proxy_set_header   Origin $scheme://$http_host;
+        proxy_set_header   Origin $pilot_scheme://$http_host;
         proxy_set_header   Host $host;
     }
 
@@ -110,7 +131,7 @@ server {
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    $proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto  $scheme;
+        proxy_set_header   X-Forwarded-Proto  $pilot_scheme;
         {% if alias.site %}
         proxy_set_header   X-Frappe-Site-Name {{ alias.site }};
         {% endif %}
@@ -299,7 +320,19 @@ server {
     {% if vhost.kind == "site" %}
 {{ site_embed }}
     {# static assets and public files served straight from disk #}
-    location /assets {
+    {# on a sandboxed bench a workload can write below sites/, so a link there must not reach a file it
+       cannot read. Only the locations that read sites/ refuse links: ACME and the embed serve folders
+       outside the bench. #}
+    location @previous_bundles {
+        root {{ previous_bundles_root }};
+        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+{{ asset_locations }}    location /assets {
+{{ asset_snapshot_rule }}        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri =404;
         expires 1y;
         add_header Cache-Control "public, immutable";
@@ -308,12 +341,14 @@ server {
     {# frappe's FORCE_DOWNLOAD_EXTENSIONS; inline markup would be stored XSS #}
     location ~* ^/files/.*\.(svg|svgz|html|htm|xhtml|xht|shtml|shtm|mhtml|mht|xml|xsl|xslt|swf)$ {
         root {{ vhost.public_root }};
+        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         add_header Content-Disposition "attachment";
         try_files $uri @app;
     }
 
     location /files/ {
         root {{ vhost.public_root }};
+        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri @app;
     }
 

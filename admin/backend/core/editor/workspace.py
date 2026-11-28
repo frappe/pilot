@@ -7,8 +7,6 @@ from pathlib import Path, PurePosixPath
 
 from admin.backend.core.editor.git import EditorGit
 
-_FILE_LIST_CAP = 20000
-
 
 class EditorPathError(ValueError):
     """Requested path escapes the workspace root."""
@@ -18,6 +16,10 @@ class HiddenPathError(ValueError):
     """Path is a dot file or inside a dot folder, such as `.git` or `.env`."""
 
 
+class ExcludedPathError(ValueError):
+    """Path is one the scope keeps out of the editor, such as a site's `site_config.json`."""
+
+
 class BinaryFileError(ValueError):
     """File is not valid UTF-8 text."""
 
@@ -25,10 +27,16 @@ class BinaryFileError(ValueError):
 class EditorWorkspace:
     """One installed app's directory, with path-safe file operations."""
 
-    def __init__(self, root: Path) -> None:
+    file_list_cap = 20000
+
+    def __init__(
+        self, root: Path, state_key: str = "", has_git: bool = True, excluded: tuple[Path, ...] = ()
+    ) -> None:
         self.root = Path(root)
         self.root_real = self.root.resolve()
-        self.git = EditorGit(self.root)
+        self.state_key = state_key or self.root.name
+        self.git = EditorGit(self.root, is_enabled=has_git)
+        self.excluded = tuple(path.resolve() for path in excluded)
 
     def safe(self, rel: str) -> Path:
         """Resolve a client path against the root, rejecting traversal, symlink escapes and dot files."""
@@ -45,7 +53,30 @@ class EditorWorkspace:
             raise EditorPathError(rel)
         if _is_hidden(clean) or _is_hidden(resolved.relative_to(self.root_real).as_posix()):
             raise HiddenPathError(rel)
+        if self.is_excluded(resolved):
+            raise ExcludedPathError(rel)
         return target
+
+    def is_excluded(self, path: Path) -> bool:
+        """Whether the path is, or is inside, a path the scope keeps out of the editor."""
+        resolved = path.resolve()
+        return any(resolved == excluded or excluded in resolved.parents for excluded in self.excluded)
+
+    def refuse_excluded_inside(self, path: Path) -> None:
+        """Deleting or moving a folder must not take an excluded path inside it along."""
+        resolved = path.resolve()
+        if any(resolved in excluded.parents for excluded in self.excluded):
+            raise ExcludedPathError(str(path))
+
+    @property
+    def search_exclusions(self) -> list[str]:
+        """ripgrep globs that keep the excluded paths below the root out of a search."""
+        paths = [
+            path.relative_to(self.root_real).as_posix()
+            for path in self.excluded
+            if self.root_real in path.parents
+        ]
+        return [glob for path in paths for glob in (f"!/{path}", f"!/{path}/**")]
 
     def relative(self, rel: str) -> str:
         """Validated in-app path, as git and the API expect to see it."""
@@ -55,9 +86,11 @@ class EditorWorkspace:
         """Validated in-app path whose whole tree a git command may change: no dot file inside."""
         target = self.safe(rel)
         _refuse_hidden_inside(target)
+        self.refuse_excluded_inside(target)
         return self.rel(target)
 
     def rel(self, abs_path: Path) -> str:
+        """The path relative to the app."""
         if abs_path == self.root:
             return "."
         return abs_path.relative_to(self.root).as_posix()
@@ -77,9 +110,12 @@ class EditorWorkspace:
         return blockers
 
     def tree(self, rel: str) -> list[dict]:
+        """The entries of a folder."""
         base = self.safe(rel)
         entries = []
         for item in os.scandir(base):
+            if self.is_excluded(Path(item.path)):
+                continue
             kind = "dir" if item.is_dir(follow_symlinks=False) else "file"
             info = item.stat(follow_symlinks=False)
             entries.append(
@@ -96,6 +132,7 @@ class EditorWorkspace:
         return entries
 
     def _mark_ignored(self, entries: list[dict]) -> None:
+        """Mark the entries git ignores."""
         if not self.git.is_repo:
             return
         ignored = self.git.ignored_set([e["path"] for e in entries])
@@ -104,6 +141,7 @@ class EditorWorkspace:
                 entry["ignored"] = True
 
     def read(self, rel: str) -> dict:
+        """The text of a file with its ETag; raise for a binary file."""
         raw = self.safe(rel).read_bytes()
         try:
             content = raw.decode("utf-8")
@@ -112,6 +150,7 @@ class EditorWorkspace:
         return {"path": rel, "content": content, "etag": _etag(raw)}
 
     def save(self, rel: str, content: str, if_match: str) -> tuple[int, dict]:
+        """Save a file if its ETag matches; return the status and result."""
         target = self.safe(rel)
         body = content.encode("utf-8")
         if target.exists():
@@ -128,6 +167,7 @@ class EditorWorkspace:
         return 200, {"etag": _etag(body)}
 
     def create(self, rel: str, kind: str) -> dict:
+        """Create a file or folder."""
         target = self.safe(rel)
         if target.exists():
             raise FileExistsError(rel)
@@ -139,9 +179,11 @@ class EditorWorkspace:
         return {"path": self.rel(target)}
 
     def rename(self, frm: str, to: str) -> dict:
+        """Rename a file or folder."""
         source = self.safe(frm)
         destination = self.safe(to)
         _refuse_hidden_inside(source)
+        self.refuse_excluded_inside(source)
         if source.resolve() in [destination.resolve(), *destination.resolve().parents]:
             raise EditorPathError(to)
         if destination.exists():
@@ -151,28 +193,39 @@ class EditorWorkspace:
         return {"path": self.rel(destination)}
 
     def delete(self, rel: str) -> None:
+        """Delete a file or folder; refuse the app root."""
         target = self.safe(rel)
         if target == self.root or target.resolve() == self.root_real:
             raise EditorPathError("cannot delete root")
         _refuse_hidden_inside(target)
+        self.refuse_excluded_inside(target)
         if target.is_dir() and not target.is_symlink():
             shutil.rmtree(target)
         else:
             target.unlink()
 
     def list_files(self) -> list[str]:
+        """Every file in the app."""
         if self.git.is_repo:
-            tracked = self.git.list_files(_FILE_LIST_CAP)
+            tracked = self.git.list_files(self.file_list_cap)
             if tracked is not None:
-                return [path for path in tracked if not _is_hidden(path)]
+                return [
+                    path
+                    for path in tracked
+                    if not _is_hidden(path) and not self.is_excluded(self.root / path)
+                ]
         out: list[str] = []
         for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = [d for d in dirnames if d != "node_modules" and not d.startswith(".")]
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if d != "node_modules" and not d.startswith(".") and not self.is_excluded(Path(dirpath) / d)
+            ]
             for name in filenames:
-                if name.startswith("."):
+                if name.startswith(".") or self.is_excluded(Path(dirpath) / name):
                     continue
                 out.append(self.rel(Path(dirpath) / name))
-                if len(out) >= _FILE_LIST_CAP:
+                if len(out) >= self.file_list_cap:
                     return out
         return out
 
@@ -198,6 +251,7 @@ def _clean_relative(rel: str) -> str:
 
 
 def _is_hidden(rel: str) -> bool:
+    """Whether a path part is hidden."""
     return any(part.startswith(".") for part in PurePosixPath(rel).parts)
 
 
@@ -211,4 +265,5 @@ def _refuse_hidden_inside(path: Path) -> None:
 
 
 def _etag(data: bytes) -> str:
+    """The ETag of the data."""
     return hashlib.sha256(data).hexdigest()[:16]

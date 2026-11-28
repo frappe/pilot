@@ -17,6 +17,8 @@ export default defineConfig(({ mode }) => {
       }),
       vue(),
     ],
+    // Relative, so the build also loads under a site's /_pilot; Flask points index.html at the mount.
+    base: './',
     build: {
       outDir: '../../backend/static/dashboard',
       emptyOutDir: true,
@@ -36,6 +38,8 @@ export default defineConfig(({ mode }) => {
         proxy: {
           '/api': { target: backendProxyUrl, changeOrigin: true, secure: false },
           '/socket.io': { target: backendProxyUrl, ws: true, changeOrigin: true, secure: false },
+          '/editor/': { target: backendProxyUrl, changeOrigin: true, secure: false },
+          '/editor-assets': { target: backendProxyUrl, changeOrigin: true, secure: false },
         },
       }),
     },

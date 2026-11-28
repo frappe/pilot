@@ -12,16 +12,18 @@ from pathlib import Path
 
 import psutil
 
-from pilot.core.alerts import ALERT_SUSTAINED_SECONDS, SustainedAlerts, notify
+from pilot.config.alert_limit import RESOURCE_LIMIT_FIELDS
 from pilot.core.bench.telemetry import DatumCredential
-from pilot.core.notification.events import raise_event, record_alert
+from pilot.core.notification.alert_log import FIRING, RESOLVED, AlertLog
+from pilot.core.server import Server
 from pilot.core.server.monitoring_config import MonitorConfigurator
-from pilot.core.server.monitoring_datum import MetricShipper
+from pilot.core.server.monitoring_datum import SEND_INTERVAL, TelemetryShipper
 from pilot.core.server.monitoring_proc import ProcMetricsReader
 from pilot.core.server.monitoring_processes import ProcessResolver
 from pilot.core.site import uptime_monitoring
-from pilot.managers.fluentbit import LogsConfigurator
-from pilot.utils import cli_root, iter_sibling_benches
+from pilot.core.site.activity_rollup import SiteActivityRollup
+from pilot.core.site.hourly_rollup import UptimeRollup
+from pilot.internal.jsonl_log import utc_now
 
 if typing.TYPE_CHECKING:
     from pilot.core.bench import Bench
@@ -30,28 +32,33 @@ if typing.TYPE_CHECKING:
 CPU_SAMPLE_INTERVAL = 1.0
 # Seconds from the end of one tick to the start of the next.
 METRICS_INTERVAL = 10.0
-UPTIME_INTERVAL = 5.0
+UPTIME_INTERVAL = 15.0
+ROLLUP_INTERVAL = 60.0
+TELEMETRY_INTERVAL = SEND_INTERVAL.total_seconds()
 
 ALERT_EVENT = "resource_limit_breached"
 
-# Raw MariaDB status counters/gauges + variables logged per cycle; the provider
-# turns consecutive samples into rates.
-_DB_STATUS_KEYS = (
-    "Com_insert",
-    "Com_update",
-    "Com_delete",
-    "Com_select",
-    "Questions",
-    "Innodb_buffer_pool_reads",
-    "Innodb_buffer_pool_read_requests",
-    "Innodb_row_lock_time",
-    "Innodb_row_lock_waits",
-    "Threads_connected",
-)
-_DB_VARIABLE_KEYS = ("innodb_buffer_pool_size", "max_connections")
 
 
 class Monitor:
+    # Raw MariaDB status counters/gauges + variables logged per cycle; the provider
+    # turns consecutive samples into rates.
+    db_status_keys = (
+        "Com_insert",
+        "Com_update",
+        "Com_delete",
+        "Com_select",
+        "Questions",
+        "Innodb_buffer_pool_reads",
+        "Innodb_buffer_pool_read_requests",
+        "Innodb_row_lock_time",
+        "Innodb_row_lock_waits",
+        "Threads_connected",
+    )
+    # Short CPU and memory spikes are normal, so a breach must last this long to fire, and the
+    # usage must stay under the limit this long to resolve.
+    alert_window_seconds = 300
+
     def __init__(self, bench: "Bench"):
         self.bench = bench
         self._configurator = MonitorConfigurator(bench)
@@ -66,15 +73,18 @@ class Monitor:
         self._io_before: tuple[dict[str, int], dict[str, int]] | None = None
 
     def monitored_targets(self) -> dict[str, int]:
+        """The monitored processes, resolved on first use."""
         if self._targets is None:
             self._targets = ProcessResolver(self.bench).resolve()
         return self._targets
 
     def sample_cpu(self) -> None:
+        """Record the CPU counters before the sample window."""
         pids = [pid for pid in self.monitored_targets().values() if psutil.pid_exists(pid)]
         self._cpu_before = (self._cpu_fields(), {pid: self._proc_cpu_seconds(pid) for pid in pids})
 
     def compute_cpu(self) -> None:
+        """Compute the CPU usage over the sample window."""
         assert self._cpu_before is not None, "sample_cpu() must run before compute_cpu()"
         fields_before, proc_before = self._cpu_before
         fields_after = self._cpu_fields()
@@ -106,9 +116,11 @@ class Monitor:
         }
 
     def sample_io(self) -> None:
+        """Record the network and disk counters before the sample window."""
         self._io_before = (self._net_fields(), self._disk_io_fields())
 
     def compute_io(self) -> None:
+        """Compute the network and disk rates over the sample window."""
         assert self._io_before is not None, "sample_io() must run before compute_io()"
         net_before, disk_before = self._io_before
         net_after, disk_after = self._net_fields(), self._disk_io_fields()
@@ -133,32 +145,32 @@ class Monitor:
 
     @property
     def log_path(self) -> Path:
+        """The bench metrics log."""
         return self._configurator.log_path
 
     @property
     def system_log_path(self) -> Path:
+        """The system metrics log."""
         return self._configurator.system_log_path
 
     @property
     def db_log_path(self) -> Path:
+        """The database metrics log."""
         return self._configurator.db_log_path
 
     @property
     def slow_query_log_path(self) -> Path:
+        """The slow query log."""
         return self._configurator.slow_query_log_path
 
     @property
     def alerts_path(self) -> Path:
+        """The file with the resource alert state."""
         return self.system_log_path.with_suffix(".alerts")
 
-    def _alert_payload(self, breached: list[str], system_record: dict) -> dict[str, typing.Any]:
+    def _alert_payload(self, breaches: list[dict]) -> dict[str, typing.Any]:
         """Alert body for the webhook, mail, and Central sinks: event, message, context."""
-        limits = self.bench.config.resource_limits
-        readings = self._readings(system_record)
-        crossed = [
-            {"limit": name, "threshold": getattr(limits, name), "reading": readings[name]}
-            for name in breached
-        ]
+        crossed = [{key: breach[key] for key in ("limit", "threshold", "reading")} for breach in breaches]
         summary = ", ".join(f"{item['limit']} at {item['reading']}%" for item in crossed)
         return {
             "event": ALERT_EVENT,
@@ -169,66 +181,64 @@ class Monitor:
             "message": f"{self.bench.config.name}: {summary}",
             "context": {
                 "bench": self.bench.config.name,
-                "time": system_record["time"],
-                "sustained_seconds": ALERT_SUSTAINED_SECONDS,
+                "time": max(breach["time"] for breach in breaches),
+                "sustained_seconds": self.alert_window_seconds,
                 "breached_limits": crossed,
             },
         }
 
     def send_alert_if_required(self, system_record: dict) -> None:
-        """Send system alerts if required based on the breach limits set"""
-        alerts = SustainedAlerts(self.alerts_path)
-        due = alerts.due(self._breached_limits(system_record))
+        """A breach that holds for the window fires one alert for all limits it crossed, which resolves once
+        usage stays under the limit for the window. A limit turned off drops its alert without a resolution."""
         limits = self.bench.config.resource_limits
-        self.announce_recovered([name for name in alerts.recovered if getattr(limits, name, 0)])
-
-        # Recording runs off `sustained`, not `due`: a sink accepting the alert retires
-        # the condition from `due` for good, and must not retire an incident the bench
-        # never managed to write down. Once written it is not written again.
-        unrecorded = alerts.unrecorded(alerts.sustained())
-        if unrecorded and record_alert(self.bench, self._alert_payload(unrecorded, system_record)):
-            alerts.mark_recorded(unrecorded)
-
-        if not due:
-            return
-
-        if notify(self.bench, self._alert_payload(due, system_record)):
-            alerts.mark_notified(due)
-
-    def announce_recovered(self, names: list[str]) -> None:
-        """Tell webhooks that resource use they heard about is back under its limit."""
-        if not names:
-            return
-        raise_event(
-            self.bench,
-            feed=False,
-            event="resource_limit_recovered",
-            title="Resource use back under the limit",
-            category="Server",
-            severity="Info",
-            message=f"{self.bench.config.name}: {', '.join(names)} back under the limit",
-            action_route="/insights/analytics",
-            context={"recovered_limits": names},
+        enabled = [name for name in RESOURCE_LIMIT_FIELDS if getattr(limits, name)]
+        breaches = self.get_breaches(system_record)
+        alerts = AlertLog(self.alerts_path, self.alert_window_seconds)
+        alerts.retain(enabled)
+        alerts.update(active=breaches, clear=[name for name in enabled if name not in breaches])
+        alerts.deliver(
+            self.bench, FIRING, lambda names: self._alert_payload(alerts.get_details(names)), grouped=True
         )
+        alerts.deliver(self.bench, RESOLVED, self.get_recovered_payload, grouped=True)
+
+    def get_recovered_payload(self, names: list[str]) -> dict[str, typing.Any]:
+        """The event that resolves a resource alert."""
+        return {
+            "event": "resource_limit_recovered",
+            "title": "Resource use back under the limit",
+            "category": "Server",
+            "severity": "Info",
+            "action_route": "/insights/analytics",
+            "message": f"{self.bench.config.name}: {', '.join(names)} back under the limit",
+            "context": {"bench": self.bench.config.name, "time": utc_now(), "recovered_limits": names},
+        }
 
     @staticmethod
     def _readings(system_record: dict) -> dict[str, float]:
+        """The readings to compare with the resource limits."""
         return {
             "cpu_usage_limit": system_record["cpu_percent"],
             "memory_usage_limit": system_record["memory"]["percent"],
             "disk_space_limit": system_record["storage"]["disk"]["percent"],
         }
 
-    def _breached_limits(self, system_record: dict) -> list[str]:
+    def get_breaches(self, system_record: dict) -> dict[str, dict]:
+        """Each resource limit the readings exceed, with its threshold, reading and time."""
         limits = self.bench.config.resource_limits
-        breached = []
+        breaches = {}
         for name, reading in self._readings(system_record).items():
             limit = getattr(limits, name)
             if limit and reading > limit:
-                breached.append(name)
-        return breached
+                breaches[name] = {
+                    "limit": name,
+                    "threshold": limit,
+                    "reading": reading,
+                    "time": system_record["time"],
+                }
+        return breaches
 
     def collect_system_metrics(self) -> dict:
+        """The system metrics record."""
         record = {
             "time": datetime.now(UTC).isoformat(),
             "load_avg": self._load_average(),
@@ -259,9 +269,9 @@ class Monitor:
         except Exception:
             return None
         record: dict[str, typing.Any] = {"time": datetime.now(UTC).isoformat()}
-        for key in _DB_STATUS_KEYS:
+        for key in self.db_status_keys:
             record[key] = _to_int(status.get(key))
-        for key in _DB_VARIABLE_KEYS:
+        for key in ("innodb_buffer_pool_size", "max_connections"):
             record[key] = _to_int(variables.get(key))
         record["total_ram_bytes"] = self._memory_usage().get("total_bytes")
         self._append(self.db_log_path, record)
@@ -281,11 +291,12 @@ class Monitor:
             if not isinstance(database, MariaDB) or not database.is_slow_log_enabled():
                 return
             log = SlowQueryLog(self.slow_query_log_path)
-            log.append(database.scan_slow_queries(since=log.watermark()))
+            log.append(database.get_new_slow_queries(since=log.watermark()))
         except Exception:
             return
 
     def collect_application_metrics(self) -> dict:
+        """The process metrics record."""
         processes = []
         for service, pid in self.monitored_targets().items():
             try:
@@ -303,6 +314,7 @@ class Monitor:
         return record
 
     def _proc_usage(self, seconds_before: float, pid: int, delta_total: float) -> float:
+        """The CPU percent a process used in the window."""
         try:
             delta = self._proc_cpu_seconds(pid) - seconds_before
         except psutil.NoSuchProcess:
@@ -310,6 +322,7 @@ class Monitor:
         return round(delta / delta_total * 100, 2) if delta_total > 0 else 0.0
 
     def _process_metrics(self, service: str, pid: int) -> dict:
+        """The metrics of one process."""
         read_bytes, write_bytes = self._io_bytes(pid)
         return {
             "service": service,
@@ -323,51 +336,66 @@ class Monitor:
         }
 
     def _cpu_percent(self, pid: int) -> float:
+        """The computed CPU percent of a process."""
         return self._proc_cpu.get(pid, 0.0)
 
     def _cpu_fields(self) -> dict[str, float]:
+        """The system CPU counters."""
         return self._proc_reader.cpu_fields()
 
     def _proc_cpu_seconds(self, pid: int) -> float:
+        """The CPU seconds a process used."""
         return self._proc_reader.proc_cpu_seconds(pid)
 
     def _net_fields(self) -> dict[str, int]:
+        """The network counters."""
         return self._proc_reader.net_fields()
 
     def _disk_io_fields(self) -> dict[str, int]:
+        """The disk IO counters."""
         return self._proc_reader.disk_io_fields()
 
     def _process_state(self, pid: int) -> str:
+        """The process state."""
         return self._proc_reader.process_state(pid)
 
     def _proc_memory_bytes(self, pid: int) -> int:
+        """The memory a process uses."""
         return self._proc_reader.proc_memory_bytes(pid)
 
     def _io_bytes(self, pid: int) -> tuple[int, int]:
+        """The bytes a process read and wrote."""
         return self._proc_reader.io_bytes(pid)
 
     def _open_fds(self, pid: int) -> int:
+        """The open file count of a process."""
         return self._proc_reader.open_fds(pid)
 
     def _load_average(self) -> tuple[float, float, float]:
+        """The load averages."""
         return self._proc_reader.load_average()
 
     def _memory_usage(self) -> dict:
+        """The memory usage."""
         return self._proc_reader.memory_usage()
 
     def _disk_usage(self, path: Path) -> dict:
+        """The disk usage of a path."""
         return self._proc_reader.disk_usage(path)
 
     def _storage_usage(self) -> dict:
+        """The storage usage."""
         return self._proc_reader.storage_usage()
 
     @staticmethod
     def _append(path: Path, record: dict) -> None:
+        """Append a JSON record to a log."""
         with path.open("a") as log_file:
             log_file.write(json.dumps(record) + "\n")
 
 
 def _to_int(value: object) -> int:
+    """The value as an int, or 0."""
     try:
         return int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
@@ -375,12 +403,11 @@ def _to_int(value: object) -> int:
 
 
 def _production_monitors() -> list[Monitor]:
+    """A monitor for each production bench."""
     from pilot.core.bench import Bench
-
-    sentinel = cli_root() / "benches" / ".monitor-placeholder"
     return [
         Monitor(bench=Bench(bench_config, bench_path))
-        for bench_path, bench_config in iter_sibling_benches(sentinel)
+        for bench_path, bench_config in Server().benches.iter_configs()
         if bench_config.production.enabled
     ]
 
@@ -391,32 +418,45 @@ def collect_metrics() -> None:
     if not monitors:
         return
 
-    # Before the shipper and Fluent Bit read the token, so both ship with the rotated one.
-    bench = monitors[0].bench
-    if bench.config.central.enabled:
-        DatumCredential(bench, bench.config.telemetry.token, on_progress=print).rotate_if_expiring()
-
     for monitor in monitors:
         monitor.sample_cpu()
         monitor.sample_io()
     time.sleep(CPU_SAMPLE_INTERVAL)
 
-    shipper = MetricShipper(bench.config.telemetry)
     for monitor in monitors:
         monitor.compute_cpu()
         monitor.compute_io()
-        shipper.add_application(monitor.collect_application_metrics())
+        monitor.collect_application_metrics()
 
     # System/DB-wide metrics describe the shared host, not any one bench -
     # collect them exactly once per tick, not once per bench.
     host = monitors[0]
-    shipper.add_system(host.collect_system_metrics())
-    shipper.add_database(host.collect_database_metrics())
+    host.collect_system_metrics()
+    host.collect_database_metrics()
     host.collect_slow_queries()
-    # One tick, one POST, after every log is on disk.
+
+
+def send_telemetry() -> None:
+    """Send Datum what Beacon reads from this server, each 5 minutes. The uptime thread sends `pilot_sites`."""
+    from pilot.core.bench.runtime import BenchRuntime
+
+    monitors = _production_monitors()
+    if not monitors:
+        return
+
+    bench = monitors[0].bench
+    if bench.config.central.enabled:
+        DatumCredential(bench, bench.config.telemetry.token, on_progress=print).rotate_if_expiring()
+
+    shipper = TelemetryShipper(bench.config.telemetry)
+    shipper.add_info()
+    shipper.add_database_up(BenchRuntime(bench).is_database_ready)
+    shipper.add_filesystems()
+    now = datetime.now(UTC)
+    shipper.add_backups([monitor.bench.backups.get_recent_history(now) for monitor in monitors])
+    shipper.add_central_requests(now)
     shipper.send()
-    # Logs read the same config, so a credential that arrives later starts both.
-    LogsConfigurator().sync(host.bench.config.telemetry)
+    shipper.send_update_events()
 
 
 def run_every(interval: float, job: typing.Callable[[], None]) -> None:
@@ -429,10 +469,29 @@ def run_every(interval: float, job: typing.Callable[[], None]) -> None:
         time.sleep(interval)
 
 
+def update_site_rollups() -> None:
+    """Hourly per-site counts, so the Sites list reads a few KB instead of a week of logs."""
+    from pilot.core.bench import Bench
+
+    for bench_path, config in Server().benches.iter_configs():
+        bench = Bench(config, bench_path)
+        for rollup in (UptimeRollup(bench), SiteActivityRollup(bench)):
+            try:
+                rollup.update()
+            except Exception:
+                traceback.print_exc()
+
+
 def main() -> None:
-    """Uptime pings get their own thread, so a slow metrics tick cannot delay them."""
+    """Uptime pings and telemetry get their own threads, so a slow metrics tick cannot delay them."""
     threading.Thread(
-        target=run_every, args=(UPTIME_INTERVAL, uptime_monitoring.main), name="uptime", daemon=True
+        target=run_every, args=(UPTIME_INTERVAL, uptime_monitoring.UptimeRunner().run), name="uptime", daemon=True
+    ).start()
+    threading.Thread(
+        target=run_every, args=(ROLLUP_INTERVAL, update_site_rollups), name="rollups", daemon=True
+    ).start()
+    threading.Thread(
+        target=run_every, args=(TELEMETRY_INTERVAL, send_telemetry), name="telemetry", daemon=True
     ).start()
     run_every(METRICS_INTERVAL, collect_metrics)
 

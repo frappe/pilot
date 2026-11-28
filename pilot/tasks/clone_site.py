@@ -13,8 +13,18 @@ class CloneSiteTask(Task):
     target_bench: str
     admin_password: Annotated[str, Arg(cli=False)]
 
-    @step("clone", lambda self: f"Clone {self.site} into {self.name}")
+    @property
+    def resource_keys(self) -> list[str]:
+        """The resources this task holds while active."""
+        return [
+            self.get_site_resource_key(self.site),
+            f"bench:{self.target_bench}",
+            self.get_host_resource_key(self.name),
+        ]
+
+    @step("clone", lambda self: f"Clone {self.site} into {self.name}", icon="lucide-package-plus")
     def run(self) -> None:
+        """Clone the site to the target bench."""
         from pilot.core.bench import Bench
 
         destination = Bench(self.bench.path.parent / self.target_bench)

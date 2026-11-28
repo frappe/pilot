@@ -27,13 +27,29 @@ class AppDependencyInstaller:
         *,
         skip_assets: bool = False,
     ) -> list["App"]:
+        """Install the apps this app depends on and return them."""
         resolver = self._find_resolver()
         if resolver is None:
             return []
+        declared = self.get_declared_dependencies()
+        if declared is not None:
+            resolver.dependencies = declared
         self._install_missing(resolver, on_progress, skip_assets)
         return self._dependency_apps(resolver)
 
+    def get_declared_dependencies(self) -> dict[str, str] | None:
+        """The app dependencies the checkout's pyproject.toml declares, which a branch install
+        may have moved past the marketplace entry's; None when it declares no table."""
+        from pilot.core.app.validator.base import bench_table
+        from pilot.core.app.validator.dependency_declarations import DependencyDeclarationsCheck
+
+        if "frappe-dependencies" not in bench_table(self.app):
+            return None
+        declared = DependencyDeclarationsCheck().get_frappe_dependencies(self.app)
+        return {name: specifier for name, specifier in declared.items() if name != "frappe"}
+
     def _find_resolver(self) -> Resolver | None:
+        """The marketplace resolver for the app, or None when it is not listed."""
         try:
             return Marketplace(self.bench).find_app(self.app.config.name)
         except AppNotFoundError as exc:
@@ -49,6 +65,7 @@ class AppDependencyInstaller:
     def _install_missing(
         self, resolver: Resolver, on_progress: Callable[[str], None], skip_assets: bool
     ) -> None:
+        """Install the dependencies the bench does not have yet."""
         if all(self.bench.is_app_installed(dep) for dep in resolver.dependencies):
             return
 
@@ -77,6 +94,7 @@ class AppDependencyInstaller:
             )
 
     def _dependency_apps(self, resolver: Resolver) -> list["App"]:
+        """The installed dependency apps, without the app itself."""
         try:
             names = [dep.app for dep in resolver.resolve()[:-1]]  # exclude self (last entry)
         except DependencyResolutionError:
@@ -95,6 +113,7 @@ class AppDependencyInstaller:
         return apps
 
     def _missing_required_apps(self) -> list[str]:
+        """The required apps that are not in the bench."""
         from pilot.core.app.validator.dependency_declarations import DependencyDeclarationsCheck
 
         required = DependencyDeclarationsCheck().get_frappe_dependencies(self.app)

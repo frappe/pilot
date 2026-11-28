@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import importlib.util
 import time
+from collections.abc import Sequence
 
 from pilot.core.database.base import (
     Database,
@@ -18,7 +20,7 @@ from pilot.core.database.engines.helpers import (
     is_local_host,
     validated_process_id,
 )
-from pilot.exceptions import DatabaseError
+from pilot.exceptions import DatabaseConnectError, DatabaseError
 
 
 class PostgreSQL(Database):
@@ -38,6 +40,24 @@ class PostgreSQL(Database):
         self._database = database
         self._connect_timeout = connect_timeout
 
+    @property
+    def has_driver(self) -> bool:
+        """Whether this Python can import psycopg2."""
+        return importlib.util.find_spec("psycopg2") is not None
+
+    @property
+    def connection_settings(self) -> dict:
+        """How to connect, for a query run by another interpreter."""
+        return {
+            "engine": "postgres",
+            "host": self._host,
+            "port": self._port,
+            "user": self._user,
+            "password": self._password,
+            "database": self._database,
+            "connect_timeout": self._connect_timeout,
+        }
+
     def _connect(self):
         """Every connection is bound to one database, so a server-wide instance
         (empty `database`) uses the maintenance database named after its user."""
@@ -55,16 +75,17 @@ class PostgreSQL(Database):
                 connect_timeout=self._connect_timeout,
             )
         except psycopg2.Error as exc:
-            raise DatabaseError(f"Could not connect to PostgreSQL at {self._host}:{self._port}: {exc}") from exc
+            raise DatabaseConnectError(f"Could not connect to PostgreSQL at {self._host}:{self._port}: {exc}") from exc
 
-    def execute(self, query: str, read_only: bool = True) -> QueryResult:
+    def execute(self, query: str, read_only: bool = True, *, params: Sequence = ()) -> QueryResult:
+        """Run the query, read-only by default, and return its result."""
         conn = self._connect()
         start = time.monotonic()
         try:
             if read_only:
                 conn.set_session(readonly=True)
             with conn.cursor() as cursor:
-                cursor.execute(query)
+                cursor.execute(query, tuple(params) or None)
                 if cursor.description:
                     columns = [d[0] for d in cursor.description]
                     raw = cursor.fetchmany(MAX_ROWS + 1)
@@ -89,6 +110,7 @@ class PostgreSQL(Database):
             conn.close()
 
     def get_tables(self) -> list[str]:
+        """The public table names."""
         conn = self._connect()
         try:
             with conn.cursor() as cursor:
@@ -100,6 +122,7 @@ class PostgreSQL(Database):
             conn.close()
 
     def get_table_columns(self, table: str) -> list[dict]:
+        """The columns of a table."""
         conn = self._connect()
         try:
             with conn.cursor() as cursor:
@@ -113,6 +136,7 @@ class PostgreSQL(Database):
             conn.close()
 
     def get_schema(self) -> list[dict]:
+        """Every public table with its columns."""
         conn = self._connect()
         try:
             with conn.cursor() as cursor:
@@ -159,14 +183,16 @@ class PostgreSQL(Database):
     def kill_process(self, process_id: int) -> None:
         """pg_terminate_backend reports a missing backend by returning false."""
         pid = validated_process_id(process_id)
-        result = self.execute(f"SELECT pg_terminate_backend({pid})")
+        result = self.execute("SELECT pg_terminate_backend(%s)", params=[pid])
         if not result.rows or not result.rows[0][0]:
             raise DatabaseError(f"No such process: {pid}")
 
     def get_active_connections(self) -> int:
+        """The number of open connections."""
         return int(self.execute("SELECT COUNT(*) FROM pg_stat_activity").rows[0][0])
 
     def get_lock_waits(self) -> LockWaitStatus:
+        """The ungranted locks and the lock timeout."""
         current = int(self.execute("SELECT COUNT(*) FROM pg_locks WHERE NOT granted").rows[0][0])
         timeout_ms = int(self.execute("SELECT setting FROM pg_settings WHERE name = 'lock_timeout'").rows[0][0])
         # PostgreSQL keeps no cumulative lock-wait counter; lock_timeout of 0 means disabled.
@@ -196,7 +222,7 @@ class PostgreSQL(Database):
                 table=self._relation_name(row[7], row[3], tables),
                 index=None,
                 state=row[4],
-                started=str(row[5]) if row[5] is not None else None,
+                started=row[5].isoformat() if hasattr(row[5], "isoformat") else row[5],
                 query=row[6],
                 rows_locked=None,
                 rows_modified=None,
@@ -210,16 +236,17 @@ class PostgreSQL(Database):
         wanted = {int(row[3]) for row in rows if row[3]}
         if not wanted:
             return {}
-        oids = ", ".join(str(oid) for oid in wanted)
         catalog = self._scoped_to(database).execute(
             "SELECT c.oid, n.nspname, c.relname FROM pg_class c "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
-            f"WHERE c.oid IN ({oids})"
+            "WHERE c.oid = ANY(%s)",
+            params=[sorted(wanted)],
         )
         return {int(row[0]): f"{database}.{row[1]}.{row[2]}" for row in catalog.rows}
 
     @staticmethod
     def _relation_name(database: str | None, oid: int | None, names: dict[int, str]) -> str | None:
+        """The relation name for an OID, or a placeholder."""
         if not database or not oid:
             return None
         relation_oid = int(oid)
@@ -251,6 +278,7 @@ class PostgreSQL(Database):
         )
 
     def _server_database_bytes(self) -> int:
+        """The total size of every database."""
         result = self.execute(
             "SELECT COALESCE(SUM(size_bytes), 0), COUNT(*) FILTER (WHERE size_bytes IS NULL) "
             "FROM (SELECT pg_database_size(datname) AS size_bytes FROM pg_database "
@@ -262,11 +290,13 @@ class PostgreSQL(Database):
         return int(total)
 
     def _scoped_to(self, database: str) -> "PostgreSQL":
+        """A client for another database on the same server."""
         return PostgreSQL(
             self._host, self._port, self._user, self._password, database, self._connect_timeout
         )
 
     def get_table_sizes(self) -> list[TableSize]:
+        """The size of each table."""
         result = self.execute(
             "SELECT c.relname, pg_table_size(c.oid), pg_indexes_size(c.oid) "
             + self._TABLE_SIZE_SOURCE
@@ -283,12 +313,14 @@ class PostgreSQL(Database):
         ]
 
     def get_data_directory(self) -> str | None:
+        """The data directory, or None for a remote server."""
         if not is_local_host(self._host):
             return None
         result = self.execute("SELECT setting FROM pg_settings WHERE name = 'data_directory'")
         return str(result.rows[0][0]) if result.rows else None
 
     def get_schema_sizes(self) -> dict[str, int]:
+        """The size of each database."""
         result = self.execute(
             "SELECT datname, pg_database_size(datname) FROM pg_database WHERE NOT datistemplate"
         )

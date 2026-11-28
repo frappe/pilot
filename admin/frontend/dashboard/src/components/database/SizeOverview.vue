@@ -58,7 +58,7 @@ const partColumns = [
 ] as const
 
 const columns = computed(() => [
-  { key: 'name', label: props.site ? 'Table' : 'Database', class: 'w-[34%] max-w-0' },
+  { key: 'name', label: props.site ? 'Table' : 'Database', class: 'w-[34%] min-w-48 max-w-0' },
   { key: 'size', label: 'Size', class: 'w-[13%]' },
   { key: 'share', label: 'Share', class: 'w-[13%]' },
   ...partColumns.map((part) => ({ key: part.key, label: part.label, class: 'w-[13%]' })),
@@ -174,10 +174,10 @@ const groups = computed(() => {
         },
         {
           label: 'Binary logs',
-          value: binlog
+          value: binlog?.enabled
             ? `${binlog.file_count} ${binlog.file_count === 1 ? 'file' : 'files'} · ${formatBytes(binlog.size_bytes)}`
             : 'Off',
-          dot: binlog ? 'bg-surface-green-7' : 'bg-surface-gray-4',
+          dot: binlog?.enabled ? 'bg-surface-green-7' : 'bg-surface-gray-4',
         },
       ],
     },
@@ -297,9 +297,9 @@ const updatedLabel = computed(() => {
 </script>
 
 <template>
-  <section class="flex xl:flex-row flex-col xl:h-[calc(100dvh-93px)] text-sm tabular-nums fade-in">
+  <section class="flex xl:flex-row flex-col xl:h-[calc(100dvh-93px)] text-base tabular-nums fade-in">
     <aside
-      class="flex flex-col order-last p-5 xl:overflow-y-auto border-t xl:border-t-0 xl:border-l border-outline-gray-1 w-full xl:w-[19rem] shrink-0"
+      class="flex flex-col order-last p-5 xl:pb-2 xl:overflow-y-auto border-t xl:border-t-0 xl:border-l border-outline-gray-1 w-full xl:w-[19rem] shrink-0"
     >
       <Badge :label="site || 'Server-wide'" size="sm" class="self-start" />
 
@@ -346,10 +346,10 @@ const updatedLabel = computed(() => {
         :key="group.label"
         class="flex flex-col mt-3 pt-3 border-t border-outline-gray-2"
       >
-        <dt class="flex items-center h-7 text-sm-medium text-ink-gray-8">{{ group.label }}</dt>
+        <dt class="flex items-center h-7 text-base-medium text-ink-gray-8">{{ group.label }}</dt>
 
         <div v-for="fact in group.rows" :key="fact.label" class="flex items-center gap-2 h-7">
-          <dt class="w-[8.5rem] text-ink-gray-5 shrink-0">{{ fact.label }}</dt>
+          <dt class="w-40 text-ink-gray-5 shrink-0">{{ fact.label }}</dt>
           <Skeleton v-if="loading && group.label === 'Disk'" class="rounded-2 w-16 h-3.5" />
           <dd v-else class="flex items-center gap-2 text-ink-gray-8">
             <span v-if="fact.dot" class="rounded-full size-1.5" :class="fact.dot" />
@@ -433,14 +433,22 @@ const updatedLabel = computed(() => {
             <RouterLink
               v-if="row.site"
               :to="{ query: { ...$route.query, site: row.site } }"
-              class="after:absolute after:inset-0 text-ink-gray-8 shrink-0"
+              class="after:absolute after:inset-0 min-w-0 text-ink-gray-8 truncate"
             >
               {{ row.label }}
             </RouterLink>
-            <span v-else class="text-ink-gray-6 shrink-0">{{ row.label }}</span>
-            <span v-if="row.site" class="min-w-0 font-mono text-ink-gray-4 text-xs truncate">
+            <span v-else class="min-w-0 text-ink-gray-6 truncate">{{ row.label }}</span>
+            <span v-if="row.site" class="max-sm:hidden min-w-0 font-mono text-ink-gray-4 text-xs truncate">
               {{ row.detail }}
             </span>
+
+            <RouterLink
+              v-if="row.site"
+              :to="{ name: 'SiteDetail', params: { name: row.site } }"
+              :aria-label="`Open ${row.site}`"
+              title="Open site"
+              class="relative self-center size-3.5 text-ink-gray-4 hover:text-ink-gray-8 transition-colors duration-150 lucide-arrow-up-right shrink-0"
+            />
           </span>
         </template>
 

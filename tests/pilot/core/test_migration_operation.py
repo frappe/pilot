@@ -663,7 +663,7 @@ def test_bypass_patch_rejects_patch_other_than_diagnosed_patch(tmp_path: Path) -
     operation.diagnosis = {"patch": "frappe.patches.expected"}
 
     with (
-        patch("pilot.utils.run_command") as run_command,
+        patch("pilot.internal.command.run_command") as run_command,
         pytest.raises(MigrationStateError, match="diagnosed failing patch"),
     ):
         operation.bypass_patch("frappe.patches.other")
@@ -795,7 +795,7 @@ def test_next_revert_site_skips_pending_and_recovered_sites(tmp_path: Path) -> N
 
 
 def test_snapshot_creation_rejects_another_unresolved_owner(tmp_path: Path) -> None:
-    from pilot.core.site.migration_backup import SiteMigrationBackup
+    from pilot.core.site.backups.migration import SiteMigrationBackup
 
     site = MagicMock()
     site.path = tmp_path / "site1.localhost"
@@ -821,7 +821,7 @@ def test_bypass_patch_records_audit(tmp_path: Path) -> None:
     operation.diagnosis = {"patch": "frappe.patches.expected"}
 
     mock_bench.audit_action.reset_mock()
-    with patch("pilot.utils.run_command", return_value=MagicMock(returncode=0)):
+    with patch("pilot.internal.command.run_command", return_value=MagicMock(returncode=0)):
         operation.bypass_patch("frappe.patches.expected")
 
     mock_bench.audit_action.assert_called_once()
@@ -849,7 +849,7 @@ def test_bypass_patch_auto_resumes_migration(tmp_path: Path) -> None:
     operation.return_state = "migrating"
     operation.diagnosis = {"patch": "frappe.patches.expected"}
 
-    with patch("pilot.utils.run_command", return_value=MagicMock(returncode=0)):
+    with patch("pilot.internal.command.run_command", return_value=MagicMock(returncode=0)):
         operation.bypass_patch("frappe.patches.expected")
 
     assert operation.state == "migrating"
@@ -897,6 +897,36 @@ def test_reverting_a_branch_switch_migration_returns_the_app_to_its_branch(tmp_p
     assert mock_bench._reinstall_apps.call_args.args[0] == {"myapp"}
 
 
+def test_a_failed_backup_after_a_branch_switch_can_restore_the_app(tmp_path: Path) -> None:
+    """The site never migrated, so the app goes back to its branch without a database restore."""
+    mock_bench, operation = _branch_switch_migration(tmp_path)
+    operation.state = get_state("backing_up")
+    mock_bench.site.return_value.migration_backup.create.side_effect = RuntimeError("disk full")
+
+    with pytest.raises(RuntimeError):
+        operation.back_up_site("site1.localhost")
+
+    assert operation.state == "needs_attention"
+    assert operation.can_revert
+    operation.revert()
+    operation.revert_apps()
+    mock_bench.app.return_value.return_to.assert_called_once_with("main", "1111111")
+    assert operation.state == "restarting"
+    mock_bench.site.return_value.migration_backup.restore.assert_not_called()
+
+
+def test_restore_is_unavailable_when_nothing_changed_or_a_migrated_site_has_no_backup(tmp_path: Path) -> None:
+    operation, _ = _backing_up_operation(tmp_path)
+    operation.site("site1.localhost").backup_status = "failed"
+    assert not operation.can_revert
+
+    operation.site("site1.localhost").migration_status = "failed"
+    assert not operation.can_revert
+
+    operation.site("site1.localhost").backup_status = "backed_up"
+    assert operation.can_revert
+
+
 def _backing_up_operation(tmp_path: Path):
     from pilot.core.bench.migration.store import MigrationStore
 
@@ -942,7 +972,7 @@ def test_a_stopped_task_callback_leaves_the_operation_to_the_next_task(tmp_path:
 
 
 def test_chain_tasks_register_the_stopped_step_callback() -> None:
-    from pilot.internal.tasks.callbacks import validate_callback
+    from pilot.internal.tasks.callbacks import CallbackOperations
     from pilot.tasks.migrate import MigrateTask
     from pilot.tasks.migration_backup import MigrationBackupTask
     from pilot.tasks.update import UpdateTask
@@ -956,7 +986,7 @@ def test_chain_tasks_register_the_stopped_step_callback() -> None:
         args.operation_id, args.site = "op-1", "site1.localhost"
         assert task.fail_migration_step(args)["phase"] == phase
     assert (
-        validate_callback({"operation": "fail-migration-step", "args": {}})["operation"]
+        CallbackOperations.validate({"operation": "fail-migration-step", "args": {}})["operation"]
         == "fail-migration-step"
     )
 
@@ -1016,7 +1046,7 @@ def test_a_stopped_revert_chain_can_resume_from_its_checkpoint(tmp_path, phase):
 def test_an_interrupted_action_recovers_only_before_it_queues_a_chain_task(tmp_path, monkeypatch, task_name):
     import importlib
 
-    from pilot.internal.tasks.callbacks import run_callback
+    from pilot.internal.tasks.callbacks import CallbackOperations
 
     operation, bench = _backing_up_operation(tmp_path)
     operation.state = get_state("needs_attention")
@@ -1033,12 +1063,12 @@ def test_an_interrupted_action_recovers_only_before_it_queues_a_chain_task(tmp_p
     monkeypatch.setattr("pilot.core.bench.Bench", lambda root: bench)
 
     operation.retry()
-    run_callback(spec, {"bench_root": str(tmp_path), "task_id": "action-task"})
+    CallbackOperations({"bench_root": str(tmp_path), "task_id": "action-task"}).run(spec)
     assert operation.state == "needs_attention"
 
     operation.retry()
     operation.chain.append({"task_id": "next-task", "command": "migration-backup"})
-    run_callback(spec, {"bench_root": str(tmp_path), "task_id": "action-task"})
+    CallbackOperations({"bench_root": str(tmp_path), "task_id": "action-task"}).run(spec)
     assert operation.state == "backing_up"
 
 
@@ -1299,14 +1329,14 @@ def test_a_chain_task_records_itself_when_its_queuer_stopped_first(tmp_path: Pat
     ):
         store.get_for_chain_task(operation.id, "task-501", "migrate", {"site": "site1.localhost"})
 
-    assert store.get(operation.id).chain == [
-        {"command": "migrate", "task_id": "task-501", "site": "site1.localhost"}
-    ]
+    [entry] = store.get(operation.id).chain
+    assert entry.pop("started_at")
+    assert entry == {"command": "migrate", "task_id": "task-501", "site": "site1.localhost"}
 
 
 @pytest.mark.parametrize("suffix", ["", "."])
 def test_a_stopped_step_names_the_error_the_task_printed(tmp_path: Path, suffix: str) -> None:
-    from pilot.internal.tasks.callbacks import _last_task_error
+    from pilot.internal.tasks.callbacks import CallbackOperations
 
     task_dir = tmp_path / "tasks" / "task-101"
     task_dir.mkdir(parents=True)
@@ -1315,7 +1345,7 @@ def test_a_stopped_step_names_the_error_the_task_printed(tmp_path: Path, suffix:
         "<14>1 2026-10-27T04:25:21+00:00 host migration-backup 1 - - Error: [Errno 28] No space left on device\n"
         "<14>1 2026-10-27T04:25:21+00:00 host migration-backup 1 - - Error: 1\n"
     )
-    reason = _last_task_error({"bench_root": str(tmp_path), "task_id": "task-101"})
+    reason = CallbackOperations({"bench_root": str(tmp_path), "task_id": "task-101"}).last_task_error
     assert reason == "[Errno 28] No space left on device"
 
     operation, _mock_bench = _backing_up_operation(tmp_path)
@@ -1326,12 +1356,12 @@ def test_a_stopped_step_names_the_error_the_task_printed(tmp_path: Path, suffix:
 
 
 def test_a_killed_task_has_no_error_to_name(tmp_path: Path) -> None:
-    from pilot.internal.tasks.callbacks import _last_task_error
+    from pilot.internal.tasks.callbacks import CallbackOperations
 
     task_dir = tmp_path / "tasks" / "task-101"
     task_dir.mkdir(parents=True)
     (task_dir / "output.log").write_text("<14>1 t host migrate 1 - - Executing patch\n")
-    assert _last_task_error({"bench_root": str(tmp_path), "task_id": "task-101"}) == ""
+    assert CallbackOperations({"bench_root": str(tmp_path), "task_id": "task-101"}).last_task_error == ""
 
 
 def _operation_with_backups(tmp_path: Path, sizes: dict[str, int], in_s3: frozenset[str] = frozenset()):
@@ -1392,8 +1422,10 @@ def test_a_refused_migration_leaves_no_site_in_maintenance(tmp_path: Path, monke
     operation = _operation_with_backups(tmp_path, {"a.localhost": 600})
     monkeypatch.setattr(MigrationOperation, "ensure_disk_space", _ensure_disk_space)
 
-    with _free_disk(100), patch.object(MigrationOperation, "_prepare_sites") as prepare, pytest.raises(
-        InsufficientDiskSpaceError
+    with (
+        _free_disk(100),
+        patch.object(MigrationOperation, "_prepare_sites") as prepare,
+        pytest.raises(InsufficientDiskSpaceError),
     ):
         operation.begin()
 
@@ -1488,3 +1520,218 @@ def test_revert_apps_skips_an_app_removed_after_the_update(tmp_path: Path) -> No
     operation.bench.app.assert_called_once_with("frappe")
     assert any("Skipping removed_app" in message for message in progress)
     assert operation.revert_checkpoints["apps"] is True
+
+
+def test_update_apps_records_each_app_through_validate_and_update(tmp_path: Path) -> None:
+    from pilot.core.bench.migration.store import MigrationStore
+
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+
+    def validate(apps_filter, on_progress, pins, on_app):
+        on_app("frappe", "success")
+
+    def build(apps_filter, on_progress, on_app):
+        on_app("frappe", "success")
+
+    mock_bench.app.return_value.installed_hash = "2222222"
+    mock_bench._update_apps.side_effect = validate
+    mock_bench._rebuild_assets.side_effect = build
+    store = MigrationStore(mock_bench)
+    operation = store._create("update", apps=[AppRevision("frappe", "1111111")], apps_filter=None, sites=[])
+    operation.state = get_state("updating")
+    steps: list[str] = []
+
+    operation.update_apps(on_step=lambda key, label: steps.append(key))
+
+    saved = store.get(operation.id).apps[0]
+    assert (saved.validate_status, saved.update_status) == ("success", "success")
+    assert steps[:2] == ["validate", "update"]
+
+
+def test_a_failed_chain_task_gets_its_finish_time(tmp_path: Path) -> None:
+    from pilot.core.bench.migration.store import MigrationStore
+
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+    mock_bench._rebuild_assets.side_effect = MigrateError("yarn build failed")
+    store = MigrationStore(mock_bench)
+    operation = store._create("update", apps=[AppRevision("frappe", "1111111")], apps_filter=None, sites=[])
+    operation.state = get_state("updating")
+    operation.chain = [
+        {"command": "update", "task_id": "task-301", "started_at": "2026-01-01T00:00:00+00:00"}
+    ]
+
+    with pytest.raises(MigrateError):
+        operation.update_apps()
+
+    assert operation.chain[0]["finished_at"]
+    assert operation.apps[0].update_status == "pending"
+
+
+def test_a_failed_update_records_each_app_for_datum(tmp_path: Path) -> None:
+    """The monitor sends these records, so Beacon sees one app version that fails on many servers."""
+    from pilot.config.monitor import get_update_log
+    from pilot.core.bench.migration.store import MigrationStore
+
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+    operation = MigrationStore(mock_bench)._create(
+        "update",
+        apps=[
+            AppRevision(
+                "erpnext",
+                "a1b2c3d4e5f6a7b8",
+                "https://github.com/frappe/erpnext",
+                target_sha="v15.40.0",
+                target_kind="tag",
+            )
+        ],
+        apps_filter=None,
+        sites=[],
+    )
+    operation.state = get_state("migrating")
+    operation.diagnosis = {"phase": "migrating", "message": "Patch failed", "output_excerpt": "Traceback"}
+
+    operation._enter_needs_attention("migrating", "a.example.com")
+
+    [record] = get_update_log().read_newest_first()
+    assert {
+        key: record[key]
+        for key in ("app", "from_version", "to_version", "status", "phase", "site", "message")
+    } == {
+        "app": "erpnext",
+        "from_version": "a1b2c3d4e5f6",
+        "to_version": "v15.40.0",
+        "status": "failed",
+        "phase": "migrating",
+        "site": "a.example.com",
+        "message": "Patch failed",
+    }
+
+
+def backing_up_operation(tmp_path: Path):
+    from pilot.core.bench.migration.store import MigrationStore
+
+    bench = MagicMock()
+    bench.path = tmp_path
+    bench.site.return_value.maintenance_settings = {"maintenance_mode": 0, "pause_scheduler": 0}
+    operation = MigrationStore(bench)._create(
+        "update", apps=[AppRevision("frappe", "abc")], apps_filter=None, sites=["one.local", "two.local"]
+    )
+    with patch("pilot.tasks.migration_backup.MigrationBackupTask.queue", return_value="backup-1"):
+        operation.begin()
+    return operation
+
+
+def test_stop_cancels_the_backup_and_its_callback_ends_the_migration(tmp_path: Path) -> None:
+    operation = backing_up_operation(tmp_path)
+
+    operation.stop()
+
+    operation.bench.tasks.kill.assert_called_once_with("backup-1")
+    stopped = operation.store.get(operation.id)
+    stopped.fail_stopped_step("backup-1", "backing_up", "one.local")
+    assert stopped.state == "stopped"
+    assert stopped.decisions[-1]["action"] == "stop"
+    operation.bench.site.return_value.set_maintenance_settings.assert_called_with(
+        {"maintenance_mode": 0, "pause_scheduler": 0}
+    )
+
+
+def test_a_stopped_chain_queues_no_next_task(tmp_path: Path) -> None:
+    operation = backing_up_operation(tmp_path)
+    operation.store.request_stop(operation.id)
+
+    with patch("pilot.tasks.migration_backup.MigrationBackupTask.queue") as queue:
+        operation.back_up_site("one.local")
+        assert operation.enqueue_next() is None
+
+    queue.assert_not_called()
+    assert operation.state == "stopped"
+    operation.bench.site.return_value.migration_backup.discard.assert_called()
+
+
+def test_stop_is_refused_once_the_update_has_started(tmp_path: Path) -> None:
+    from pilot.exceptions import TaskNotCancellableError
+
+    operation = backing_up_operation(tmp_path)
+    operation.bench.tasks.kill.side_effect = TaskNotCancellableError("running")
+
+    with pytest.raises(MigrationStateError, match="update has started"):
+        operation.stop()
+
+    assert not operation.is_stop_requested
+
+
+def test_stop_cancels_the_task_the_chain_queued_meanwhile(tmp_path: Path) -> None:
+    operation = backing_up_operation(tmp_path)
+    latest = operation.store.get(operation.id)
+    latest.chain.append({"command": "migration-backup", "task_id": "backup-2", "site": "two.local"})
+    latest._save()
+
+    operation.stop()
+
+    assert [call.args[0] for call in operation.bench.tasks.kill.call_args_list] == ["backup-1", "backup-2"]
+
+
+@pytest.mark.parametrize("state", ["updating", "migrating", "needs_attention"])
+def test_stop_is_allowed_only_while_backing_up(tmp_path: Path, state: str) -> None:
+    operation = backing_up_operation(tmp_path)
+    operation.state = get_state(state)
+
+    with pytest.raises(MigrationStateError, match="only while it takes backups"):
+        operation.stop()
+
+    assert not operation.is_stop_requested
+
+
+def test_a_migration_that_already_switched_app_code_cannot_stop(tmp_path: Path) -> None:
+    operation = backing_up_operation(tmp_path)
+    operation.apps_updated = True
+
+    assert not operation.can_stop
+
+
+def test_a_failed_start_deletes_the_record_so_it_cannot_own_the_sites(tmp_path: Path) -> None:
+    """Left in preparing, the record would block the sites' next backup, and nothing could dismiss it."""
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+    site = mock_bench.site.return_value
+    site.maintenance_settings = {"maintenance_mode": 0, "pause_scheduler": 0}
+
+    from pilot.core.bench.migration.store import MigrationStore
+
+    store = MigrationStore(mock_bench)
+    operation = store.create_site_migrate("site1.localhost")
+    with (
+        patch("pilot.tasks.migration_backup.MigrationBackupTask.queue", side_effect=BenchError("resource busy")),
+        pytest.raises(BenchError, match="resource busy"),
+    ):
+        operation.begin()
+
+    assert store.get_all() == []
+    site.set_maintenance_settings.assert_called_with({"maintenance_mode": 0, "pause_scheduler": 0})
+
+
+def test_a_branch_switch_backup_failure_keeps_the_sites_in_maintenance(tmp_path: Path) -> None:
+    """The switched code already runs; reopening the sites would serve it on an unmigrated schema."""
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+    site = mock_bench.site.return_value
+    site.maintenance_settings = {"maintenance_mode": 0, "pause_scheduler": 0}
+    site.migration_backup.create.side_effect = RuntimeError("dump failed")
+
+    from pilot.core.bench.migration.operation import AppRevision
+    from pilot.core.bench.migration.store import MigrationStore
+
+    switched = AppRevision(name="crm", sha="1111111", updated_sha="2222222", branch="main")
+    operation = MigrationStore(mock_bench).create_site_migrate("crm.local", switched_app=switched)
+    with patch("pilot.tasks.migration_backup.MigrationBackupTask.queue", return_value="task-101"):
+        operation.begin()
+    with pytest.raises(RuntimeError, match="dump failed"):
+        operation.back_up_site("crm.local")
+
+    assert operation.state == "needs_attention"
+    site.set_maintenance_settings.assert_not_called()
+    mock_bench.reload_workers.assert_not_called()

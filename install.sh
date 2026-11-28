@@ -32,7 +32,6 @@ CI_MODE="${PILOT_CI:-}"
 PILOT_VERSION="${PILOT_VERSION:-}"
 
 MARIADB_REPO_SETUP_URL="https://r.mariadb.com/downloads/mariadb_repo_setup"
-FLUENT_BIT_REPO="https://packages.fluentbit.io"
 # Match the runtime's own defaults (MariaDBManager/PostgresManager).
 MARIADB_VERSION="11.8"
 POSTGRES_VERSION="16"
@@ -284,30 +283,8 @@ add_distro_repos() {
         debian|ubuntu)
             fetch_and_run_as_root "$MARIADB_REPO_SETUP_URL" \
                 --mariadb-server-version="mariadb-$MARIADB_VERSION" \
-                --skip-maxscale
-            add_fluent_bit_repo ;;
+                --skip-maxscale ;;
     esac
-}
-
-# Debian/Ubuntu do not package Fluent Bit, which ships the bench logs to Datum.
-add_fluent_bit_repo() {
-    # shellcheck disable=SC1091
-    codename=$(. /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
-    repo="$FLUENT_BIT_REPO/$DISTRO/$codename"
-    # A release without packages would fail the apt-get update every other package needs.
-    if ! curl -fsI "$repo/dists/$codename/InRelease" >/dev/null 2>&1; then
-        echo "Warning: Fluent Bit has no packages for $DISTRO $codename, so bench logs are not shipped."
-        return 0
-    fi
-
-    # Staged files, not a pipe: run_sudo may feed the sudo password on stdin.
-    key="$(mktemp)"
-    list="$(mktemp)"
-    curl -fsSL --proto '=https' --tlsv1.2 "$FLUENT_BIT_REPO/fluentbit.key" -o "$key"
-    echo "deb [signed-by=/etc/apt/keyrings/fluentbit.asc] $repo $codename main" > "$list"
-    run_sudo install -D -m 644 "$key" /etc/apt/keyrings/fluentbit.asc
-    run_sudo install -m 644 "$list" /etc/apt/sources.list.d/fluent-bit.list
-    rm -f "$key" "$list"
 }
 
 # One MariaDB, PostgreSQL and Redis per bench user (rootless, systemctl --user),
@@ -357,9 +334,7 @@ production_packages() {
             waf=$(waf_packages)
             [ -n "$waf" ] || echo "Warning: the nginx ModSecurity module is not packaged for this release, so the WAF is unavailable." >&2
             # shellcheck disable=SC2086
-            printf '%s\n' nginx certbot supervisor $waf
-            # The bench user cannot sudo apt, so `pilot setup telemetry` relies on this install.
-            if pkg_available fluent-bit; then printf '%s\n' fluent-bit; fi ;;
+            printf '%s\n' nginx certbot supervisor $waf ;;
         arch)   printf '%s\n' nginx certbot supervisor ;;
     esac
 }
@@ -380,8 +355,8 @@ install_node() {
         if [ "$NODE_VERSION" -ge 24 ] 2>/dev/null; then
             return 0
         fi
-        echo "❌ Error: Pilot needs Node.js 24 or later, but found $(node -v)."
-        echo "Please install Node.js 24 or later and retry."
+        echo "❌ Error: Pilot needs Node.js 24 or later, but found $(node -v) at $(command -v node)."
+        echo "Install Node.js 24 or later, or put it first on PATH, and retry."
         exit 1
     fi
     # An unknown distro only gets Node when apt is there to install it.
@@ -431,7 +406,11 @@ install_system_packages() {
     # useradd). A non-root install may skip it only when the complete host stack
     # is already present, such as the second pass after root provisioning.
     if ! is_root; then
-        system_packages_present && return 0
+        if system_packages_present; then
+            # Node is present, so this only rejects one older than 24.
+            install_node
+            return 0
+        fi
         if ! command -v sudo >/dev/null 2>&1; then
             echo "sudo is not installed and you are not root, so base packages cannot"
             echo "be installed. Re-run this installer as root first, then as the bench user:"
@@ -602,6 +581,67 @@ EOF
     chmod 644 /etc/logrotate.d/pilot
 }
 
+# The distro mariadbd AppArmor profile (Ubuntu 26.04) denies ~/pilot; it includes
+# local/mariadbd, where this keeps one block per bench user. An empty profile
+# (MariaDB's own repo) or no AppArmor skips it.
+install_mariadb_apparmor_override() {
+    home="$(bench_home "$1")"
+    apparmor_dir="${APPARMOR_DIR:-/etc/apparmor.d}"
+    profile="$apparmor_dir/mariadbd"
+    [ -n "$home" ] && [ -f "$profile" ] || return 0
+    grep -q '^[[:space:]]*profile[[:space:]]' "$profile" || return 0
+    echo "Allowing mariadbd to use Pilot's MariaDB directories for '$1'..."
+    override="$apparmor_dir/local/mariadbd"
+    begin="# BEGIN Pilot for '$1'"
+    end="# END Pilot for '$1'"
+    mkdir -p "$apparmor_dir/local"
+    touch "$override"
+    {
+        awk -v begin="$begin" -v end="$end" '$0 == begin { skip = 1 } !skip { print } $0 == end { skip = 0 }' "$override"
+        cat <<EOF
+$begin
+owner $home/pilot/databases/ r,
+owner $home/pilot/databases/mariadb/ r,
+owner $home/pilot/databases/mariadb/** rwk,
+owner $home/pilot/system/logs/ r,
+owner $home/pilot/system/logs/** rw,
+$end
+EOF
+    } > "$override.pilot"
+    mv "$override.pilot" "$override"
+    chmod 644 "$override"
+    if command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -r "$profile"
+    fi
+}
+
+# Ubuntu 24.04+ blocks unprivileged user namespaces through AppArmor, so systemd
+# cannot start a sandboxed workload unit (PrivateUsers=) and Pilot falls back to
+# no sandbox. This profile lets systemd-executor, which sets up a unit's
+# namespaces before it starts the unit, create them.
+install_systemd_executor_userns_profile() {
+    apparmor_dir="${APPARMOR_DIR:-/etc/apparmor.d}"
+    executor="${SYSTEMD_EXECUTOR:-/usr/lib/systemd/systemd-executor}"
+    restrict="${USERNS_RESTRICT_SYSCTL:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}"
+    [ -d "$apparmor_dir" ] && [ -x "$executor" ] && [ "$(cat "$restrict" 2>/dev/null)" = 1 ] || return 0
+    echo "Allowing systemd to create the user namespaces of sandboxed bench units..."
+    cat > "$apparmor_dir/pilot-systemd-executor" <<EOF
+# Managed by Pilot install.sh: lets systemd start sandboxed (PrivateUsers=) units.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pilot-systemd-executor $executor flags=(unconfined) {
+  userns,
+
+  include if exists <local/pilot-systemd-executor>
+}
+EOF
+    chmod 644 "$apparmor_dir/pilot-systemd-executor"
+    if command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -r "$apparmor_dir/pilot-systemd-executor"
+    fi
+}
+
 # `command -v` returns the bare name for shell builtins like `test`, but a
 # sudoers Cmnd must be a fully-qualified path or visudo rejects the whole file.
 # Mirror the runtime's shutil.which by taking only an absolute PATH match.
@@ -734,6 +774,8 @@ prepare_host() {
     install_nginx_include "$BENCH_USER"
     set_nginx_worker_user "$BENCH_USER"
     install_logrotate "$BENCH_USER"
+    install_mariadb_apparmor_override "$BENCH_USER"
+    install_systemd_executor_userns_profile
     install_sudoers_grants "$BENCH_USER"
     install_build_swap_helper "$BENCH_USER"
 
@@ -770,12 +812,15 @@ require_linger() {
     exit 1
 }
 
-release_api_url() {
-    if [ -n "$PILOT_VERSION" ]; then
-        echo "https://api.github.com/repos/$GITHUB_SLUG/releases/tags/$PILOT_VERSION"
-    else
-        echo "https://api.github.com/repos/$GITHUB_SLUG/releases?per_page=1"
-    fi
+# The releases feed lists prereleases, newest first, and is not under the GitHub API rate limit.
+latest_release_tag() {
+    curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/$GITHUB_SLUG/releases.atom" \
+        | grep -o 'releases/tag/[^"]*' | sed -n '1s|.*/||p'
+}
+
+release_asset_url() {
+    tag="${PILOT_VERSION:-$(latest_release_tag)}"
+    [ -n "$tag" ] && echo "https://github.com/$GITHUB_SLUG/releases/download/$tag/pilot.tar.gz"
 }
 
 # The release tarball ships the compiled admin frontend and a VERSION file;
@@ -793,10 +838,9 @@ fetch_pilot() {
     fi
 
     echo "Fetching pilot ${PILOT_VERSION:-(latest release)}..."
-    asset_url=$(curl -fsSL --proto '=https' --tlsv1.2 "$(release_api_url)" \
-        | grep -o 'https://[^"]*/pilot\.tar\.gz' | head -n1)
+    asset_url=$(release_asset_url) || true
     if [ -z "$asset_url" ]; then
-        echo "Could not find a pilot.tar.gz release asset." >&2
+        echo "Could not find the latest Pilot release." >&2
         echo "Install a development checkout instead with: $INSTALL_URL --dev" >&2
         exit 1
     fi
@@ -929,7 +973,7 @@ install_for_user() {
 }
 
 # ── run ───────────────────────────────────────────────────────────────────────
-require_supported_release
+require_supported_release /etc/os-release
 install_system_packages
 
 if is_root; then

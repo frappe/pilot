@@ -5,14 +5,16 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from pilot.utils import run_command
+from pilot.internal.command import run_command
 
 
 def systemctl(*args: str) -> list[str]:
+    """The systemctl --user command."""
     return ["systemctl", "--user", *args]
 
 
 def systemctl_env() -> dict:
+    """The environment systemctl --user needs."""
     env = dict(os.environ)
     runtime_dir = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     # Without the bus address systemd-run starts an uncapped scope and reports success.
@@ -35,6 +37,34 @@ def can_cap_memory() -> bool:
     return trial.returncode == 0
 
 
+# systemd's exit status when it cannot set up a unit's namespaces.
+_EXIT_NAMESPACE = 226
+
+
+def get_sandbox_error(properties: list[str]) -> str:
+    """Why a trial unit with these properties fails to start here, or "" when it runs."""
+    if not shutil.which("systemd-run"):
+        return "systemd-run is not installed."
+    argv = ["systemd-run", "--user", "--wait", "--quiet", "--collect"]
+    for directive in properties:
+        argv += ["-p", directive]
+    try:
+        trial = subprocess.run(
+            [*argv, "true"], env=systemctl_env(), capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    if trial.returncode == 0:
+        return ""
+    if trial.returncode == _EXIT_NAMESPACE:
+        return (
+            "systemd could not create the sandbox's user namespace (exit 226). "
+            "The host blocks unprivileged user namespaces; on Ubuntu 24.04 that is "
+            "kernel.apparmor_restrict_unprivileged_userns = 1."
+        )
+    return trial.stderr.strip() or f"systemd-run exited with code {trial.returncode}."
+
+
 def memory_capped(argv: list[str], memory_max_mb: int, swap_max_mb: int) -> list[str]:
     """Run argv in a transient scope capped at memory_max_mb of RAM and swap_max_mb of
     swap. Only where `can_cap_memory` holds. Swap lets small hosts finish large builds."""
@@ -53,6 +83,7 @@ def memory_capped(argv: list[str], memory_max_mb: int, swap_max_mb: int) -> list
 
 
 def user_unit_dir() -> Path:
+    """The user systemd unit directory."""
     return Path.home() / ".config" / "systemd" / "user"
 
 
@@ -62,13 +93,16 @@ class SystemdUserMixin:
     shared monitor/uptime timers)."""
 
     def _systemctl(self, *args: str) -> list[str]:
+        """The systemctl --user command."""
         return systemctl(*args)
 
     def _systemctl_env(self) -> dict:
+        """The environment systemctl --user needs."""
         return systemctl_env()
 
     @property
     def user_unit_dir(self) -> Path:
+        """The user systemd unit directory."""
         return user_unit_dir()
 
 
@@ -115,7 +149,7 @@ def install_user_service(
 ) -> None:
     """Write a long-running service unit into unit_dir, symlink it into
     ~/.config/systemd/user, then reload and enable --now. Sibling of
-    `install_user_timer` for services that run continuously (Fluent Bit),
+    `install_user_timer` for services that run continuously (the monitor),
     not on a timer."""
     unit_dir.mkdir(parents=True, exist_ok=True)
     service_path = unit_dir / unit_name

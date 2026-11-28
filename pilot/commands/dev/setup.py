@@ -28,6 +28,7 @@ class DevSetupCommand(Command):
     ] = None
 
     def run(self) -> None:
+        """Create the workspace bench and site."""
         from pilot.core.workspace import Workspace
 
         Workspace.current().setup(

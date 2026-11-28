@@ -3,11 +3,10 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
-from pilot.exceptions import BenchError
+from pilot.exceptions import BenchError, CommandError
 
 if TYPE_CHECKING:
     from pilot.core.app import App
@@ -16,37 +15,17 @@ if TYPE_CHECKING:
     from pilot.managers.processes.local import ProcessManager
 
 
-_DEV_RESTART_MESSAGE = (
-    "Restart is available only for production benches managed by\n"
-    "systemd or Supervisor.\n\n"
-    "For development, stop the runner and execute `pilot start` again."
-)
 
 
 class BenchRuntime:
+    dev_restart_message = (
+        "Restart is available only for production benches managed by\n"
+        "systemd or Supervisor.\n\n"
+        "For development, stop the runner and execute `pilot start` again."
+    )
+
     def __init__(self, bench: "Bench") -> None:
         self.bench = bench
-
-    def wait_for_database(self, timeout_seconds: float = 60) -> None:
-        from pilot.managers.database import MariaDBManager, PostgresManager
-
-        config = self.bench.config
-        if not config.production.enabled or config.db_type == "sqlite":
-            return
-        manager = (
-            PostgresManager(config.postgres)
-            if config.db_type == "postgres"
-            else MariaDBManager(config.mariadb)
-        )
-        if manager.config.existing:
-            return
-        deadline = time.monotonic() + timeout_seconds
-        while not manager.is_reachable():
-            if time.monotonic() >= deadline:
-                raise BenchError(
-                    "The database did not become ready. Check its service and restart the workload."
-                )
-            time.sleep(0.1)
 
     @property
     def is_database_ready(self) -> bool:
@@ -61,6 +40,7 @@ class BenchRuntime:
         return manager.config.existing or manager.is_reachable()
 
     def start(self, on_progress: Callable[[str], None]) -> None:
+        """Start the bench in development, production or setup mode."""
         self.bench.site_aliases.release_expired()
         initialized = self.bench.is_initialized
         process_manager = self.bench.config.production.process_manager
@@ -81,6 +61,7 @@ class BenchRuntime:
         manager.start()
 
     def stop(self, on_progress: Callable[[str], None]) -> None:
+        """Stop the bench processes and the Admin."""
         from pilot.managers.processes.local import ProcessManager
 
         manager = ProcessManager.detect_running(self.bench)
@@ -91,24 +72,32 @@ class BenchRuntime:
     def restart_workload(self, include_admin: bool, on_progress: Callable[[str], None]) -> None:
         """Restart production processes. Fails when there is nothing to restart."""
         if not self.bench.config.production.enabled:
-            raise BenchError(_DEV_RESTART_MESSAGE)
+            raise BenchError(self.dev_restart_message)
 
+        from pilot.managers.nginx import NginxManager
         from pilot.managers.processes.local import ProcessManager
 
         manager = cast("ManagedProcessManager", ProcessManager.for_bench(self.bench))
         if not manager.is_configured():
             raise BenchError(incomplete_production_message(self.bench))
 
-        manager.write_config()
+        # Also lists queues added to bench.toml by hand, which Frappe rejects otherwise.
+        self._rebuild_manager_config(manager)
         # Links app units added since the last setup, and unlinks removed ones.
         manager.install_config()
         manager.reload_manager_config()
         manager.restart()
+        # nginx refuses links in sites/ only on a sandboxed bench, and `sandbox` takes effect here.
+        try:
+            NginxManager(self.bench).reload_for_asset_change()
+        except CommandError as error:
+            on_progress(f"Warning: the bench restarted, but nginx did not reload: {error}")
         self.bench.site_aliases.release_expired()
         if include_admin:
             manager.restart_admin()
 
     def run_production_action(self, action: str) -> None:
+        """Start, stop or restart the production processes."""
         from pilot.managers.processes.local import ProcessManager
 
         if not self.bench.config.production.enabled:
@@ -118,6 +107,7 @@ class BenchRuntime:
         operation()
 
     def rebuild_config(self) -> None:
+        """Regenerate the Redis, process manager and nginx configs."""
         from pilot.managers.nginx import NginxManager
         from pilot.managers.processes.local import ProcessManager
         from pilot.managers.redis import RedisManager
@@ -129,15 +119,21 @@ class BenchRuntime:
             NginxManager(self.bench).write_config()
 
     def rebuild_assets(self, apps: list[str] | None = None, force: bool = False) -> None:
+        """Build the assets for some or all apps."""
         from pilot.managers.environment import PythonEnvManager
         from pilot.managers.processes.local import ProcessManager
+        from pilot.managers.python_assets import PythonAssetBuilder
 
         manager = PythonEnvManager(self.bench)
         if force and not apps:
             manager.build_assets()
         else:
-            for app in self.apps_to_build(apps):
-                manager.build_assets_for_app(app, force=force)
+            builder = PythonAssetBuilder(manager)
+            selected = self.apps_to_build(apps)
+            with builder.asset_build_batch(selected) as needs_build:
+                if needs_build:
+                    for app in selected:
+                        builder.build_app_assets(app, force=force)
         ProcessManager.for_bench(self.bench).reload_workers(web_only=True)
 
     def apps_to_build(self, names: list[str] | None) -> list["App"]:
@@ -152,10 +148,12 @@ class BenchRuntime:
         return [by_name[name] for name in names]
 
     def install_requirements(self, on_progress: Callable[[str], None]) -> None:
+        """Install every app's Python and node requirements."""
         self._install_python_requirements(on_progress)
         self._install_js_requirements(on_progress)
 
     def _start_development(self, initialized: bool, on_progress: Callable[[str], None]) -> None:
+        """Start the development processes."""
         from pilot.managers.processes.local import ProcessManager
 
         try:
@@ -166,13 +164,24 @@ class BenchRuntime:
             self._start_wizard(on_progress)
             return
         self._warn_fixed_dev_site(on_progress)
+        self._warn_missing_python_reloader(on_progress)
         manager = ProcessManager(self.bench)
         self._rebuild_manager_config(manager)
         if self.bench.config.admin.enabled and not manager.watch_admin_js:
             self._ensure_admin_dist(on_progress)
         manager.start()
 
+    def _warn_missing_python_reloader(self, on_progress: Callable[[str], None]) -> None:
+        """Warn when Python auto-reload is on but watchdog is missing."""
+        bench = self.bench
+        if bench.is_lite_mode and bench.config.reload_python and not bench.has_python_reloader:
+            on_progress(
+                "Python auto-reload is off: watchdog is not installed. "
+                f"Install it with: uv pip install --python {bench.env_path / 'bin' / 'python'} watchdog"
+            )
+
     def _warn_fixed_dev_site(self, on_progress: Callable[[str], None]) -> None:
+        """Warn when a fixed default site is set in development."""
         from pilot.config.common_site_config import read_common_site_config
 
         if self.bench.is_lite_mode:
@@ -187,31 +196,34 @@ class BenchRuntime:
             )
 
     def _production_manager(self, process_manager: str) -> "ManagedProcessManager":
+        """The production process manager by name."""
         if process_manager == "systemd":
             from pilot.managers.processes.systemd import SystemdProcessManager
 
             return SystemdProcessManager(self.bench)
+
         from pilot.managers.processes.supervisor import SupervisorProcessManager
 
         return SupervisorProcessManager(self.bench)
 
     def _start_setup_admin(self, manager: "ManagedProcessManager", on_progress) -> None:
-        from pilot.utils import admin_url
-
+        """Start only the Admin so the user can finish setup."""
         manager.start_admin()
-        on_progress(f"Admin running at {admin_url(self.bench.config)}")
+        on_progress(f"Admin running at {self.bench.config.admin_url}")
         on_progress("Finish setup there; the bench starts serving once it's initialized.")
 
     def _rebuild_manager_config(self, manager: "ProcessManager") -> None:
+        """Write the process manager config and the common site config."""
         manager.write_config()
         self.bench.write_common_site_config()
 
     def _ensure_admin_dist(self, on_progress: Callable[[str], None]) -> None:
+        """Build the Admin frontend if it is missing."""
         from admin.backend.frontend import is_admin_frontend_built
         from pilot import is_dev_build
-        from pilot.utils import cli_root
+        from pilot.core.server import Server
 
-        root = cli_root()
+        root = Server().root
         frontend = root / "admin" / "frontend" / "dashboard"
         # Releases ship the source too; only dev builds may (re)compile it.
         can_build = is_dev_build and (frontend / "package.json").exists()
@@ -224,22 +236,24 @@ class BenchRuntime:
             self._rebuild_admin(on_progress)
 
     def _rebuild_admin(self, on_progress: Callable[[str], None]) -> None:
+        """Build the Admin frontend; report a failure."""
         from admin.backend.frontend import build_admin_frontend, is_admin_frontend_built
-        from pilot.utils import cli_root
+        from pilot.core.server import Server
 
         try:
             build_admin_frontend(on_progress=on_progress)
         except BenchError as error:
-            if not is_admin_frontend_built(cli_root()):
+            if not is_admin_frontend_built(Server().root):
                 raise
             on_progress(f"  Could not rebuild the admin UI ({error}); serving the existing build.")
 
     def _start_wizard(self, on_progress: Callable[[str], None]) -> None:
+        """Start the Admin setup wizard."""
         from admin.backend.frontend import ensure_admin_frontend, is_admin_frontend_built
+        from pilot.core.server import Server
         from pilot.managers.environment import AdminEnvManager
-        from pilot.utils import cli_root
 
-        root = cli_root()
+        root = Server().root
         admin_mgr = AdminEnvManager(root)
         admin_mgr.ensure()
 
@@ -272,6 +286,7 @@ class BenchRuntime:
             on_progress("\nSetup complete. Run 'pilot start' to start your bench.\n")
 
     def _admin_port(self) -> int:
+        """The Admin port from bench.toml."""
         import tomllib
 
         from pilot.config import BenchConfig
@@ -282,6 +297,7 @@ class BenchRuntime:
             return 7000
 
     def _install_python_requirements(self, on_progress: Callable[[str], None]) -> None:
+        """Install the Python package of every app."""
         from pilot.managers.environment import PythonEnvManager
 
         for app in self.bench.apps():
@@ -291,6 +307,7 @@ class BenchRuntime:
             PythonEnvManager(self.bench).install_app(app)
 
     def _install_js_requirements(self, on_progress: Callable[[str], None]) -> None:
+        """Install the node packages of every app that has them."""
         from pilot.core.app.node_packages import NodePackages
 
         for app in self.bench.apps():
@@ -301,6 +318,7 @@ class BenchRuntime:
 
 
 def incomplete_production_message(bench: "Bench") -> str:
+    """The message for a production bench whose deployment is incomplete."""
     pm = bench.config.production.process_manager
     return (
         f"Bench {bench.config.name} is configured for production, but its {pm}\n"

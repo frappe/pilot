@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from pilot.core.notification import events
 from pilot.exceptions import TaskConflictError, TaskNotRunningError
-from pilot.internal.tasks import callbacks as callback_module
+from pilot.internal.tasks.callbacks import BoundedCallback, CallbackOperations
 from pilot.internal.tasks.process import TaskProcess, TaskProcessRecord
 from pilot.internal.tasks.process_identity import ProcessInspector
 from pilot.internal.tasks.store import TaskStore
@@ -110,8 +111,8 @@ def test_cancel_queued_task_runs_cancel_callback(
 ) -> None:
     marker = tmp_path / "cancelled.marker"
 
-    def mark_cancelled(meta: dict, args: dict) -> None:
-        marker.write_text(meta["task_id"])
+    def mark_cancelled(operations: CallbackOperations, args: dict) -> None:
+        marker.write_text(operations.meta["task_id"])
 
     store = TaskStore(tmp_path)
     store.create_queued(
@@ -132,12 +133,8 @@ def test_cancel_queued_task_runs_cancel_callback(
         },
         resource_key="site:new.localhost",
     )
-    monkeypatch.setitem(callback_module._OPERATIONS, "test-cancel", mark_cancelled)
-    monkeypatch.setattr(
-        callback_module,
-        "run_bounded_callback",
-        lambda spec, meta, **kwargs: callback_module.run_callback(spec, meta),
-    )
+    monkeypatch.setitem(CallbackOperations.operations, "test-cancel", mark_cancelled)
+    monkeypatch.setattr(BoundedCallback, "run", lambda self: CallbackOperations(self.meta).run(self.spec))
 
     TaskRunner(tmp_path).kill(TASK_ID)
 
@@ -199,7 +196,7 @@ def test_cancel_kills_nested_command_session(tmp_path: Path) -> None:
         "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)"
     )
     task_code = (
-        "import sys; from pilot.utils import run_command; "
+        "import sys; from pilot.internal.command import run_command; "
         "run_command([sys.executable,'-c',sys.argv[1],sys.argv[2]])"
     )
     argv = [sys.executable, "-c", task_code, nested_code, str(child_pid_path)]
@@ -219,6 +216,37 @@ def test_cancel_kills_nested_command_session(tmp_path: Path) -> None:
         while pid_is_running(child_pid) and time.monotonic() < deadline:
             time.sleep(0.01)
         assert not pid_is_running(child_pid)
+        assert store.read_status(TASK_ID) == TaskStatus.KILLED
+    finally:
+        stop_process_group(task)
+
+
+def test_cancel_lets_the_cancel_callback_finish(tmp_path: Path) -> None:
+    marker = tmp_path / "callback.done"
+    ready = tmp_path / "wrapper.ready"
+    callback_code = "import sys,time; time.sleep(1.5); open(sys.argv[1], 'w').write('done')"
+    wrapper_code = (
+        "import os,signal,subprocess,sys; "
+        "signal.signal(signal.SIGTERM, lambda *_: None); "
+        "command = subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+        "open(sys.argv[3], 'w').close(); command.wait(); "
+        "subprocess.run([sys.executable,'-c',sys.argv[1],sys.argv[2]], start_new_session=True, "
+        "env={**os.environ,'BENCH_TASK_CALLBACK':'1'})"
+    )
+    argv = [sys.executable, "-c", wrapper_code, callback_code, str(marker), str(ready)]
+    store = create_running_task(tmp_path)
+    task = start_owned_process(store, argv)
+
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        started = time.monotonic()
+        TaskProcess(tmp_path).cancel(TASK_ID, grace_seconds=1.0)
+        assert time.monotonic() - started < 1.5
+        task.wait(timeout=10)
+
+        assert marker.read_text() == "done"
         assert store.read_status(TASK_ID) == TaskStatus.KILLED
     finally:
         stop_process_group(task)
@@ -267,7 +295,11 @@ def test_cancel_fails_closed_for_malformed_process_identity(
     assert (task_dir / "process.json").exists()
 
 
-def test_a_task_claimed_by_a_worker_that_stopped_before_starting_it_is_interrupted(tmp_path: Path) -> None:
+def test_a_task_claimed_by_a_worker_that_stopped_before_starting_it_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reported = []
+    monkeypatch.setattr(events, "task_failed", lambda bench_root, meta: reported.append(meta["task_id"]))
     store = create_running_task(tmp_path)
     assert not (store.task_dir(TASK_ID) / "process.json").exists()
 
@@ -275,3 +307,4 @@ def test_a_task_claimed_by_a_worker_that_stopped_before_starting_it_is_interrupt
 
     assert store.read_status(TASK_ID) == TaskStatus.FAILED
     assert store.read_metadata(TASK_ID)["failure"] == {"code": "task_interrupted"}
+    assert reported == [TASK_ID]

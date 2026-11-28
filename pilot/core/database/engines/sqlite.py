@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 
 from pilot.core.database.base import Database, QueryResult
 from pilot.core.database.engines.helpers import MAX_ROWS
@@ -8,17 +9,21 @@ from pilot.exceptions import DatabaseError
 
 
 class SQLite(Database):
+    placeholder = "?"
+
     def __init__(self, db_path: str) -> None:
         self._db_path = db_path
 
     def _connect(self):
+        """A new connection."""
         import sqlite3
 
         conn = sqlite3.connect(self._db_path)
         conn.row_factory = sqlite3.Row
         return conn
 
-    def execute(self, query: str, read_only: bool = True) -> QueryResult:
+    def execute(self, query: str, read_only: bool = True, *, params: Sequence = ()) -> QueryResult:
+        """Run the query and return its result."""
         import sqlite3
 
         conn = self._connect()
@@ -26,7 +31,7 @@ class SQLite(Database):
         try:
             if read_only:
                 conn.execute("PRAGMA query_only = 1")
-            cursor = conn.execute(query)
+            cursor = conn.execute(query, tuple(params))
             if cursor.description:
                 columns = [d[0] for d in cursor.description]
                 raw = cursor.fetchmany(MAX_ROWS + 1)
@@ -51,6 +56,7 @@ class SQLite(Database):
             conn.close()
 
     def get_tables(self) -> list[str]:
+        """The table names."""
         conn = self._connect()
         try:
             cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
@@ -59,6 +65,7 @@ class SQLite(Database):
             conn.close()
 
     def get_table_columns(self, table: str) -> list[dict]:
+        """The columns of a table."""
         conn = self._connect()
         try:
             cursor = conn.execute(f"PRAGMA table_info({self.quote_identifier(table)})")
@@ -67,6 +74,7 @@ class SQLite(Database):
             conn.close()
 
     def get_schema(self) -> list[dict]:
+        """Every table with its columns."""
         conn = self._connect()
         try:
             cursor = conn.execute(

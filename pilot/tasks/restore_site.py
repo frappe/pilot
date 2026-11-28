@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, ClassVar
 
-from pilot.core.site.restore import BackupRun, BackupStream
+from pilot.core.site.backups.restore import BackupRun, BackupStream
 from pilot.exceptions import BenchError, RemoteSiteError
+from pilot.internal.private_files import PrivateDirectory
 from pilot.tasks import Arg, Task, on_cancel, on_failure, step
-from pilot.utils import make_private_directory
 
 
 @dataclass(kw_only=True)
@@ -35,10 +35,17 @@ class RestoreSiteTask(Task):
     frappe_cloud_secret_urls: Annotated[dict[str, str] | None, Arg(cli=False)] = None
     frappe_cloud_token: Annotated[str, Arg(cli=False)] = ""
 
+    @property
+    def resource_keys(self) -> list[str]:
+        """Holds the restored site and the site it restores from."""
+        sites = sorted({self.site, *([self.source_site] if self.source_site else [])})
+        return [self.get_site_resource_key(site) for site in sites]
+
     def run(self) -> None:
+        """Fetch the backup and restore it into the site."""
         if self.upload_dir and Path(self.upload_dir).resolve().parent != self.bench.uploads_path.resolve():
             raise BenchError(f"Uploaded backups must be in {self.bench.uploads_path}.")
-        make_private_directory(self.bench.restores_path, parents=True)
+        PrivateDirectory(self.bench.restores_path).create(parents=True)
         prefix = f"{self.running_task_id}-"
         with tempfile.TemporaryDirectory(dir=self.bench.restores_path, prefix=prefix) as workdir:
             self.restore(self.fetch(Path(workdir)))
@@ -52,8 +59,9 @@ class RestoreSiteTask(Task):
         when the task process dies before it can remove them."""
         return {"site": self.site, "upload_dir": self.upload_dir}
 
-    @step("fetch", lambda self: self.fetch_label)
+    @step("fetch", lambda self: self.fetch_label, icon="lucide-download")
     def fetch(self, workdir: Path) -> BackupRun:
+        """Get the backup files from their source."""
         if self.remote_site:
             return self.fetch_remote(workdir)
         if self.frappe_cloud_secret_urls:
@@ -113,14 +121,16 @@ class RestoreSiteTask(Task):
         streamable = ["public", "private", *(["database"] if self.is_database_streamable else [])]
         return [part for part in streamable if part in self.parts and available.get(part)]
 
-    @step("restore", lambda self: f"Restore {', '.join(self.parts)} into {self.site}")
+    @step("restore", lambda self: f"Restore {', '.join(self.parts)}", icon="lucide-database")
     def restore(self, run: BackupRun) -> None:
+        """Restore the backup into the site."""
         self.bench.site(self.site).restore_backup(
             run, self.parts, self.report, skip_failing_patches=self.skip_failing_patches
         )
 
     @property
     def needs_files(self) -> bool:
+        """Whether the restore includes files."""
         return bool({"public", "private"} & set(self.parts))
 
     @property
@@ -141,6 +151,7 @@ class RestoreSiteTask(Task):
 
     @property
     def source_label(self) -> str:
+        """The label of the backup source."""
         if self.remote_site:
             return self.remote_site
         if self.upload_dir:

@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
 from flask import Flask
 
+from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.v1.tasks import task_worker_bp, tasks_bp
-from pilot.exceptions import TaskConflictError, TaskNotFoundError
+from pilot.core.bench import Bench
+from pilot.exceptions import TaskNotFoundError
 from pilot.internal.tasks.store import TaskStore
 from pilot.internal.tasks.worker_state import WorkerIntent, WorkerStore
 from pilot.managers.task.models import TaskStatus
+from tests.pilot.commands.test_commands import make_bench
 
 TASK_ID = "20260715-120000-aabbcc"
 RETRY_TASK_ID = "20260715-120100-ddeeff"
@@ -20,6 +24,7 @@ def client(bench_root: Path):
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(tasks_bp, url_prefix="/api/v1/tasks")
     app.register_blueprint(task_worker_bp, url_prefix="/api/v1")
+    install_api_error_handlers(app)
     return app.test_client()
 
 
@@ -29,6 +34,7 @@ def create_task(
     status: TaskStatus = TaskStatus.QUEUED,
     args: dict | None = None,
     command: str = "build",
+    queued_at: str = "2026-07-15T12:00:00+00:00",
 ) -> None:
     store = TaskStore(bench_root)
     store.create_queued(
@@ -37,7 +43,7 @@ def create_task(
             "command": command,
             "args": args or {"app": "frappe"},
             "command_argv": ["bench", "build", "--app", "frappe"],
-            "queued_at": "2026-07-15T12:00:00+00:00",
+            "queued_at": queued_at,
             "started_at": None,
             "finished_at": None,
             "exit_code": None,
@@ -59,62 +65,10 @@ def create_task(
         )
 
 
-def test_submit_returns_queued_task_and_location(tmp_path: Path) -> None:
-    def submit(*args, **kwargs):
-        create_task(tmp_path)
-        return TASK_ID
+def test_tasks_cannot_be_submitted_directly(tmp_path: Path) -> None:
+    response = client(tmp_path).post("/api/v1/tasks", json={"command": "build"})
 
-    with patch("admin.backend.api.v1.tasks.TaskRunner.run", side_effect=submit) as run:
-        response = client(tmp_path).post(
-            "/api/v1/tasks",
-            json={"command": "build", "app": "frappe"},
-            headers={"Idempotency-Key": "client-request-key"},
-        )
-
-    assert response.status_code == 202
-    assert response.headers["Location"] == f"/api/v1/tasks/{TASK_ID}"
-    assert response.get_json()["task_id"] == TASK_ID
-    assert response.get_json()["status"] == "queued"
-    run.assert_called_once_with(
-        "build",
-        {"app": "frappe"},
-        idempotency_key="client-request-key",
-    )
-
-
-def test_submit_returns_conflict_for_incompatible_idempotency_key(
-    tmp_path: Path,
-) -> None:
-    with patch(
-        "admin.backend.api.v1.tasks.TaskRunner.run",
-        side_effect=TaskConflictError("Idempotency key conflict"),
-    ):
-        response = client(tmp_path).post(
-            "/api/v1/tasks",
-            json={"command": "build"},
-            headers={"Idempotency-Key": "client-request-key"},
-        )
-
-    assert response.status_code == 409
-    assert response.get_json()["error"]["message"] == "Idempotency key conflict"
-
-
-def test_submit_rejects_malformed_json(tmp_path: Path) -> None:
-    response = client(tmp_path).post(
-        "/api/v1/tasks",
-        data="not-json",
-        content_type="application/json",
-    )
-
-    assert response.status_code == 400
-    assert response.get_json()["error"]["code"] == "malformed_request"
-
-
-def test_submit_rejects_invalid_command_field(tmp_path: Path) -> None:
-    response = client(tmp_path).post("/api/v1/tasks", json={"command": ""})
-
-    assert response.status_code == 422
-    assert response.get_json()["error"]["code"] == "invalid_task"
+    assert response.status_code == 405
 
 
 def test_list_rejects_unknown_status_filter(tmp_path: Path) -> None:
@@ -132,6 +86,17 @@ def test_list_honors_the_limit_parameter(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert len(response.get_json()) == 1
+
+
+def test_list_filters_by_status_before_the_limit(tmp_path: Path) -> None:
+    create_task(tmp_path)
+    create_task(
+        tmp_path, task_id=RETRY_TASK_ID, status=TaskStatus.SUCCESS, queued_at="2026-07-15T12:01:00+00:00"
+    )
+
+    response = client(tmp_path).get("/api/v1/tasks?status=queued&limit=1")
+
+    assert [task["task_id"] for task in response.get_json()] == [TASK_ID]
 
 
 def test_list_rejects_an_invalid_limit(tmp_path: Path) -> None:
@@ -214,20 +179,61 @@ def test_cancel_rejects_a_task_that_is_no_longer_active(tmp_path: Path) -> None:
     assert response.get_json()["error"]["code"] == "task_not_active"
 
 
+def retry(bench_root: Path, task_id: str = TASK_ID):
+    with patch("admin.backend.api.v1.tasks.ApiRequest.get_bench", return_value=make_bench(bench_root)):
+        return client(bench_root).post(f"/api/v1/tasks/{task_id}/actions/retry")
+
+
 def test_retry_returns_queued_task_and_location(tmp_path: Path) -> None:
     create_task(tmp_path, status=TaskStatus.SUCCESS)
 
-    def retry(*args, **kwargs):
-        create_task(tmp_path, RETRY_TASK_ID)
-        return RETRY_TASK_ID
+    response = retry(tmp_path)
 
-    with patch("admin.backend.api.v1.tasks.TaskRunner.run", side_effect=retry):
-        response = client(tmp_path).post(f"/api/v1/tasks/{TASK_ID}/actions/retry")
-
+    retried_id = response.get_json()["task_id"]
     assert response.status_code == 202
-    assert response.headers["Location"] == f"/api/v1/tasks/{RETRY_TASK_ID}"
-    assert response.get_json()["task_id"] == RETRY_TASK_ID
+    assert retried_id != TASK_ID
+    assert response.headers["Location"] == f"/api/v1/tasks/{retried_id}"
     assert response.get_json()["status"] == "queued"
+    assert TaskStore(tmp_path).read_metadata(retried_id)["args"] == {"app": "frappe"}
+
+
+def test_retry_queues_through_the_task_class(tmp_path: Path) -> None:
+    """A retry gets the callbacks and audit entry that Task.queue gives a new task."""
+    create_task(
+        tmp_path, status=TaskStatus.FAILED, command="setup-letsencrypt", args={"site": "site1.localhost"}
+    )
+
+    with patch.object(Bench, "audit_action") as audit_action:
+        response = retry(tmp_path)
+
+    retried_id = response.get_json()["task_id"]
+    callbacks = json.loads((TaskStore(tmp_path).task_dir(retried_id) / "callbacks.json").read_text())
+    disable_ssl = {"operation": "disable-site-ssl", "args": {"site": "site1.localhost"}}
+    assert callbacks == {"on_failure": disable_ssl, "on_cancel": disable_ssl}
+    audit_action.assert_called_once()
+    assert audit_action.call_args.args[1]["event"] == "queued"
+    assert audit_action.call_args.args[1]["task_id"] == retried_id
+
+
+def test_retry_refuses_a_task_whose_resource_is_held(tmp_path: Path) -> None:
+    create_task(
+        tmp_path, status=TaskStatus.FAILED, command="setup-letsencrypt", args={"site": "site1.localhost"}
+    )
+    assert retry(tmp_path).status_code == 202
+
+    response = retry(tmp_path)
+
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "task_conflict"
+
+
+def test_retry_rejects_a_task_with_unknown_args(tmp_path: Path) -> None:
+    create_task(tmp_path, status=TaskStatus.FAILED, args={"app": "frappe", "stray": "value"})
+
+    response = retry(tmp_path)
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["code"] == "invalid_task"
 
 
 def test_retry_rejects_a_task_that_was_given_a_secret(tmp_path: Path) -> None:

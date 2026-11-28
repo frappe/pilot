@@ -5,6 +5,7 @@ import sys
 import tomllib
 from typing import TYPE_CHECKING
 
+from pilot.core.app.sandbox import CONTROL_CHARACTER_PATTERN, AppSandbox, SandboxPaths
 from pilot.exceptions import BenchError
 from pilot.managers.processes.definitions import ProcessDefinition, ProcessDefinitionBuilder
 
@@ -16,7 +17,6 @@ if TYPE_CHECKING:
 # No hyphen, so `<app>-<name>` names one process of one app.
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_]{0,31}$")
 ENV_KEY_PATTERN = re.compile(r"^[A-Z_][A-Z0-9_]*$")
-CONTROL_CHARACTER_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
 # Fixed rather than the caller's PATH, so a unit reads the same whoever writes it.
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 if sys.platform == "darwin":
@@ -45,11 +45,13 @@ class AppProcesses:
         }
 
     def get_definitions(self) -> list[ProcessDefinition]:
+        """The process definitions the app declares."""
         return [
             self._get_definition(name, declaration) for name, declaration in self._read_declarations().items()
         ]
 
     def _read_declarations(self) -> dict:
+        """The process declarations in pyproject.toml."""
         pyproject = self.app.path / "pyproject.toml"
         if not pyproject.exists():
             return {}
@@ -65,6 +67,7 @@ class AppProcesses:
         return declarations
 
     def _get_definition(self, name: str, declaration: object) -> ProcessDefinition:
+        """The validated definition of one process."""
         # Values come from a third-party app and end up in unit files, so reject anything unexpected.
         if not NAME_PATTERN.match(name):
             raise self._error(f"process name '{name}' must match {NAME_PATTERN.pattern}.")
@@ -81,6 +84,12 @@ class AppProcesses:
         if stop_timeout is not None and not (type(stop_timeout) is int and stop_timeout >= 0):
             raise self._error(f"process '{name}' stop_timeout must be a non-negative integer.")
 
+        # Only a sandboxed bench uses these paths, so only there can a bad one stop the process.
+        paths = (
+            SandboxPaths.from_declaration(declaration, f"process '{name}'", self._error, self.app.bench.path)
+            if self.app.bench.config.production.is_sandboxed
+            else SandboxPaths()
+        )
         full_name = f"{self.app.config.name}-{name}"
         return ProcessDefinition(
             name=full_name,
@@ -94,7 +103,13 @@ class AppProcesses:
             restart_on_failure=restart_on_failure,
             pre_run=self._get_argv(name, "pre_run", declaration, working_dir),
             post_run=self._get_argv(name, "post_run", declaration, working_dir),
+            read_paths=list(paths.read),
+            write_paths=list(paths.write),
         )
+
+    def get_sandbox_paths(self) -> SandboxPaths:
+        """Paths the app's `[tool.pilot.sandbox]` keeps for every workload unit."""
+        return AppSandbox(self.app).get_paths(self._error)
 
     def _get_command(self, name: str, declaration: dict) -> tuple[list[str], Path]:
         """argv and working directory from `command`, or from `frappe_command` run in the sites directory."""
@@ -111,9 +126,12 @@ class AppProcesses:
             raise self._error(f"process '{name}' frappe_command always runs in the sites directory.")
         sites_path = self.app.bench.sites_path
         arguments = self._get_argv(name, "frappe_command", declaration, sites_path)
-        return [*self.app.bench.frappe_call, "frappe", *arguments], sites_path
+        # A workload process, so not `bench.frappe_call`: that one starts runs outside the sandbox.
+        helper = [str(self.app.bench.python), "-m", "frappe.utils.bench_helper"]
+        return [*helper, "frappe", *arguments], sites_path
 
     def _get_argv(self, name: str, field: str, declaration: dict, working_dir: Path) -> list[str]:
+        """The validated command of a process field."""
         value = declaration.get(field)
         if value is None:
             return []
@@ -127,6 +145,7 @@ class AppProcesses:
         return argv
 
     def _get_env(self, name: str, env: object) -> dict[str, str]:
+        """The validated environment of a process."""
         if not isinstance(env, dict):
             raise self._error(f"process '{name}' env must be a table.")
         values = {}
@@ -140,9 +159,11 @@ class AppProcesses:
         return values
 
     def _get_string(self, name: str, field: str, value: object) -> str:
+        """The value; raise unless it is a string with no control characters."""
         if not isinstance(value, str) or CONTROL_CHARACTER_PATTERN.search(value):
             raise self._error(f"process '{name}' {field} must be a string without control characters.")
         return value
 
     def _error(self, detail: str) -> AppProcessError:
+        """A process error that names the app."""
         return AppProcessError(f"App '{self.app.config.name}': {detail}")

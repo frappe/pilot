@@ -15,7 +15,7 @@ PILOT = ROOT / "pilot"
 ADMIN_VENV_IMPORTS = {
     "pilot/core/server/monitoring.py": {"psutil"},
     "pilot/core/server/monitoring_proc.py": {"psutil"},
-    "pilot/core/server/monitoring_datum.py": {"datum_client"},
+    "pilot/core/server/monitoring_datum.py": {"datum_client", "psutil"},
     "pilot/integrations/s3/base.py": {"boto3", "botocore"},
     "pilot/integrations/s3/private_network.py": {"botocore", "urllib3"},
     "pilot/integrations/llm/base.py": {"litellm"},
@@ -27,6 +27,7 @@ ADMIN_VENV_IMPORTS = {
 # Scripts that pilot runs with the bench's Python and never imports.
 BENCH_PYTHON_IMPORTS = {
     "pilot/core/site/console/jedi_helper.py": {"jedi"},
+    "pilot/core/database/bench_query.py": {"pymysql", "psycopg2", "psycopg"},
 }
 NON_CLI_IMPORTS = {**ADMIN_VENV_IMPORTS, **BENCH_PYTHON_IMPORTS}
 FIRST_PARTY = {"pilot", "admin"}

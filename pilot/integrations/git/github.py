@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,6 +40,7 @@ class GitHubProvider(GitProvider):
     api_base = "https://api.github.com"
 
     def _headers(self) -> dict:
+        """The GitHub API headers."""
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
@@ -49,10 +51,12 @@ class GitHubProvider(GitProvider):
         return headers
 
     def validate(self) -> dict:
+        """The login and name of the token's user."""
         data, _ = self._get_json(f"{self.api_base}/user", self._headers())
         return {"login": data.get("login"), "name": data.get("name")}
 
     def list_repos(self) -> list[dict]:
+        """The recently pushed repositories of the user."""
         repos: list[dict] = []
         # A couple of pages of the most recently pushed repos is plenty for a
         # picker; the user can always paste a URL for anything older.
@@ -80,46 +84,71 @@ class GitHubProvider(GitProvider):
         return repos
 
     def auth_config(self, repo_url: str) -> dict[str, str]:
+        """The git config that authenticates to the repository."""
         return basic_auth_config(repo_url, "x-access-token", self.token)
 
-    def list_branches(self, full_name: str) -> list[str]:
-        repo_url = f"https://{self.host}/{full_name}"
+    def run_git(self, repo_url: str, *args: str) -> str:
+        """The output of a git command that reads the repository with the stored token.
+        Git, unlike the API, is not under the per-IP rate limit for anonymous calls."""
         try:
             result = subprocess.run(
-                ["git", "ls-remote", "--heads", repo_url],
+                ["git", *args],
                 capture_output=True,
                 text=True,
                 timeout=30,
                 env=git_env(self.auth_config(repo_url)),
             )
         except subprocess.TimeoutExpired as exc:
-            raise GitProviderError(f"Timed out listing branches for {full_name}.") from exc
+            raise GitProviderError(f"Timed out reading {repo_url}.") from exc
         except OSError as exc:
-            raise GitProviderError("Git is required to list repository branches.") from exc
+            raise GitProviderError("Git is required to read repositories.") from exc
         if result.returncode != 0:
             if "authentication failed" in result.stderr.lower():
-                raise GitAuthError(f"GitHub rejected the stored token for {full_name}.")
-            raise GitProviderError(f"Could not list branches for {full_name}.")
-        return [
-            line.split("refs/heads/", 1)[1]
-            for line in result.stdout.splitlines()
-            if "refs/heads/" in line
-        ]
+                raise GitAuthError(f"GitHub rejected the stored token for {repo_url}.")
+            reason = (result.stderr.strip().splitlines() or ["no output"])[-1]
+            raise GitProviderError(f"Could not read {repo_url}: {reason}")
+        return result.stdout
 
-    def has_branch(self, full_name: str, branch: str) -> bool:
-        url = f"{self.api_base}/repos/{full_name}/branches/{urllib.parse.quote(branch, safe='')}"
-        try:
-            self._get_json(url, self._headers())
-        except GitProviderError:
-            return False
-        return True
+    def list_branches(self, full_name: str) -> list[str]:
+        """The branches of a repository."""
+        repo_url = f"https://{self.host}/{full_name}"
+        output = self.run_git(repo_url, "ls-remote", "--heads", repo_url)
+        return [line.split("refs/heads/", 1)[1] for line in output.splitlines() if "refs/heads/" in line]
+
+    def get_branch_commit(self, full_name: str, branch: str) -> dict | None:
+        """The head commit of the branch, or None when it does not exist."""
+        repo_url = f"https://{self.host}/{full_name}"
+        if not self.run_git(repo_url, "ls-remote", "--heads", repo_url, f"refs/heads/{branch}").strip():
+            return None
+        with tempfile.TemporaryDirectory() as directory:
+            # One commit and no trees: enough to read the subject.
+            self.run_git(
+                repo_url,
+                "clone",
+                "--quiet",
+                "--bare",
+                "--depth=1",
+                "--filter=tree:0",
+                "--single-branch",
+                "--branch",
+                branch,
+                repo_url,
+                directory,
+            )
+            output = self.run_git(repo_url, "-C", directory, "log", "-1", "--format=%H %s")
+        sha, _, message = output.strip().partition(" ")
+        return {"sha": sha, "message": message}
 
     def get_default_branch(self, full_name: str) -> str:
-        url = f"{self.api_base}/repos/{full_name}"
-        data, _ = self._get_json(url, self._headers())
-        return data.get("default_branch", "")
+        """The default branch of a repository."""
+        repo_url = f"https://{self.host}/{full_name}"
+        for line in self.run_git(repo_url, "ls-remote", "--symref", repo_url, "HEAD").splitlines():
+            if line.startswith("ref: refs/heads/"):
+                return line.removeprefix("ref: refs/heads/").split("\t", 1)[0]
+        return ""
 
     def fetch_raw_file(self, repo_url: str, path: str, ref: str = "HEAD") -> str:
+        """The text of a file in the repository."""
         owner, repo = parse_github_owner_repo(repo_url)
         url = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
         headers = {"User-Agent": "pilot"}

@@ -11,15 +11,16 @@ import {
 } from 'frappe-ui'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { apiErrorMessage, hasApiError } from '@/api/client'
-import { sitesApi } from '@/api/sites'
-import CloneDialog from '@/components/common/CloneDialog.vue'
+
 import EmptyState from '@/components/common/EmptyState.vue'
 import Sparkline from '@/components/common/Sparkline.vue'
 import StickyToolbar from '@/components/common/StickyToolbar.vue'
 import Table from '@/components/common/Table.vue'
 import NewSiteDialog from '@/components/sites/NewSiteDialog.vue'
 import SiteSkeleton from '@/components/sites/SiteSkeleton.vue'
+
+import { apiErrorMessage, hasApiError } from '@/api/client'
+import { sitesApi } from '@/api/sites'
 import { useIsMobile } from '@/composables/common/useIsMobile'
 import { useSiteStorage } from '@/composables/sites/useSiteStorage'
 import { useSites } from '@/composables/sites/useSites'
@@ -121,10 +122,10 @@ const showSkeleton = computed(() => loading.value && sites.value.length === 0)
 const listColumns = [
   { label: 'Site', key: 'site', class: 'w-1/3' },
   { label: 'Status', key: 'status' },
-  { label: 'Requests · 24h', key: 'requests', class: 'text-ink-gray-6 text-sm tabular-nums' },
-  { label: 'Uptime', key: 'uptime', class: 'text-ink-gray-6 text-sm tabular-nums' },
-  { label: 'Storage', key: 'storage', class: 'text-ink-gray-6 text-sm tabular-nums' },
-  { label: 'Apps', key: 'apps', class: 'text-ink-gray-6 text-sm' },
+  { label: 'Requests · 24h', key: 'requests', class: 'text-ink-gray-6 tabular-nums' },
+  { label: 'Uptime', key: 'uptime', class: 'text-ink-gray-6 tabular-nums' },
+  { label: 'Storage', key: 'storage', class: 'text-ink-gray-6 tabular-nums' },
+  { label: 'Apps', key: 'apps', class: 'text-ink-gray-6' },
   { label: '', key: 'actions' },
 ]
 
@@ -176,14 +177,6 @@ const backupNow = async (site: SiteResource) => {
 
 const siteMenuOptions = (site: SiteResource) => {
   return [
-    {
-      label: 'Clone site',
-      icon: 'lucide-copy',
-      onClick: () => {
-        cloneSource.value = site.name
-        showClone.value = true
-      },
-    },
     { label: 'Visit site', icon: 'lucide-external-link', onClick: () => openSite(site) },
     { label: 'Login as admin', icon: 'lucide-log-in', onClick: () => openAsAdmin(site) },
     { label: 'Back up now', icon: 'lucide-archive', onClick: () => backupNow(site) },
@@ -201,8 +194,6 @@ const siteMenuOptions = (site: SiteResource) => {
 }
 
 const showCreate = ref(false)
-const showClone = ref(false)
-const cloneSource = ref('')
 
 watch(
   () => route.query.new,
@@ -257,6 +248,7 @@ onMounted(() => {
         :size="isMobile ? 'md' : 'sm'"
         class="max-w-32 sm:max-w-40"
       />
+
       <TabButtons
         v-model="view"
         :options="viewOptions"
@@ -270,7 +262,7 @@ onMounted(() => {
     <template v-else-if="showSkeleton || filteredSites.length">
       <div
         v-if="showSkeleton || view === 'grid'"
-        class="gap-4 grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+        class="gap-4 grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
       >
         <template v-if="showSkeleton">
           <SiteSkeleton v-for="index in 4" :key="index" :index="index - 1" />
@@ -287,6 +279,7 @@ onMounted(() => {
             <span class="rounded-full size-2 shrink-0" :class="statusInfo(site).dot" />
             <span class="text-base-medium text-ink-gray-8 truncate">{{ site.primary_domain }}</span>
             <span v-if="site.ssl" class="size-3.5 text-ink-gray-4 lucide-lock shrink-0" />
+
             <span v-if="siteStatus(site) !== 'online'" class="ml-auto shrink-0">
               {{ statusInfo(site).label }}
             </span>
@@ -321,7 +314,11 @@ onMounted(() => {
           </div>
 
           <div v-if="site.requests?.length" class="flex flex-col gap-3 mt-1">
-            <Sparkline :values="site.requests || []" unit="request" class="w-full h-8" />
+            <Sparkline
+              :values="site.requests || []"
+              unit="request"
+              class="w-full h-8 text-ink-gray-8"
+            />
 
             <div class="flex justify-between text-ink-gray-5 text-xs tabular-nums">
               <span>
@@ -378,7 +375,7 @@ onMounted(() => {
     <EmptyState
       v-else
       class="mt-4"
-      icon="lucide-globe"
+      icon="lucide-pilot-site"
       :title="isFiltered ? 'No matching sites' : 'No sites yet'"
       :description="
         isFiltered
@@ -404,12 +401,6 @@ onMounted(() => {
   <NewSiteDialog
     v-model="showCreate"
     :sites="sites"
-    @started="(taskId) => openTaskDetailPage(router, taskId)"
-  />
-  <CloneDialog
-    v-model="showClone"
-    kind="site"
-    :source="cloneSource"
     @started="(taskId) => openTaskDetailPage(router, taskId)"
   />
 </template>

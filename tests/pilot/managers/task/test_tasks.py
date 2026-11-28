@@ -12,7 +12,7 @@ import pytest
 
 import pilot.internal.tasks.runner as task_runner_module
 import pilot.managers.task.reader as task_reader_module
-from pilot.internal.tasks.runner import TASK_RETENTION_LIMIT
+from pilot.internal.tasks.runner import UNLISTED_TASK_RETENTION_LIMIT
 from pilot.internal.tasks.store import TaskStore
 from pilot.managers.task.models import TaskStatus
 from pilot.managers.task.reader import TaskReader, collapse_cr
@@ -36,7 +36,6 @@ def test_command_argv_migrate(tmp_path: Path) -> None:
     assert argv[1:3] == ["-m", "pilot.tasks.migrate"]
     assert str(tmp_path) in argv
     assert "mysite.localhost" in argv
-
 
 
 def test_command_argv_clear_cache(tmp_path: Path) -> None:
@@ -181,7 +180,6 @@ def test_command_argv_update(tmp_path: Path) -> None:
     assert str(tmp_path) in argv
 
 
-
 def test_command_argv_switch_branch(tmp_path: Path) -> None:
     argv = task_argv(tmp_path, "switch-branch", {"name": "gameplan", "branch": "develop"})
     assert argv[0] == sys.executable
@@ -208,7 +206,6 @@ def test_command_argv_unknown_command_raises(tmp_path: Path) -> None:
 def test_command_argv_missing_site_raises(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="site"):
         TaskRunner(tmp_path).run("migrate", {"operation_id": "op123"})
-
 
 
 def test_command_argv_install_app_requires_app(tmp_path: Path) -> None:
@@ -280,7 +277,7 @@ def test_get_progress_reads_steps_and_the_running_step_progress_bar(tmp_path: Pa
     task_id = "20260521-143022-aabbcc"
     task_dir = _make_task_dir(tmp_path / "tasks", task_id, status="running")
     (task_dir / "output.log").write_text(
-        "STEP fetch,100.5 Fetch erpnext\ncloning\nSTEP install,160.0 Install erpnext on site1\n"
+        "STEP fetch,100.5 Fetch erpnext\ncloning\nSTEP install,160.0,lucide-package-plus Install erpnext on site1\n"
         "Updating DocTypes for erpnext : [====      ] 45%\n"
     )
     reader = TaskReader(tmp_path)
@@ -289,8 +286,14 @@ def test_get_progress_reads_steps_and_the_running_step_progress_bar(tmp_path: Pa
 
     assert progress == {
         "steps": [
-            {"key": "fetch", "label": "Fetch erpnext", "status": "done", "started_at": 100.5},
-            {"key": "install", "label": "Install erpnext on site1", "status": "running", "started_at": 160.0},
+            {"key": "fetch", "label": "Fetch erpnext", "icon": None, "status": "done", "started_at": 100.5},
+            {
+                "key": "install",
+                "label": "Install erpnext on site1",
+                "icon": "lucide-package-plus",
+                "status": "running",
+                "started_at": 160.0,
+            },
         ],
         "activity": "Updating DocTypes for erpnext",
         "percent": 45,
@@ -641,53 +644,30 @@ def test_read_output_collapses_cr_lines(tmp_path: Path) -> None:
     assert result == ["[70%]", "Done"]
 
 
-def test_task_retention_limit(tmp_path: Path) -> None:
-    runner = TaskRunner(tmp_path)
-
-    # Pre-create TASK_RETENTION_LIMIT + 1 completed tasks directly on disk
+def test_retention_keeps_listed_tasks_and_prunes_unlisted_ones(tmp_path: Path) -> None:
     tasks_dir = tmp_path / "tasks"
     tasks_dir.mkdir()
-
-    total_pre = TASK_RETENTION_LIMIT + 1
-    completed_ids: list[str] = []
-    for i in range(total_pre):
-        task_id = f"20260521-{i:06d}-aabbcc"
-        task_dir = tasks_dir / task_id
-        task_dir.mkdir()
-        meta = {
-            "task_id": task_id,
-            "command": "build",
-            "args": {},
-            "command_argv": ["/usr/bin/bench", "frappe", "build"],
-            "started_at": f"2026-05-21T{i // 3600:02d}:{(i % 3600) // 60:02d}:{i % 60:02d}+00:00",
-            "finished_at": f"2026-05-21T{i // 3600:02d}:{(i % 3600) // 60:02d}:{i % 60:02d}+00:00",
-            "exit_code": 0,
-        }
-        (task_dir / "meta.json").write_text(json.dumps(meta))
-        (task_dir / "status").write_text("success")
-        (task_dir / "pid").write_text("99998")
-        (task_dir / "output.log").write_text("")
-        completed_ids.append(task_id)
-
-    oldest_id = sorted(completed_ids)[0]
-    oldest_dir = tasks_dir / oldest_id
-    assert oldest_dir.exists()
+    total = UNLISTED_TASK_RETENTION_LIMIT + 1
+    for command, suffix in (("build", "aaaaaa"), ("fetch-all-app-updates", "bbbbbb")):
+        for i in range(total):
+            task_dir = tasks_dir / f"20260521-{i:06d}-{suffix}"
+            task_dir.mkdir()
+            finished_at = f"2026-05-21T00:{i // 60:02d}:{i % 60:02d}+00:00"
+            meta = {"task_id": task_dir.name, "command": command, "args": {}, "finished_at": finished_at}
+            (task_dir / "meta.json").write_text(json.dumps(meta))
+            (task_dir / "status").write_text("success")
 
     with patch("pilot.internal.tasks.runner.task_workers.wake", return_value=True):
-        runner.run("build", {})
+        TaskRunner(tmp_path).run("build", {})
 
-    # The oldest completed task directory should have been removed.
-    assert not oldest_dir.exists()
-
-    # Completed tasks on disk should now equal TASK_RETENTION_LIMIT
-    remaining_completed = [
-        entry
+    finished = [
+        entry.name
         for entry in tasks_dir.iterdir()
-        if entry.is_dir()
-        and (entry / "status").exists()
-        and (entry / "status").read_text().strip() in {"success", "failed", "killed"}
+        if entry.is_dir() and (entry / "status").read_text() == "success"
     ]
-    assert len(remaining_completed) == TASK_RETENTION_LIMIT
+    assert len([name for name in finished if name.endswith("aaaaaa")]) == total
+    assert len([name for name in finished if name.endswith("bbbbbb")]) == UNLISTED_TASK_RETENTION_LIMIT
+    assert not (tasks_dir / "20260521-000000-bbbbbb").exists()
 
 
 def test_a_running_task_stream_ends_when_the_worker_drains(tmp_path: Path) -> None:
@@ -701,3 +681,33 @@ def test_a_running_task_stream_ends_when_the_worker_drains(tmp_path: Path) -> No
 
     assert {"type": "line", "line": "alpha"} in events
     assert all(event["type"] != "done" for event in events)
+
+
+def test_provisioning_site_names_cover_active_site_creation_only(tmp_path: Path) -> None:
+    tasks = tmp_path / "tasks"
+    for task_id, command, args, status in [
+        ("20260521-143022-aaaaaa", "new-site", {"name": "new.local"}, "running"),
+        ("20260521-143023-bbbbbb", "clone-site", {"site": "source.local", "name": "copy.local"}, "running"),
+        ("20260521-143024-cccccc", "new-site", {"name": "done.local"}, "success"),
+        ("20260521-143025-dddddd", "backup-site", {"site": "backup.local"}, "running"),
+    ]:
+        task_dir = _make_task_dir(tasks, task_id, status=status, command=command)
+        meta = json.loads((task_dir / "meta.json").read_text())
+        (task_dir / "meta.json").write_text(json.dumps({**meta, "args": args}))
+
+    with patch("os.kill", return_value=None):
+        names = TaskReader(tmp_path).get_provisioning_site_names()
+
+    assert names == {"new.local", "copy.local"}
+
+
+def test_task_registry_rejects_a_duplicate_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pilot.tasks.build import BuildTask
+
+    class OtherBuildTask(BuildTask):
+        pass
+
+    monkeypatch.setattr(task_runner_module, "discover_tasks", lambda: [BuildTask, BuildTask, OtherBuildTask])
+
+    with pytest.raises(ValueError, match="'build' is declared by both"):
+        task_runner_module.task_registry.__wrapped__()

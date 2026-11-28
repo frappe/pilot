@@ -11,11 +11,18 @@ class ClearCacheTask(Task):
 
     site: str
 
+    @property
+    def resource_keys(self) -> list[str]:
+        """The resources this task holds while active."""
+        return [self.get_site_resource_key(self.site)]
+
     def run(self) -> None:
+        """Clear the site cache."""
         self.clear_cache()
 
-    @step("clear_cache", lambda self: f"Clear cache for {self.site}")
+    @step("clear_cache", "Clear cache", icon="lucide-trash-2")
     def clear_cache(self) -> None:
+        """Clear the site cache."""
         self.bench.site(self.site).clear_cache()
 
 

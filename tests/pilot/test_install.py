@@ -122,6 +122,7 @@ def test_system_packages_present_fails_when_required_package_is_missing(distro: 
         f"""
 DISTRO={distro}
 base_tools_present() {{ return 0; }}
+pkg_available() {{ return 1; }}
 pkg_installed() {{ [ "$1" != "{missing}" ]; }}
 system_packages_present
 """,
@@ -175,6 +176,7 @@ DISTRO=ubuntu
 is_root() { return 1; }
 system_packages_present() { return 0; }
 ensure_curl() { echo ensure_curl; }
+node() { echo v24.0.0; }
 install_system_packages
 """,
         tmp_path,
@@ -206,6 +208,24 @@ install_system_packages
     assert (
         "pkg_install bootstrap-package database-package production-package" in provisioned.stdout.splitlines()
     )
+
+
+def test_non_root_install_rejects_old_node_without_provisioning(tmp_path: Path) -> None:
+    """An old `node` first on PATH must fail here, not later during bench setup."""
+    result = run_installer_functions(
+        """
+DISTRO=ubuntu
+is_root() { return 1; }
+system_packages_present() { return 0; }
+ensure_curl() { echo ensure_curl; }
+node() { echo v22.14.0; }
+install_system_packages
+""",
+        tmp_path,
+    )
+    assert result.returncode == 1
+    assert "ensure_curl" not in result.stdout
+    assert "found v22.14.0 at" in result.stdout
 
 
 def zoneinfo_dir(tmp_path: Path, *, with_alias: bool) -> Path:
@@ -523,18 +543,38 @@ create_bench_user frappe
         )
 
 
+FEED = """<feed xmlns="http://www.w3.org/2005/Atom">
+  <link type="text/html" rel="alternate" href="https://github.com/frappe/pilot/releases"/>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/frappe/pilot/releases/tag/v0.0.103-pre-alpha"/></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/frappe/pilot/releases/tag/v0.0.102-pre-alpha"/></entry>
+</feed>"""
+
+
 @pytest.mark.parametrize(
-    ("version", "url"),
-    [
-        ("", "https://api.github.com/repos/frappe/pilot/releases?per_page=1"),
-        ("v0.0.87", "https://api.github.com/repos/frappe/pilot/releases/tags/v0.0.87"),
-    ],
+    ("version", "tag"),
+    [("", "v0.0.103-pre-alpha"), ("v0.0.87", "v0.0.87")],
 )
-def test_a_pinned_version_fetches_that_release(version: str, url: str, tmp_path: Path) -> None:
-    result = run_installer_functions(f'PILOT_VERSION="{version}"\nrelease_api_url', tmp_path)
+def test_the_release_asset_comes_from_the_feed_or_the_pinned_version(
+    version: str, tag: str, tmp_path: Path
+) -> None:
+    feed = tmp_path / "releases.atom"
+    feed.write_text(FEED)
+    result = run_installer_functions(
+        f'curl() {{ echo "$*" >> {tmp_path}/curl.log; cat {feed}; }}\nPILOT_VERSION="{version}"\nrelease_asset_url',
+        tmp_path,
+    )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == url
+    assert result.stdout.strip() == f"https://github.com/frappe/pilot/releases/download/{tag}/pilot.tar.gz"
+    calls = (tmp_path / "curl.log").read_text() if (tmp_path / "curl.log").exists() else ""
+    assert ("https://github.com/frappe/pilot/releases.atom" in calls) is not bool(version)
+
+
+def test_an_unreadable_feed_finds_no_release(tmp_path: Path) -> None:
+    result = run_installer_functions('curl() { return 22; }\nPILOT_VERSION=""\nrelease_asset_url', tmp_path)
+
+    assert result.returncode != 0
+    assert result.stdout == ""
 
 
 _FAKE_SUDO = """
@@ -609,3 +649,98 @@ echo continued
     assert "could not install the build swap helper" in result.stderr
     assert result.stdout.strip().endswith("continued")
     assert not (tmp_path / "pilot-build-swap").exists()
+
+
+@pytest.mark.parametrize(
+    ("profile", "is_overridden"),
+    [
+        ("profile mariadbd /usr/sbin/mariadbd {\n  include if exists <local/mariadbd>\n}\n", True),
+        # MariaDB's own repo ships the profile as comments only, so it confines nothing.
+        ("# This file is intentionally empty to disable apparmor by default\n", False),
+        (None, False),
+    ],
+)
+def test_distro_mariadbd_profile_gets_pilot_s_directories(
+    profile: str | None, is_overridden: bool, tmp_path: Path
+) -> None:
+    """Ubuntu 26.04's enforced mariadbd profile blocks Pilot's my.cnf under ~/pilot (#844)."""
+    apparmor = tmp_path / "apparmor.d"
+    apparmor.mkdir()
+    if profile is not None:
+        (apparmor / "mariadbd").write_text(profile)
+    result = run_installer_functions(
+        f"""
+bench_home() {{ echo /home/frappe; }}
+apparmor_parser() {{ echo "reloaded $*"; }}
+APPARMOR_DIR={apparmor}
+install_mariadb_apparmor_override frappe
+""",
+        tmp_path,
+    )
+
+    assert result.returncode == 0, result.stderr
+    override = apparmor / "local" / "mariadbd"
+    assert override.exists() is is_overridden
+    if is_overridden:
+        assert "owner /home/frappe/pilot/databases/mariadb/** rwk," in override.read_text()
+        assert f"reloaded -r {apparmor}/mariadbd" in result.stdout
+
+
+def test_mariadbd_override_keeps_admin_rules_and_other_bench_users(tmp_path: Path) -> None:
+    """A rerun replaces only this user's block; rules an admin or another bench user added stay."""
+    apparmor = tmp_path / "apparmor.d"
+    (apparmor / "local").mkdir(parents=True)
+    (apparmor / "mariadbd").write_text("profile mariadbd /usr/sbin/mariadbd {\n}\n")
+    (apparmor / "local" / "mariadbd").write_text("/srv/mysql/** rwk,\n")
+    result = run_installer_functions(
+        f"""
+bench_home() {{ echo "/home/$1"; }}
+apparmor_parser() {{ :; }}
+APPARMOR_DIR={apparmor}
+install_mariadb_apparmor_override frappe
+install_mariadb_apparmor_override erp
+install_mariadb_apparmor_override frappe
+""",
+        tmp_path,
+    )
+
+    assert result.returncode == 0, result.stderr
+    override = (apparmor / "local" / "mariadbd").read_text()
+    assert override.startswith("/srv/mysql/** rwk,\n")
+    assert override.count("# BEGIN Pilot for 'frappe'") == 1
+    assert override.count("owner /home/frappe/pilot/databases/mariadb/** rwk,") == 1
+    assert "owner /home/erp/pilot/databases/mariadb/** rwk," in override
+
+
+@pytest.mark.parametrize(
+    ("restricted", "has_executor", "is_installed"),
+    [("1", True, True), ("0", True, False), ("1", False, False)],
+)
+def test_systemd_executor_may_create_sandbox_namespaces_where_ubuntu_blocks_them(
+    restricted: str, has_executor: bool, is_installed: bool, tmp_path: Path
+) -> None:
+    """Without it the sandbox trial fails with exit 226 on Ubuntu 24.04+, and benches run unsandboxed."""
+    apparmor = tmp_path / "apparmor.d"
+    apparmor.mkdir()
+    sysctl = tmp_path / "restrict"
+    sysctl.write_text(f"{restricted}\n")
+    executor = tmp_path / "systemd-executor"
+    if has_executor:
+        executor.write_text("")
+        executor.chmod(0o755)
+    result = run_installer_functions(
+        f"""
+apparmor_parser() {{ echo "reloaded $*"; }}
+APPARMOR_DIR={apparmor} SYSTEMD_EXECUTOR={executor} USERNS_RESTRICT_SYSCTL={sysctl}
+install_systemd_executor_userns_profile
+""",
+        tmp_path,
+    )
+
+    assert result.returncode == 0, result.stderr
+    profile = apparmor / "pilot-systemd-executor"
+    assert profile.exists() is is_installed
+    if is_installed:
+        assert f"profile pilot-systemd-executor {executor} flags=(unconfined) {{" in profile.read_text()
+        assert "  userns," in profile.read_text()
+        assert f"reloaded -r {profile}" in result.stdout

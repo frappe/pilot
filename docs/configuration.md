@@ -47,8 +47,8 @@ The `[bench]` table supports:
 | `socketio_backend` | `node` or `python`. |
 | `db_type` | `mariadb` or `postgres`. |
 | `default_branch` | Default branch for new apps. |
-| `enable_code_editor` | Turns on the Admin code editor for app files. The default is `true`. |
-| `watch_apps_js`, `watch_admin_js`, `reload_python` | Development reload settings. |
+| `enable_code_editor` | Turns on the Admin code editor for app files and for site folders. The default is `true`. See [Site Code Editor](admin-api.md#site-code-editor). |
+| `watch_apps_js`, `watch_admin_js`, `reload_python` | Development reload settings. In lite mode, Python reload needs watchdog, from the framework's `dev` extra. Without it, `pilot start` warns and serves the bench without reload. |
 | `install_dev_extra` | Install apps' `dev` extras on a non-production bench. Defaults to true; `pilot init --no-dev` sets it to false. |
 | `onboarding` | State of the onboarding dialog: empty shows it, `minimized` shows in sidebar card only, `dismissed` hides both |
 
@@ -72,6 +72,8 @@ branch = "develop"
 follow_branch = true
 ```
 
+In Admin, the app menu on a site's Apps tab sets this flag with **Use latest commits** and clears it with **Use marketplace releases**. Each change starts an update check.
+
 A linked app uses `path` instead of `repo` and `branch`. Pilot symlinks that checkout into `apps/` and never pulls, switches, or checks out commits in it. `pilot dev setup` writes this entry:
 
 ```toml
@@ -82,7 +84,7 @@ path = "/home/me/Projects/gameplan"
 
 A registry release is offered only when it is newer than the installed commit. A full clone checks that the release descends from it. A shallow clone fetches only the release commit, without the history between them, so a newer version decides, and between equal versions, such as `17.0.0-dev` on `develop`, a later commit date decides.
 
-`[redis]` defines separate cache and queue ports. Pilot writes them to `config/redis_cache.conf` and `config/redis_queue.conf` inside a `PILOT MANAGED BLOCK` and keeps the lines outside it, such as `loadmodule /path/to/redisearch.so`. `[[workers]]` defines queue groups, their process counts and an optional `timeout`: the default job timeout of the group's queues, in seconds. Without it, Frappe uses 1500 for `long` and 300 for other queues. Two groups cannot give one queue different timeouts. Lite mode folds the groups into one, which takes the longest timeout; there a blank timeout counts as Frappe's default for its queues. Frappe only knows `default`, `short` and `long`, so Pilot lists every other queue, and every queue with a timeout, under `workers` in `sites/common_site_config.json`. Pilot leaves entries there for queues that no worker group lists.
+`[redis]` defines separate cache and queue ports. Pilot writes them to `config/redis_cache.conf` and `config/redis_queue.conf` inside a `PILOT MANAGED BLOCK` and keeps the lines outside it, such as `loadmodule /path/to/redisearch.so`. `[[workers]]` defines queue groups, their process counts and an optional `timeout`: the default job timeout of the group's queues, in seconds. Without it, Frappe uses 1500 for `long` and 300 for other queues. Two groups cannot give one queue different timeouts. Lite mode folds the groups into one, which takes the longest timeout; there a blank timeout counts as Frappe's default for its queues. Frappe only knows `default`, `short` and `long`, so Pilot lists every other queue, and every queue with a timeout, under `workers` in `sites/common_site_config.json`. Pilot leaves entries there for queues that no worker group lists. Worker groups have no Admin UI: edit `[[workers]]` in `bench.toml` and run `pilot restart`, which registers new queues in `common_site_config.json` before it restarts the workload. Custom queues work in lite mode too; there the one process serves every queue.
 
 ## Runtime modes
 
@@ -91,6 +93,8 @@ A registry release is offered only when it is newer than the installed commit. A
 enabled = true
 process_manager = "systemd" # or "supervisor"
 ```
+
+A systemd bench runs its workload units in a systemd sandbox unless `sandbox = false` is set under `[production]`. Benches that existed before the sandbox became the default got `sandbox = false` from a patch. See [Production](production.md#sandbox).
 
 Lite mode runs web, realtime, and jobs in one process:
 
@@ -122,7 +126,7 @@ allow_site_to_pilot_communication = true
 
 With `enabled = false`, `pilot start` does not run the Admin. `pilot dev setup` creates benches this way.
 
-Nginx proxies admin traffic to `port + 1` on localhost. In production, `admin.domain` is required. `allow_bench_management` permits this admin to manage sibling benches and defaults to enabled only for development installs. It also permits killing database processes and purging binlogs, because both affect every bench on the host. Database settings and the MariaDB restart do not need it.
+Nginx proxies admin traffic to `port + 1` on localhost. In production, `admin.domain` is required. `allow_bench_management` permits this admin to manage sibling benches and defaults to enabled only for development installs. The database analyzer, database settings and the MariaDB restart do not need it.
 
 A production site calls Pilot at the loopback `pilot_endpoint` in its `site_config.json`, independently of DNS or `admin.domain`. The browser loads Cloud Settings assets from `cloud_settings_embed_url = "/_pilot"`; nginx serves `/_pilot/embed/cloud-settings/` on the site's origin. API calls still pass through Frappe with the server-held site token. `cloud_server_url` holds the public admin URL for dashboard links and follows admin domain changes. Development benches without nginx retain the public admin embed URL. The `serve_site_embeds_locally` upgrade patch publishes nginx routes before updating existing production site configs and clearing their caches. Set `allow_site_to_pilot_communication = false` to skip writing these keys into new sites, so Frappe treats them as self-hosted (its `is_v2_site` check reads `pilot_endpoint` and `pilot_auth_token`).
 
@@ -165,8 +169,9 @@ A domain the certificate does not name is served over HTTP rather than off a cer
 
 These tables are per-bench unless noted otherwise:
 
-- `[gunicorn]`: Gunicorn settings.
+- `[gunicorn]`: Gunicorn settings. Without `workers`, the bench runs one gunicorn worker per CPU available to Pilot, counted again each time Pilot writes the gunicorn config, so a resized VM is picked up on the next `pilot restart`. Set `workers` to pin a count. `threads` defaults to 8. The `size_gunicorn_workers_by_cpu` patch removes the old default of `workers = 2` from existing benches. Lite mode does not run gunicorn.
 - `[build]`: manual override for the asset build memory cap.
+- `[migration_backup]`: `gzip_level` and `workers` for the MariaDB backup that Pilot takes before an update. See [Migration](migration.md).
 - `[processes]`: `disabled`, the app processes that stay off. `pilot processes disable` and `enable` write it. See [App Processes](app-processes.md).
 - `[firewall]`: firewall behavior.
 - `[waf]`: WAF rules and behavior.
@@ -174,17 +179,27 @@ These tables are per-bench unless noted otherwise:
 - `[llm]`: admin assistant provider settings.
 - `[resource_limits]`: CPU, memory, disk, uptime, and webhook alerts.
 
+When `[s3]` has `access_key`, `secret_key`, `bucket`, `provider`, and `region`, Pilot fills missing fields in a new site's `storage_driver_config` before installing additional apps. It copies `access_key` as `access_key_id`, `secret_key` as `secret_access_key`, and the `bucket`, `region`, and `endpoint_url` fields under their original names. Existing fields, including empty strings and `null`, and extra driver options are preserved.
+
+This copy does not set `storage_driver`, `storage_v2`, or `storage_local_cache`. It runs once during Pilot's new-site provisioning, including creation from a backup. Existing sites, clones, and resumed provisioning do not receive this copy, and later bench credential changes do not update site configs. Running Frappe's `new-site` command directly bypasses it.
+
 `[monitor]` contains this bench's application metric log path. Host-wide system, database, and slow-query logs always use `cli_root()/system/logs/` and cannot be configured.
 
 Nginx is shared by every bench on the host, so its listen ports live in `common_config.toml`, not `bench.toml`. A `[nginx]` table in `bench.toml` is an error. See [Nginx Ports](#nginx-ports).
 
 Unknown fields are ignored during normal loads. Strict validation reports them.
 
+## Country
+
+The country is a name from Frappe's country list, such as `India`. The first bench to initialise writes its choice as `country` in `common_config.toml`. A later bench uses that country unless it picks another one, which is kept as `country` under `[bench]` in its own `bench.toml`. A bench reads its own country, then the shared one, then defaults to `India`. Pick it on the first step of the setup wizard, which starts on the shared country, or with `pilot init --country`. It cannot be changed once the bench is initialised. The country list is in `pilot/config/country.py`, and `Bench.country` returns the effective value.
+
 ## Shared host configuration
 
 `common_config.toml` contains one copy of host-level settings:
 
 ```toml
+country = "India"
+
 [mariadb]
 host = "localhost"
 port = 3306
@@ -228,8 +243,7 @@ cloudflare = false
 [telemetry]
 endpoint = "https://telemetry-svc.par-1.frappe.cloud"
 token = ""
-logs_enabled = true
-metrics_enabled = true
+enabled = true
 
 [admin]
 jwks_url = "https://issuer.example.com/jwks.json"
@@ -285,17 +299,36 @@ Set `proxy.cloudflare = true`, or use Settings, Security, Cloudflare settings in
 
 Each bench has one hourly `0 * * * *` cron job for scheduled backups. It is installed with the first enrolled site. Sites without a custom backup schedule use this default. New sites are enrolled, including sites created from a backup, and the `enroll_sites_in_scheduled_backups` patch enrolls existing sites that have no backup schedule. Each run reads the last 24 hours of the bench audit log once, then queues a logical backup of the database and site config for each enrolled site with no successful backup in the last 23 hours. Measuring 23 hours keeps each site's backup at the same hour every day. A backup also includes public and private files when the site has no file backup that day (UTC). Physical backups are not scheduled. After six failed backups in 24 hours, the job skips the site until the count drops. The sixth failure since the last successful backup adds a "Backups of <site> are failing" notification to the bench feed. Without S3, scheduled backups stay on disk in `sites/<site>/backups`, outside the directory that Frappe prunes. When S3 is configured, every backup streams straight into S3 and writes nothing to disk: Pilot points `frappe backup` at named pipes and uploads what it reads from them as multipart uploads, and a run that fails partway leaves no files in S3. A site with backup encryption turned on in System Settings, or whose setting cannot be read, is backed up to disk and then uploaded instead, because Frappe encrypts in a second pass over the finished files. A backup to disk first checks free space and fails at once when the disk cannot hold it and still keep 500 MB free for the system. The newest local database dump plus 20% predicts the database part; with no local dump, the database's size on disk is used, which is an upper bound. File archives count as the size of `public/files` and `private/files`. Expired runs are deleted from S3. The host must have cron and the Pilot task worker running. A scheduled backup does not start while another task holds the site.
 
+A backup with files that reaches S3 also records the site's File index at `sites/<site>/backups_metadata/<timestamp>-<site_slug>-files-index.json`, where `<site_slug>` is the site name with dots replaced by underscores, as in Frappe's backup file names. The object holds `files_index` (public) and `private_files_index` (private). Each item is `{"name", "file_url", "size"}`, plus `file_blob` for a storage v2 file with a blob. The index comes from the site's `File` rows, not from the archives, so it lists storage v1 and v2 files, including files whose bytes are not on local disk, such as blobs on a remote storage driver. Folders and external links are left out. Pilot gets the index from Frappe with `frappe --site <site> execute frappe.core.doctype.file.utils.get_files_index`. When that fails, for example on a Frappe without the method, the task prints that it skipped the index and the backup still succeeds. The index is plain JSON, also for sites that encrypt their backups. The monthly `YYYY-MM.json` metadata does not change, and deleting the last file of a run also deletes its index. Frappe's storage garbage collector reads these index files in its S3 storage bucket and keeps every blob they list, so a restore of the run still finds its files. Backups in a different bucket than the storage driver protect nothing.
+
 After each backup, Pilot clears expired runs with the default GFS policy: every run is kept for 7 days, Sunday runs for 28 days, runs on the first day of a month for 366 days, and January 1 runs for 3,653 days. The newest run is always kept. The `backup_retention` object in `site_config.json` marks this policy with `scheme: "gfs"` and `calendar_rotation: true`. A custom schedule set in the dashboard or through the backup schedule API replaces the default. It installs a cron job for the site and stores a GFS or FIFO retention record without `calendar_rotation`, so the bench job skips the site and the count-based policy clears its runs. Turning off automated backups removes the schedule and the retention record, and the site then keeps only manual backups.
 
 ### Telemetry
 
-`[telemetry]` is one credential for both shippers. `endpoint` is the base URL of the region's Datum, with no path: metrics append `/v1/ingest` and logs append `/v1/logs/ingest`. `token` is the JWT Central mints for the region, which Datum tells apart by route rather than by token, so one serves both. `logs_enabled` and `metrics_enabled` switch each shipper independently.
+`[telemetry]` is the Datum credential of the server. `endpoint` is the base URL of the region's Datum, with no path: metrics append `/v1/ingest` and update lines append `/v1/logs/ingest`. `token` is the JWT that Central mints for the server. `enabled` switches telemetry on and off.
 
-Either shipper runs only when its switch is on and both `endpoint` and `token` are set. Logs are written locally regardless of shipping settings.
+Pilot sends only what a Beacon rule, an SLI or a dashboard reads. Pilot tells the customer about the problems of one server through Central, and Datum gets the numbers that show a problem across many servers. All other metrics and logs stay on the server.
 
-`pilot setup telemetry` writes this section and installs the log shipper. Central is asked for the credential when `[central] enabled` is set, and what it returns replaces what is already there, because the token expires. `--endpoint` and `--token` override the fetch. `pilot setup production` does the same, once, before configuring either shipper.
+Once a minute, Pilot sends `pilot_sites` for the latest round of uptime pings, with the number of sites in each `state`: `up`, `down`, `app_error` or `maintenance`. The ping is `/api/method/ping`, so it measures whether a site answers. Request hooks of installed apps still run on it. A failed ping that app code caused is `app_error`: a 4xx other than 404, or a 500 whose Frappe error body names an exception that does not come from the database, Redis or the network. Every other failed ping is `down`. The Sites service of Beacon counts only `up` and `down`, and the "Sites down on server" rule counts `down` and `app_error`. The `site_down` alert to the site owner covers both.
 
-The monitor checks this section on every run, so both shippers start when a credential arrives later, such as from Central's bootstrap. It rewrites the Fluent Bit config and restarts Fluent Bit when the endpoint or token changes, and it starts Fluent Bit again when it is not running. Fluent Bit must be installed. `install.sh` installs it on Debian and Ubuntu. `pilot remove logs` stops Fluent Bit and sets `logs_enabled = false`, so the monitor does not start it again.
+Each 5 minutes, the telemetry thread of the monitor sends:
+
+| Metric | Meaning |
+| --- | --- |
+| `pilot_info{version}` | The heartbeat of Pilot, with the value 1. |
+| `pilot_database_up` | 1 when the database accepts connections, else 0. |
+| `system_filesystem_size_bytes`, `system_filesystem_available_bytes` | The size and the free space of each disk, with `mountpoint`, `device` and `type`. |
+| `pilot_central_requests_last_5_minutes{method, result}` | The calls to Central in the last 5 minutes. `result` is `ok` or `failed`. |
+| `pilot_site_backups{status}` | The number of sites whose newest backup of the last day has `status` `success` or `failed`, over every bench. Beacon sees backups that fail on many servers at once. |
+| `pilot_site_backup_failed{site}` | 1 for each site whose newest backup of the last day failed. Beacon names these sites in an incident. |
+
+It also sends one log line for each app of each finished or failed update, with product `pilot`, service `update` and source `event`. The attributes are `app`, `repository` (such as `frappe/erpnext`), `from_version`, `to_version`, `status`, `phase` and `site`. A failed line has level `error` and the end of the output in the message. Pilot keeps the time of the newest accepted line in `system/logs/updates.sent`, and sends the next lines again until Datum accepts them. On the first run it starts from now.
+
+Pilot sends telemetry only when `enabled` is on and both `endpoint` and `token` are set. Logs and records are written locally in all cases.
+
+`pilot setup telemetry` writes this section. Central is asked for the credential when `[central] enabled` is set, and what it returns replaces what is already there, because the token expires. `--endpoint` and `--token` override the fetch. `pilot setup production` does the same, once.
+
+The monitor reads this section on every run, so telemetry starts when a credential arrives later, such as from Central's bootstrap.
 
 ### Nginx Ports
 
@@ -315,9 +348,9 @@ Automatic Pilot updates are on by default for release installs. Set `auto_pilot_
 
 ### Alert Delivery
 
-`[resource_limits]` sets when an alert is raised and where it goes. The CPU, memory and disk alerts start at 90%, and `site_uptime` starts on. A usage percentage of `0` disables that alert. The `enable_default_alerts` patch turns the three usage alerts on once, at 90%, on an older host that had all three off. `site_uptime` covers sites that stop answering their ping. Pilot sends the ping to the bench's local app server, so a failure in nginx, TLS, DNS, or the edge proxy does not raise this alert. A condition must hold for five minutes before anything is sent.
+`[resource_limits]` sets when an alert is raised and where it goes. The CPU, memory and disk alerts start at 90%, and `site_uptime` starts on. A usage percentage of `0` disables that alert. The `enable_default_alerts` patch turns the three usage alerts on once, at 90%, on an older host that had all three off. `site_uptime` covers sites that stop answering their ping. Pilot sends the ping to the bench's local app server, so a failure in nginx, TLS, DNS, or the edge proxy does not raise this alert. Pilot keeps each alert in the bench's alert log as `pending`, then `firing`, then `resolved`. A CPU, memory or disk breach must hold for five minutes to fire, and usage must stay under the limit for five minutes to resolve. A site must fail its ping for one minute to fire `site_down`, and answer for one minute to resolve with `site_up`. Pilot records and sends each change once, and retries it until a sink accepts it. Central gets `site_down` as `site_unavailable` and `site_up` as `site_recovered`, both about the Site. A site that is deleted, a limit that is turned off, or `site_uptime = false` drops the alert with no resolution. A site in maintenance keeps its alert as it is.
 
-Where an alert goes depends on what is configured. A Central-managed host reports every alert to Central; a self-hosted one does not, and the dashboard drops the Central wording along with it. Each `[[webhook_endpoints]]` entry receives events either way. Mail is a third sink, off until a mail server is configured and `email_recipients` is set. Mail and Central get only alerts: `resource_limit_breached`, `site_down` (Central's `site_unavailable`), `backups_failing` (Central's `backup_failure`), and a failed update (Central's `migration_failure`). Central refuses an event type it does not define, so Pilot sends Central's names. Webhooks get every event they chose, including Info events such as a new site or a finished backup. Of the Info events, only long operations that a user waits for (a new, restored or reinstalled site, a finished update, and a Pilot update) also go to the activity feed.
+Where an alert goes depends on what is configured. A Central-managed host reports every alert to Central; a self-hosted one does not, and the dashboard drops the Central wording along with it. Each `[[webhook_endpoints]]` entry receives events either way. Mail is a third sink, off until a mail server is configured and `email_recipients` is set. Mail and Central get only alerts: `resource_limit_breached`, `site_down` (Central's `site_unavailable`), `backups_failing` (Central's `backup_failure`), `certificate_expiry`, `certificate_failed`, and a failed update (Central's `migration_failure`). Central refuses an event type it does not define, so Pilot sends Central's names. Webhooks get every event they chose, including Info events such as a new site or a finished backup. Of the Info events, only long operations that a user waits for (a new, restored or reinstalled site, a finished update, and a Pilot update) also go to the activity feed.
 
 #### Webhooks
 

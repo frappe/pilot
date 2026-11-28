@@ -8,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from pilot.core.bench.artifacts import BenchArtifacts
-from pilot.core.site.config import query_installed_apps_via_db
 from pilot.core.site.provisioning import (
     SiteProvisioner,
     register_with_provider,
@@ -17,8 +16,9 @@ from pilot.core.site.provisioning import (
 )
 from pilot.exceptions import BenchError
 from pilot.internal.atomic_file import exclusive_file_lock
+from pilot.internal.private_files import PrivateFile
 from pilot.internal.validators import validate_site_name
-from pilot.utils import hosts_line_contains, write_private_text
+from pilot.managers.platform import HostsFile
 
 
 class SiteClone:
@@ -35,6 +35,7 @@ class SiteClone:
         self.database_started = False
 
     def validate(self) -> bool:
+        """Raise when the clone cannot run."""
         self.validate_names()
         if not self.source.exists:
             raise BenchError("Source site does not exist.")
@@ -44,17 +45,19 @@ class SiteClone:
             raise BenchError("Administrator password must not be empty.")
         if (self.bench.sites_path / self.name).exists():
             raise BenchError("Destination site directory already exists.")
-        apps = query_installed_apps_via_db(self.source.bench.path, self.source.config.name)
+        apps = self.source.database_state.installed_apps
         if apps is None:
             raise BenchError("Could not read the source site's installed apps.")
         return validate_new_site(self.bench, self.name, apps)
 
     def validate_names(self) -> None:
+        """Raise when the source or new site name is invalid."""
         for name in (self.name, self.source.config.name):
             if error := validate_site_name(name):
                 raise BenchError(error)
 
     def run(self, on_progress=print):
+        """Clone the site; roll back what was created when a step fails."""
         from pilot.core.site.clone_database import SiteDatabaseClone
 
         with exclusive_file_lock(self.bench.path.parent / f"clone-site-{self.name}"):
@@ -74,6 +77,7 @@ class SiteClone:
                 raise
 
     def populate(self, site, database, wildcard: bool, on_progress):
+        """Register the route, copy the data and finish the new site."""
         from pilot.core.site.clone_runtime import CloneRuntime
         from pilot.core.site.login import site_url
 
@@ -87,7 +91,7 @@ class SiteClone:
         if site.config.route:
             routing["route"] = site.config.route.to_dict()
         config["host_name"] = site_url(self.name, routing, self.bench.config)
-        write_private_text(site.path / "site_config.json", json.dumps(config, indent=2))
+        PrivateFile(site.path / "site_config.json").write_text(json.dumps(config, indent=2))
         self.prepare(site, database, on_progress)
         with CloneRuntime(self.bench, allow_existing=True):
             self.finish(site, on_progress)
@@ -95,6 +99,7 @@ class SiteClone:
         return site
 
     def prepare(self, site, database, on_progress) -> None:
+        """Copy the database and files in parallel."""
         on_progress("Streaming source database into a new database")
         with ThreadPoolExecutor(max_workers=2) as executor:
             imported = executor.submit(self.import_database, database)
@@ -115,10 +120,12 @@ class SiteClone:
                 raise error
 
     def import_database(self, database) -> None:
+        """Copy the database."""
         self.database_started = True
         database.run()
 
     def rollback(self, site, database, error: BaseException, on_progress) -> None:
+        """Remove the route, database and site that the failed clone created."""
         from pilot.core.site.drop import SiteDropper
 
         if self.route_registered:
@@ -126,9 +133,7 @@ class SiteClone:
                 lambda: SiteDropper(site).release_domains([self.name]), error, on_progress
             )
         if self.hosts_added:
-            from pilot.managers.platform import remove_hosts_entry
-
-            self.has_cleanup_succeeded(lambda: remove_hosts_entry(self.name), error, on_progress)
+            self.has_cleanup_succeeded(lambda: HostsFile().remove(self.name), error, on_progress)
         database_clean = not self.database_started or self.has_cleanup_succeeded(
             database.cleanup, error, on_progress
         )
@@ -142,6 +147,7 @@ class SiteClone:
             )
 
     def has_cleanup_succeeded(self, operation, error: BaseException, on_progress) -> bool:
+        """Run a cleanup step; on failure note the error and return False."""
         try:
             operation()
         except Exception as cleanup_error:
@@ -152,6 +158,7 @@ class SiteClone:
 
     @property
     def site_config(self) -> dict:
+        """The new site config with a new database name and password."""
         original = json.loads((self.source.path / "site_config.json").read_text())
         database = f"_{secrets.token_hex(8)}"
         engine = self.source.db_type
@@ -170,11 +177,14 @@ class SiteClone:
         }
         if original.get("encryption_key"):
             config["encryption_key"] = original["encryption_key"]
-        if engine == "mariadb" and settings.socket_path:
-            config["db_socket"] = settings.socket_path
+        if engine == "mariadb":
+            from pilot.managers.database import MariaDBManager
+
+            config["db_host"] = MariaDBManager(settings).site_host
         return config
 
     def copy_files(self, site) -> None:
+        """Copy the site's files, backups and other directories."""
         for relative in ("public/files", "private/files", "private/backups", "logs", "locks"):
             (site.path / relative).mkdir(parents=True, exist_ok=True)
         for relative in ("public/files", "private/files"):
@@ -186,6 +196,7 @@ class SiteClone:
 
     @staticmethod
     def validate_upload_links(root: Path) -> None:
+        """Raise when the upload directory holds symlinks."""
         if root.is_symlink():
             raise BenchError(f"Source upload directory is a symlink: {root}")
         for directory, directories, files in os.walk(root):
@@ -201,6 +212,7 @@ class SiteClone:
                     raise BenchError(f"Upload symlink escapes its upload directory: {path}")
 
     def finish(self, site, on_progress) -> None:
+        """Set the admin password and finish provisioning the new site."""
         from pilot.core.site.commands import SiteCommands
 
         provisioner = SiteProvisioner(self.bench, self.name, [], self.password)
@@ -209,9 +221,7 @@ class SiteClone:
         provisioner.write_pilot_communication_config(site)
         self.bench.write_common_site_config()
         if self.bench.config.production.process_manager == "none":
-            self.hosts_added = not any(
-                hosts_line_contains(line, self.name) for line in Path("/etc/hosts").read_text().splitlines()
-            )
+            self.hosts_added = not HostsFile().has_entry(self.name)
         provisioner.add_to_hosts(site)
         self.nginx_changed = True
         provisioner.reload_nginx()

@@ -8,21 +8,24 @@ import {
   Select,
   Switch,
   TabList,
-  TabTrigger,
   Tabs,
+  TabTrigger,
   Tooltip,
   toast,
 } from 'frappe-ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { apiErrorMessage, hasApiError } from '@/api/client'
-import { databaseApi } from '@/api/database'
+
 import EmptyState from '@/components/common/EmptyState.vue'
 import Table from '@/components/common/Table.vue'
 import DatabasePanel from '@/components/database/DatabasePanel.vue'
+import DeadlocksPanel from '@/components/database/DeadlocksPanel.vue'
 import IndexAnalysisPanel from '@/components/database/IndexAnalysisPanel.vue'
 import QueryAnalysisPanel from '@/components/database/QueryAnalysisPanel.vue'
 import SizeOverview from '@/components/database/SizeOverview.vue'
+
+import { apiErrorMessage, hasApiError } from '@/api/client'
+import { databaseApi } from '@/api/database'
 import type {
   BinlogFile,
   DatabaseDiagnostics,
@@ -52,16 +55,16 @@ const processColumns = [
 
 const lockColumns = [
   { label: '#', key: 'number', class: 'w-10' },
-  { label: 'ID', key: 'id', class: 'w-[8%]' },
-  { label: 'Type', key: 'type', class: 'w-[8%]' },
-  { label: 'Mode', key: 'mode', class: 'w-[8%]' },
-  { label: 'Table', key: 'table', class: 'w-[12%]' },
-  { label: 'Index', key: 'index', class: 'w-[8%]' },
-  { label: 'State', key: 'state', class: 'w-[8%]' },
-  { label: 'Started', key: 'started', class: 'w-[12%]' },
+  { label: 'ID', key: 'id', class: 'w-[7%]' },
+  { label: 'Type', key: 'type', class: 'w-[7%]' },
+  { label: 'Mode', key: 'mode', class: 'w-[6%]' },
+  { label: 'Table', key: 'table', class: 'w-[11%]' },
+  { label: 'Index', key: 'index', class: 'w-[7%]' },
+  { label: 'Started', key: 'started', class: 'w-[11%]' },
   { label: 'Query', key: 'query', class: 'w-[15%]' },
-  { label: 'Rows Locked', key: 'rowsLocked', class: 'w-[9%]' },
-  { label: 'Rows Modified', key: 'rowsModified', class: 'w-[10%]' },
+  { label: 'Locked', key: 'rowsLocked', class: 'w-[6%]' },
+  { label: 'Modified', key: 'rowsModified', class: 'w-[6%]' },
+  { label: 'Blocked by', key: 'blocker' },
 ]
 
 const binlogColumns = [
@@ -141,13 +144,29 @@ const lockRows = computed(() =>
     mode: row.mode,
     table: row.table || '—',
     index: row.index || '—',
-    state: row.state || '—',
-    started: row.started || '—',
+    // UTC from the server, shown in the viewer's time zone.
+    started: row.started
+      ? new Date(row.started).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' })
+      : '—',
     query: truncateQuery(row.query),
     rowsLocked: row.rows_locked ?? '—',
     rowsModified: row.rows_modified ?? '—',
+    blocker: row.blocking_thread_id ? blockingProcess(row) : null,
+    blockerQuery: truncateQuery(row.blocking_query) || 'Idle in transaction',
   })),
 )
+
+// The blocker is often idle inside an open transaction, so it has no query; killing it ends the wait.
+const blockingProcess = (row: LockWaitRow): DatabaseProcess => ({
+  id: row.blocking_thread_id as number,
+  user: null,
+  host: null,
+  database: null,
+  command: null,
+  state: null,
+  duration_seconds: null,
+  query: row.blocking_query,
+})
 
 const binlogRows = computed(() =>
   binlogs.value.map((file, index) => ({
@@ -163,12 +182,16 @@ const binlogRows = computed(() =>
 const killDetails = computed(() => {
   const process = killTarget.value
   if (!process) return []
+  // A blocker picked from the Locks tab carries only its id and query.
   return [
-    { label: 'User', value: process.user || '—' },
-    { label: 'Database', value: process.database || '—' },
-    { label: 'State', value: process.command || '—' },
-    { label: 'Running for', value: formatSeconds(process.duration_seconds) },
-  ]
+    { label: 'User', value: process.user },
+    { label: 'Database', value: process.database },
+    { label: 'State', value: process.command },
+    {
+      label: 'Running for',
+      value: process.duration_seconds === null ? null : formatSeconds(process.duration_seconds),
+    },
+  ].filter((detail) => detail.value)
 })
 
 const killQuery = computed(() => killTarget.value?.query || '')
@@ -198,6 +221,11 @@ const lockColumnsBadge = computed(() =>
 )
 
 // Binary logs are a MariaDB concept; the engine reports no status when it has none.
+const binlogEnabled = computed(() => {
+  const current = diagnostics.value
+  return current?.supported === true && Boolean(current.binlog?.enabled)
+})
+
 const hasBinlogs = computed(() => {
   const current = diagnostics.value
   return current?.supported === true && Boolean(current.binlog)
@@ -218,6 +246,9 @@ const sections = computed(() => [
   { value: 'size', label: 'Size', iconLeft: 'lucide-hard-drive' },
   { value: 'processes', label: 'Processes', iconLeft: 'lucide-activity' },
   { value: 'locks', label: 'Locks', iconLeft: 'lucide-lock' },
+  ...(configuredEngine.value === 'mariadb'
+    ? [{ value: 'deadlocks', label: 'Deadlocks', iconLeft: 'lucide-swords' }]
+    : []),
   { value: 'queries', label: 'Queries', iconLeft: 'lucide-scan-search' },
   { value: 'indexes', label: 'Indexes', iconLeft: 'lucide-list-tree' },
   ...(hasBinlogs.value
@@ -267,7 +298,7 @@ const kill = async () => {
     if (hasApiError(result)) throw new Error(apiErrorMessage(result, 'Could not kill the process.'))
     showKillDialog.value = false
     toast.success(`Killed process ${target.id}`)
-    await loadProcesses()
+    await (picked.value === 'locks' ? loadLockWaits() : loadProcesses())
   } catch (caught) {
     killError.value = errorMessage(caught, 'Could not kill the process.')
   } finally {
@@ -359,6 +390,8 @@ const fetchLockWaits = async () => {
     }
 
     lockWaits.value = Array.isArray(result) ? result : []
+    // Auto refresh only hunts for a lock wait; once one shows, keep it on screen.
+    if (lockWaits.value.length) autoRefreshLocks.value = false
   } catch (caught) {
     if (site !== selectedSite.value) lockWaitsReloadQueued = true
     else lockWaitsError.value = errorMessage(caught, 'Could not load database lock waits.')
@@ -515,15 +548,15 @@ onMounted(load)
     class="flex flex-col items-center gap-1 bg-surface-white m-3 md:m-4 py-14 border rounded-6 border-outline-gray-2 text-center"
   >
     <span class="size-6 text-ink-gray-3 lucide-database" />
-    <p class="font-medium text-ink-gray-7 text-sm">No database server</p>
+    <p class="text-ink-gray-7 text-base-medium">No database server</p>
     <p class="max-w-sm text-ink-gray-5 text-p-xs">{{ diagnostics.reason }}</p>
   </div>
 
   <ErrorMessage v-else-if="error" :message="error" class="m-3 md:m-4" />
 
   <template v-else-if="diagnostics">
-    <Tabs v-model="picked">
-      <TabList variant="underline" size="md" class="px-3 md:px-4">
+    <Tabs v-model="picked" class="overflow-x-auto [scrollbar-width:none]">
+      <TabList variant="underline" size="md" class="px-3 md:px-4 w-max min-w-full">
         <TabTrigger
           v-for="section in sections"
           :key="section.value"
@@ -564,7 +597,6 @@ onMounted(load)
           :columns="processColumns"
           :rows="processRows"
           height="flex-1"
-         
         >
           <template #actions="{ row }">
             <Button
@@ -598,19 +630,33 @@ onMounted(load)
         <template #actions>
           <label class="flex items-center gap-2 cursor-pointer">
             <Switch v-model="autoRefreshLocks" />
-            <span class="text-ink-gray-7 text-sm">Auto Refresh</span>
+            <span class="text-ink-gray-7 text-base">Auto Refresh</span>
           </label>
         </template>
 
         <ErrorMessage v-if="lockWaitsError" :message="lockWaitsError" />
 
-        <Table
-          v-else-if="lockRows.length"
-          :columns="lockColumns"
-          :rows="lockRows"
-          height="flex-1"
-         
-        />
+        <Table v-else-if="lockRows.length" :columns="lockColumns" :rows="lockRows" height="flex-1">
+          <template #blocker="{ row }">
+            <div v-if="row.blocker" class="flex items-center gap-2 min-w-0">
+              <span class="truncate" :title="row.blocker.query || ''">
+                {{ row.blocker.id }}
+                · {{ row.blockerQuery }}
+              </span>
+
+              <Button
+                variant="ghost"
+                iconLeft="lucide-x"
+                class="!text-ink-gray-5 hover:!text-ink-red-6 shrink-0"
+                @click="confirmKill(row.blocker)"
+              >
+                Kill
+              </Button>
+            </div>
+
+            <span v-else>—</span>
+          </template>
+        </Table>
 
         <EmptyState
           v-else
@@ -621,6 +667,15 @@ onMounted(load)
           class="flex-1 justify-center pb-16"
         />
       </DatabasePanel>
+
+      <DeadlocksPanel
+        v-if="configuredEngine === 'mariadb'"
+        :active="picked === 'deadlocks'"
+        :site="selectedSite"
+        :badge="scopeBadge"
+        :show-site="!selectedSite"
+        :site-by-database="siteByDatabase"
+      />
 
       <QueryAnalysisPanel
         :active="picked === 'queries'"
@@ -653,8 +708,8 @@ onMounted(load)
         <EmptyState
           v-else-if="!binlogRows.length"
           icon="lucide-scroll-text"
-          title="No binary logs"
-          description="The server has no binary log files"
+          :title="binlogEnabled ? 'No binary logs' : 'Binary logging is off'"
+          :description="binlogEnabled ? 'The server has no binary log files' : 'The server does not write binary logs (log_bin is off)'"
           :bordered="false"
           class="flex-1 justify-center pb-16"
         />
@@ -704,12 +759,12 @@ onMounted(load)
   </template>
 
   <Dialog v-model="showKillDialog" title="Kill database process" size="sm">
-    <p class="text-ink-gray-7 text-sm leading-relaxed">
+    <p class="text-ink-gray-7 text-p-base">
       Close connection <strong>{{ killTarget?.id }}</strong> and roll back whatever it is running?
       Any bench sharing this server may own it.
     </p>
 
-    <dl class="flex flex-col gap-2 mt-4 text-sm">
+    <dl class="flex flex-col gap-2 mt-4 text-base">
       <div
         v-for="item in killDetails"
         :key="item.label"
@@ -738,13 +793,11 @@ onMounted(load)
   </Dialog>
 
   <Dialog v-model="showPurgeDialog" title="Delete binary logs" size="sm">
-    <p class="text-ink-gray-7 text-sm">
+    <p class="text-ink-gray-7 text-p-base">
       Permanently delete
-      <strong
-        >{{ pendingFiles.length }}
-        file{{ pendingFiles.length === 1 ? '' : 's' }}</strong
-      >, freeing {{ pendingSize }}? Binary logs are shared by every bench on this server and are
-      used for point-in-time recovery and replication.
+      <strong>{{ pendingFiles.length }} file{{ pendingFiles.length === 1 ? '' : 's' }}</strong>,
+      freeing {{ pendingSize }}? Binary logs are shared by every bench on this server and are used
+      for point-in-time recovery and replication.
     </p>
 
     <dl class="space-y-1.5 bg-surface-gray-1 mt-3 p-3 rounded-6 text-xs">
@@ -759,6 +812,7 @@ onMounted(load)
     </dl>
 
     <ErrorMessage v-if="purgeError" :message="purgeError" class="mt-3" />
+
     <template #actions>
       <div class="flex justify-end gap-2">
         <Button variant="ghost" @click="showPurgeDialog = false">Cancel</Button>

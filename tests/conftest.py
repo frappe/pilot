@@ -19,6 +19,14 @@ def _dev_build(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _telemetry_records_in_tmp(monkeypatch, tmp_path):
+    """Central calls and update results write local records for the monitor; keep a test's in its own folder."""
+    from pilot.config import monitor
+
+    monkeypatch.setattr(monitor, "monitor_log_dir", lambda: tmp_path / "monitor-logs")
+
+
+@pytest.fixture(autouse=True)
 def _no_host_nginx_lock(monkeypatch):
     """The host-wide nginx lock lives in the installation's benches folder, not a test's."""
     from contextlib import nullcontext
@@ -31,6 +39,7 @@ def _no_host_nginx_lock(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_privileged_certificate_reads(monkeypatch):
     """Certificate files are root-only, so reading them shells out to sudo. Tests that need a
-    certificate patch these themselves."""
+    certificate patch these themselves; the cert_files_exist tests import it before this runs."""
     monkeypatch.setattr("pilot.managers.nginx.NginxManager.has_cert", lambda self, site: False)
+    monkeypatch.setattr("pilot.managers.nginx.cert_files_exist", lambda domain: False)
     monkeypatch.setattr("pilot.core.bench.certificates.read_certificate", lambda cert_file: (None, []))

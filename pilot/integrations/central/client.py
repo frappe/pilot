@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import urllib.error
 import urllib.request
 from typing import Any
 
+from pilot.config.monitor import get_central_request_log
 from pilot.exceptions import BenchError
-
-_TIMEOUT_SECONDS = 10
+from pilot.internal.jsonl_log import utc_now
 
 
 class CentralClientError(BenchError):
@@ -42,6 +43,15 @@ def _error_detail(body: bytes) -> str:
     return exception.split(":", 1)[-1].strip() if ":" in exception else exception.strip()
 
 
+def _status_message(status_code: int, body: bytes) -> str:
+    """The status, plus the body when it is short plain text. A proxy in front of Central,
+    such as Cloudflare, answers with plain text that names the block."""
+    text = " ".join(body.decode(errors="replace").split())
+    if not text or text.startswith("<") or len(text) > 200:
+        return f"Frappe Cloud returned HTTP {status_code}."
+    return f"Frappe Cloud returned HTTP {status_code}: {text}"
+
+
 class CentralClient:
     """Central transport using this host's pilot token."""
 
@@ -57,41 +67,50 @@ class CentralClient:
         return self.forward("central.api.pilot.storage_regions", "GET")
 
     def notify_central(
-        self, event: str, message: str, context: dict | None = None, reference_name: str | None = None
+        self,
+        event: str,
+        message: str,
+        context: dict | None = None,
+        reference_name: str | None = None,
+        reference_doctype: str | None = None,
     ) -> Any:
         """Report a bench event to Central. Central deduplicates repeats per ``reference_name``."""
-        return self.forward(
-            "central.notification.api.report_pilot_event",
-            "POST",
-            {
-                "event_type": event,
-                "message": message,
-                "context": context or {},
-                "reference_name": reference_name,
-            },
-        )
+        body = {
+            "event_type": event,
+            "message": message,
+            "context": context or {},
+            "reference_name": reference_name,
+        }
+        if reference_doctype:
+            body["reference_doctype"] = reference_doctype
+        return self.forward("central.notification.api.report_pilot_event", "POST", body)
 
     def is_server_access_locked(self) -> bool:
         """Whether Central locks access to this server past its sites, as for an open free trial."""
         return bool(self.forward("central.api.pilot.get_server_access", "GET")["is_locked"])
 
     def get_github_status(self) -> dict[str, Any]:
+        """The GitHub connection status."""
         return self.forward("central.api.integrations.github.status", "GET")
 
     def start_github_connection(self, return_url: str) -> str:
+        """Start a GitHub connection and return its URL."""
         return self.forward(
             "central.api.integrations.github.start_connection", "POST", {"return_url": return_url}
         )["url"]
 
     def get_github_repositories(self) -> list[dict[str, Any]]:
+        """The connected GitHub repositories."""
         return self.forward("central.api.integrations.github.repositories", "GET")
 
     def get_github_repository_token(self, repository: str) -> dict[str, str]:
+        """A token for one GitHub repository."""
         return self.forward(
             "central.api.integrations.github.repository_token", "POST", {"repository": repository}
         )
 
     def disconnect_github(self) -> None:
+        """Disconnect GitHub."""
         self.forward("central.api.integrations.github.disconnect", "POST", {})
 
     def forward(self, method_path: str, http_method: str, data: dict[str, Any] | None = None) -> Any:
@@ -99,7 +118,8 @@ class CentralClient:
         ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable."""
         endpoint, token = self._credentials()
 
-        headers = {self.TOKEN_HEADER: token}
+        # Cloudflare's Browser Integrity Check blocks urllib's default User-Agent with HTTP 403.
+        headers = {self.TOKEN_HEADER: token, "User-Agent": "pilot"}
         body = None
         if data is not None:
             # Frappe dispatches a body-level cmd before the method in the URL.
@@ -110,14 +130,27 @@ class CentralClient:
 
         url = f"{endpoint}/api/method/{method_path}"
         request = urllib.request.Request(url, data=body, method=http_method, headers=headers)
-
         try:
-            with urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS) as response:
+            payload = self._send(request, endpoint)
+        except CentralClientError:
+            self._record(method_path, "failed")
+            raise
+        self._record(method_path, "ok")
+
+        if isinstance(payload, dict) and "message" in payload:
+            return payload["message"]
+        return payload
+
+    @staticmethod
+    def _send(request: urllib.request.Request, endpoint: str) -> Any:
+        """One request. Raises CentralClientError when Central rejects it or cannot be reached."""
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
                 payload = json.loads(response.read().decode())
         except urllib.error.HTTPError as exc:
-            detail = _error_detail(exc.read())
+            body = exc.read()
             raise CentralClientError(
-                detail or f"Frappe Cloud returned HTTP {exc.code}.", status_code=exc.code
+                _error_detail(body) or _status_message(exc.code, body), status_code=exc.code
             ) from exc
         except urllib.error.URLError as exc:
             raise CentralClientError(f"Cannot reach Frappe Cloud at {endpoint}: {exc.reason}") from exc
@@ -128,10 +161,15 @@ class CentralClient:
             raise CentralClientError(
                 "Frappe Cloud sent a response that could not be read. Try again in a minute."
             ) from exc
-
-        if isinstance(payload, dict) and "message" in payload:
-            return payload["message"]
         return payload
+
+    @staticmethod
+    def _record(method_path: str, result: str) -> None:
+        """Write the result of the call locally. The monitor sends the counts to Datum."""
+        with contextlib.suppress(OSError):
+            get_central_request_log().append(
+                {"time": utc_now(), "method": method_path.rsplit(".", 1)[-1], "result": result}
+            )
 
     def _credentials(self) -> tuple[str, str]:
         """From instance metadata, which owns them. Nothing is persisted."""

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from pilot.exceptions import BenchError, CommandError, MigrateError
-from pilot.utils import run_command
+from pilot.internal.command import run_command
 
 if TYPE_CHECKING:
     from pilot.core.site import Site
@@ -34,13 +34,14 @@ class SiteCommands:
             "    frappe.destroy()\n"
         )
         run_command(
-            [str(self.site.bench.python), "-c", program],
+            [*self.site.bench.python_argv, "-c", program],
             cwd=self.site.bench.sites_path,
             stdin_text=json.dumps({"site": self.site.config.name, "password": password}),
             redactions=[password],
         )
 
     def create(self, db_type: str | None = None) -> None:
+        """Create the site with bench new-site."""
         if (
             not isinstance(self.site.config.admin_password, str)
             or not self.site.config.admin_password.strip()
@@ -70,6 +71,7 @@ class SiteCommands:
         public_files: str | None = None,
         private_files: str | None = None,
     ) -> None:
+        """Restore the site from a database file and file archives."""
         for directory in ("logs", "locks"):
             (self.site.path / directory).mkdir(exist_ok=True)
         cmd = self.site._frappe_call("frappe", "--site", self.site.config.name, "restore", db_file)
@@ -81,6 +83,7 @@ class SiteCommands:
             run_command(cmd + credentials, cwd=self.site.bench.sites_path, stream_output=True)
 
     def reinstall(self, admin_password: str) -> None:
+        """Reinstall the site with a new admin password."""
         if not isinstance(admin_password, str) or not admin_password.strip():
             raise BenchError("Site Administrator password must not be empty.")
         cmd = self.site._frappe_call(
@@ -122,12 +125,14 @@ class SiteCommands:
         return False
 
     def clear_cache(self) -> None:
+        """Clear the site cache."""
         cmd = self.site._frappe_call("frappe", "--site", self.site.config.name, "clear-cache")
         result = run_command(cmd, cwd=self.site.bench.sites_path, stream_output=True)
         if result.returncode != 0:
             raise BenchError(f"Failed to clear cache for {self.site.config.name}")
 
     def enable_scheduler(self) -> None:
+        """Turn on the site scheduler."""
         cmd = self.site._frappe_call("frappe", "--site", self.site.config.name, "enable-scheduler")
         result = run_command(cmd, cwd=self.site.bench.sites_path, stream_output=True)
         if result.returncode != 0:
@@ -170,16 +175,12 @@ class SiteCommands:
 
         from pilot.managers.database import MariaDBManager
 
-        socket_path = MariaDBManager(self.site.bench.config.mariadb)._detect_socket()
-        return self.mariadb_db_args(socket_path)
-
-    def mariadb_db_args(self, socket_path: str) -> list[str]:
-        mariadb = self.site.bench.config.mariadb
-        if socket_path:
-            return ["--db-socket", socket_path]
-        return ["--db-host", mariadb.host, "--db-port", str(mariadb.port)]
+        # TCP, not the socket: the sandbox hides the socket, whose unix_socket login needs no password.
+        mariadb = MariaDBManager(self.site.bench.config.mariadb)
+        return ["--db-host", mariadb.site_host, "--db-port", str(mariadb.config.port)]
 
     def postgres_db_args(self) -> list[str]:
+        """The new-site arguments for the PostgreSQL connection."""
         postgres = self.site.bench.config.postgres
         return [
             "--db-type",

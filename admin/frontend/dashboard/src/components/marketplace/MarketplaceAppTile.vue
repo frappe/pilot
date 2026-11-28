@@ -35,9 +35,7 @@ defineEmits(['install', 'uninstall'])
 const compactNumber = new Intl.NumberFormat('en', { notation: 'compact' })
 const isOpen = ref(false)
 
-const hasMeta = computed(
-  () => props.app.installed || props.app.stars || props.app.label || props.app.requires?.length,
-)
+const hasMeta = computed(() => props.app.stars || props.app.label || props.app.requires?.length)
 
 const categories = computed(() =>
   (props.app.categories?.length ? props.app.categories : [props.app.category])
@@ -77,9 +75,7 @@ const statusTheme = computed(() => {
             class="shrink-0"
           />
 
-          <h3 class="flex-1 min-w-0 text-lg-semibold text-ink-gray-8">
-            {{ app.title }}
-          </h3>
+          <h3 class="flex-1 min-w-0 text-base-medium text-ink-gray-8 truncate">{{ app.title }}</h3>
 
           <Button
             v-if="app.installed"
@@ -135,8 +131,6 @@ const statusTheme = computed(() => {
           >
             <Badge :label="dependency.title" />
           </Tooltip>
-
-          <Badge v-if="app.installed" label="Installed" theme="green" class="ml-auto" />
         </div>
       </article>
     </template>
@@ -166,7 +160,7 @@ const statusTheme = computed(() => {
 
             <div class="flex flex-col gap-1 min-w-0">
               <dt class="text-xs text-ink-gray-5">Category</dt>
-              <dd class="text-sm text-ink-gray-8 truncate">{{ categories }}</dd>
+              <dd class="text-base text-ink-gray-8 truncate">{{ categories }}</dd>
             </div>
           </div>
 
@@ -179,7 +173,7 @@ const statusTheme = computed(() => {
 
             <div class="flex flex-col gap-1 min-w-0">
               <dt class="text-xs text-ink-gray-5">Stars</dt>
-              <dd class="text-sm text-ink-gray-8 truncate">
+              <dd class="text-base text-ink-gray-8 truncate">
                 {{ compactNumber.format(app.stars) }}
               </dd>
             </div>
@@ -194,7 +188,7 @@ const statusTheme = computed(() => {
 
             <div class="flex flex-col gap-1 min-w-0">
               <dt class="text-xs text-ink-gray-5">Version</dt>
-              <dd class="text-sm text-ink-gray-8 truncate">{{ app.label }}</dd>
+              <dd class="text-base text-ink-gray-8 truncate">{{ app.label }}</dd>
             </div>
           </div>
 
@@ -207,7 +201,7 @@ const statusTheme = computed(() => {
 
             <div class="flex flex-col gap-1 min-w-0">
               <dt class="text-xs text-ink-gray-5">Frappe</dt>
-              <dd class="text-sm text-ink-gray-8 truncate">{{ app.frappe_version }}</dd>
+              <dd class="text-base text-ink-gray-8 truncate">{{ app.frappe_version }}</dd>
             </div>
           </div>
 

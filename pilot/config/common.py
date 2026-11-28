@@ -29,6 +29,31 @@ FILENAME = "common_config.toml"
 class CommonConfig:
     """Settings shared by every bench in one benches directory."""
 
+    schema = TomlSchema(
+        keys={"country"},
+        tables={
+            "mariadb": TomlSchema(keys=field_names(MariaDBConfig)),
+            "postgres": TomlSchema(keys=field_names(PostgresConfig)),
+            "letsencrypt": TomlSchema(keys=field_names(LetsEncryptConfig)),
+            "nginx": TomlSchema(keys=set(NginxConfig().ports)),
+            "central": TomlSchema(
+                keys=field_names(CentralConfig) - {"hostname_aliases"},
+                arrays={"hostname_aliases": TomlSchema(keys=field_names(HostnameAlias))},
+            ),
+            "proxy": TomlSchema(keys=field_names(ProxyConfig)),
+            "telemetry": TomlSchema(keys=field_names(TelemetryConfig)),
+            # webhook_endpoints here is the older place for them; it is read and moved to the top level.
+            "resource_limits": TomlSchema(
+                keys=field_names(ResourceLimitConfig) | {"webhook_endpoints"},
+                arrays={"webhook_endpoints": TomlSchema(keys=field_names(WebhookEndpoint))},
+            ),
+            "frappe_cloud": TomlSchema(keys=field_names(FrappeCloudConfig)),
+            "updates": TomlSchema(keys=field_names(UpdatesConfig)),
+            "admin": TomlSchema(keys={"jwks_url", "jwks_audience"}),
+        },
+        arrays={"webhook_endpoints": TomlSchema(keys=field_names(WebhookEndpoint))},
+    )
+
     mariadb: MariaDBConfig = field(default_factory=MariaDBConfig)
     postgres: PostgresConfig = field(default_factory=PostgresConfig)
     letsencrypt: LetsEncryptConfig = field(default_factory=LetsEncryptConfig)
@@ -42,13 +67,17 @@ class CommonConfig:
     webhook_endpoints: list[WebhookEndpoint] = field(default_factory=list)
     jwks_url: str = ""
     jwks_audience: str = ""
+    # Set once, by the first bench to initialise; a later bench keeps a different one in its bench.toml.
+    country: str = ""
 
     @classmethod
     def path(cls, benches_root: Path) -> Path:
+        """The common_config.toml path."""
         return Path(benches_root) / FILENAME
 
     @classmethod
     def read(cls, benches_root: Path) -> "CommonConfig":
+        """The common config, or defaults when the file is missing."""
         path = cls.path(benches_root)
         if not path.exists():
             return cls()
@@ -58,7 +87,7 @@ class CommonConfig:
     def from_raw_dict(cls, data: dict, *, strict: bool = False) -> "CommonConfig":
         """Build from a parsed TOML dict shaped like common_config.toml (or a
         bench.toml that still carries these tables pre-migration)."""
-        if strict and (unknown := _SCHEMA.get_unknown_paths(data)):
+        if strict and (unknown := cls.schema.get_unknown_paths(data)):
             raise ConfigError(f"common_config.toml has unrecognized fields: {', '.join(unknown)}")
 
         admin = data.get("admin", {})
@@ -78,9 +107,11 @@ class CommonConfig:
             webhook_endpoints=read_webhook_endpoints(data),
             jwks_url=admin.get("jwks_url", ""),
             jwks_audience=admin.get("jwks_audience", ""),
+            country=data.get("country", ""),
         )
 
     def write(self, benches_root: Path) -> None:
+        """Write common_config.toml."""
         path = self.path(benches_root)
         with exclusive_file_lock(path):
             replace_private_text_locked(path, Toml.dumps(self._to_toml_dict()))
@@ -138,6 +169,7 @@ class CommonConfig:
                 replace_private_text_locked(path, Toml.dumps(self._to_toml_dict()))
 
     def _to_toml_dict(self) -> ConfigDict:
+        """The common config as TOML tables."""
         data: ConfigDict = {
             "mariadb": {
                 "host": self.mariadb.host,
@@ -174,18 +206,20 @@ class CommonConfig:
             data["telemetry"] = {
                 "endpoint": self.telemetry.endpoint,
                 "token": self.telemetry.token,
-                "logs_enabled": self.telemetry.logs_enabled,
-                "metrics_enabled": self.telemetry.metrics_enabled,
+                "enabled": self.telemetry.enabled,
             }
         if self.frappe_cloud != FrappeCloudConfig():
             data["frappe_cloud"] = {"url": self.frappe_cloud.url}
         if self.webhook_endpoints:
             data["webhook_endpoints"] = [asdict(endpoint) for endpoint in self.webhook_endpoints]
+        if self.country:
+            data["country"] = self.country
         if self.jwks_url:
             data["admin"] = {"jwks_url": self.jwks_url, "jwks_audience": self.jwks_audience}
         return data
 
     def _central_table(self) -> ConfigDict:
+        """The [central] table."""
         return {
             "enabled": self.central.enabled,
             "bootstrapped": self.central.bootstrapped,
@@ -193,32 +227,8 @@ class CommonConfig:
         }
 
 
-_SCHEMA = TomlSchema(
-    tables={
-        "mariadb": TomlSchema(keys=field_names(MariaDBConfig)),
-        "postgres": TomlSchema(keys=field_names(PostgresConfig)),
-        "letsencrypt": TomlSchema(keys=field_names(LetsEncryptConfig)),
-        "nginx": TomlSchema(keys=set(NginxConfig().ports)),
-        "central": TomlSchema(
-            keys=field_names(CentralConfig) - {"hostname_aliases"},
-            arrays={"hostname_aliases": TomlSchema(keys=field_names(HostnameAlias))},
-        ),
-        "proxy": TomlSchema(keys=field_names(ProxyConfig)),
-        "telemetry": TomlSchema(keys=field_names(TelemetryConfig)),
-        # webhook_endpoints here is the older place for them; it is read and moved to the top level.
-        "resource_limits": TomlSchema(
-            keys=field_names(ResourceLimitConfig) | {"webhook_endpoints"},
-            arrays={"webhook_endpoints": TomlSchema(keys=field_names(WebhookEndpoint))},
-        ),
-        "frappe_cloud": TomlSchema(keys=field_names(FrappeCloudConfig)),
-        "updates": TomlSchema(keys=field_names(UpdatesConfig)),
-        "admin": TomlSchema(keys={"jwks_url", "jwks_audience"}),
-    },
-    arrays={"webhook_endpoints": TomlSchema(keys=field_names(WebhookEndpoint))},
-)
-
-
 def _known_fields(dataclass_type: type, data: dict) -> dict:
+    """The keys of the data that are dataclass fields."""
     known = {f.name for f in fields(dataclass_type)}
     return {key: value for key, value in data.items() if key in known}
 

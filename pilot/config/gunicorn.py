@@ -5,7 +5,7 @@ from pilot.exceptions import ConfigError
 
 @dataclass
 class GunicornConfig:
-    workers: int = 2
+    workers: int | None = None  # None = one per CPU available to Pilot
     threads: int = 8
     timeout: int = 120
     worker_class: str = "gthread"
@@ -14,9 +14,10 @@ class GunicornConfig:
 
     @classmethod
     def from_dict(cls, data: dict) -> "GunicornConfig":
+        """The gunicorn config from its TOML table."""
         d = cls()
         return cls(
-            workers=data.get("workers", d.workers),
+            workers=data.get("workers"),
             threads=data.get("threads", d.threads),
             timeout=data.get("timeout", d.timeout),
             worker_class=data.get("worker_class", d.worker_class),
@@ -24,8 +25,16 @@ class GunicornConfig:
             max_requests_jitter=data.get("max_requests_jitter", d.max_requests_jitter),
         )
 
+    @property
+    def worker_count(self) -> int:
+        """The set worker count, or one per CPU available to Pilot."""
+        from pilot.managers.platform import HostPlatform
+
+        return self.workers or HostPlatform().available_cpu_count
+
     def validate(self) -> None:
-        if not isinstance(self.workers, int) or self.workers < 1:
+        """Raise when the gunicorn config is invalid."""
+        if self.workers is not None and (not isinstance(self.workers, int) or self.workers < 1):
             raise ConfigError(f"gunicorn.workers must be a positive integer, got '{self.workers}'.")
         if not isinstance(self.threads, int) or self.threads < 1:
             raise ConfigError(f"gunicorn.threads must be a positive integer, got '{self.threads}'.")

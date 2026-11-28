@@ -6,19 +6,21 @@ from pathlib import Path
 from admin.backend.api.v1.setup.database import local_database_credentials
 from admin.backend.api.v1.setup.state import setup_handoff_task
 from pilot.config import BenchConfig
+from pilot.config.common import CommonConfig
+from pilot.config.country import COUNTRIES
 from pilot.internal.validators import validate_branch_name, validate_repo_url
 
 _PASSWORD_KEYS = ("admin_password", "mariadb_password", "postgres_password")
 _DB_ENGINES = ("mariadb", "postgres")
-_DB_FIELDS = ("admin_user", "existing", "host", "password", "port")
 
 SETTABLE_KEYS = frozenset(
     {
         "app_branch",
         "app_repo",
+        "country",
         "db_mode",
         "db_type",
-        *(f"{engine}_{field}" for engine in _DB_ENGINES for field in _DB_FIELDS),
+        *(f"{engine}_{field}" for engine in _DB_ENGINES for field in ("admin_user", "existing", "host", "password", "port")),
     }
 )
 
@@ -30,19 +32,24 @@ def validate_settable_keys(data: dict) -> str | None:
 
 
 def validate_configuration(data: dict) -> str | None:
+    """The error with the setup fields, or None."""
     if error := _validate_field_types(data):
         return error
     if error := _validate_required_fields(data):
         return error
     if error := _validate_existing_database(data):
         return error
+    if data.get("country") and data["country"] not in COUNTRIES:
+        return f"Unknown country: {data['country']}"
     return _validate_app_source(data)
 
 
 def _validate_field_types(data: dict) -> str | None:
+    """The error when a field has the wrong type, or None."""
     text_fields = (
         "app_branch",
         "app_repo",
+        "country",
         "db_type",
         "mariadb_admin_user",
         "mariadb_host",
@@ -67,6 +74,7 @@ def _validate_field_types(data: dict) -> str | None:
 
 
 def _validate_required_fields(data: dict) -> str | None:
+    """The error when a required field is missing, or None."""
     db_type = data.get("db_type", "mariadb")
     if db_type not in ("mariadb", "postgres"):
         return "db_type must be 'mariadb' or 'postgres'"
@@ -78,6 +86,7 @@ def _validate_required_fields(data: dict) -> str | None:
 
 
 def _validate_existing_database(data: dict) -> str | None:
+    """The error with existing database settings, or None."""
     db_type = data.get("db_type", "mariadb")
     if data.get(f"{db_type}_existing"):
         if not data.get(f"{db_type}_host"):
@@ -88,6 +97,7 @@ def _validate_existing_database(data: dict) -> str | None:
 
 
 def _validate_app_source(data: dict) -> str | None:
+    """The error with the app repository or branch, or None."""
     if "app_repo" in data and (error := validate_repo_url(data["app_repo"])):
         return error
     if "app_branch" in data and (error := validate_branch_name(data["app_branch"])):
@@ -116,7 +126,8 @@ def apply_existing_local_database(bench_root: Path, data: dict) -> dict:
 
 
 def read_defaults(bench_root: Path) -> dict:
-    from pilot.managers.platform import is_linux, native_process_manager
+    """The setup fields with their defaults."""
+    from pilot.managers.platform import HostPlatform
 
     # This is a read endpoint the wizard polls before login - it must never echo
     # a DB password back, default or real, whether or not bench.toml has one set.
@@ -124,9 +135,11 @@ def read_defaults(bench_root: Path) -> dict:
 
     result = {
         "bench_name": bench_root.name,
-        "is_linux": is_linux(),
-        "native_process_manager": native_process_manager(),
+        "is_linux": HostPlatform().is_linux,
+        "native_process_manager": HostPlatform.native_process_manager,
         **defaults,
+        "countries": COUNTRIES,
+        "server_country": CommonConfig.read(bench_root.parent).country,
     }
     toml_path = bench_root / "bench.toml"
     if toml_path.exists():

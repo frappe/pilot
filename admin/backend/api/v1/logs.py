@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 from typing import TypedDict
 
-from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
+from flask import Blueprint, Response, jsonify, request, stream_with_context
 
+from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
 from admin.backend.draining import is_draining
-from admin.backend.providers.logs import LogProvider
+from admin.backend.providers.server.logs import LogProvider
 
 
 class LogFile(TypedDict):
@@ -16,6 +17,7 @@ class LogFile(TypedDict):
     last_modified: str
     process_name: str
     line_count: int
+    has_errors: bool
 
 
 class LogTail(TypedDict):
@@ -35,12 +37,11 @@ class LogErrorEvent(TypedDict):
 
 logs_bp = Blueprint("logs", __name__)
 
-_MAX_LINES = 5000
-
 
 @logs_bp.get("")
 def index():
-    bench_root = current_app.config["BENCH_ROOT"]
+    """List the log files."""
+    bench_root = ApiRequest.get_bench_root()
     try:
         log_files = LogProvider(bench_root).get_all()
     except Exception:
@@ -54,22 +55,24 @@ def index():
                 "last_modified": lf.last_modified.isoformat(),
                 "process_name": lf.process_name,
                 "line_count": lf.line_count,
+                "has_errors": lf.has_errors,
             }
             for lf in log_files
         ]
     )
 
 
-@logs_bp.route("/<filename>")
+@logs_bp.route("/<path:filename>")
 def viewer(filename: str):
-    bench_root = current_app.config["BENCH_ROOT"]
+    """Show the matching lines of a log file."""
+    bench_root = ApiRequest.get_bench_root()
     search = request.args.get("search", "").strip()
 
     try:
         lines_param = int(request.args.get("lines", 200))
     except ValueError:
         lines_param = 200
-    lines_param = min(lines_param, _MAX_LINES)
+    lines_param = min(lines_param, 5000)
 
     try:
         provider = LogProvider(bench_root)
@@ -92,31 +95,33 @@ def viewer(filename: str):
     )
 
 
-@logs_bp.get("/<filename>/content")
+@logs_bp.get("/<path:filename>/content")
 def download_log(filename: str):
-    bench_root = current_app.config["BENCH_ROOT"]
+    """Download a log file."""
+    bench_root = ApiRequest.get_bench_root()
     try:
-        provider = LogProvider(bench_root)
-        log_path = provider.get_file_path(filename)
+        with LogProvider(bench_root).open_file(filename) as handle:
+            data = handle.read()
     except ValueError:
         return error_response("invalid_log", "Invalid log filename.", 422)
-
-    if not log_path.exists():
+    except FileNotFoundError:
         return error_response("log_not_found", "Log file was not found.", 404)
 
     return Response(
-        log_path.read_bytes(),
+        data,
         mimetype="text/plain",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename.replace("/", "-")}"'},
     )
 
 
-@logs_bp.get("/<filename>/events")
+@logs_bp.get("/<path:filename>/events")
 def stream_log(filename: str):
-    bench_root = current_app.config["BENCH_ROOT"]
+    """Stream new lines of a log file."""
+    bench_root = ApiRequest.get_bench_root()
     provider = LogProvider(bench_root)
 
     def generate():
+        """Yield each new line as an event, with heartbeats."""
         try:
             for line in provider.follow_file(filename, should_stop=is_draining):
                 if line is None:
@@ -125,5 +130,7 @@ def stream_log(filename: str):
                 yield f"data: {json.dumps({'line': line})}\n\n"
         except ValueError as error:
             yield f"data: {json.dumps({'error': str(error)})}\n\n"
+        except FileNotFoundError:
+            yield f"data: {json.dumps({'error': 'Log file was not found.'})}\n\n"
 
     return Response(stream_with_context(generate()), mimetype="text/event-stream")

@@ -16,6 +16,7 @@ class SetBenchConfigCommand(Command):
     value: Annotated[str, Arg(help="New value: true/false, a number, or a string.", metavar="value")]
 
     def run(self) -> None:
+        """Set one bench config value."""
         from pilot.config import BenchConfig
         from pilot.config.bench import FLAT_KEYS
 
@@ -28,3 +29,5 @@ class SetBenchConfigCommand(Command):
             # A fresh bench gets its runtime configs from `pilot init`.
             self.bench.rebuild_runtime_config()
         self.report(f"Set {self.key} in bench.toml.")
+        if self.key == "production_sandbox":
+            self.report("Run `pilot restart` to apply it.")

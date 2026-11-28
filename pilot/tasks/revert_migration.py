@@ -10,11 +10,13 @@ class RevertMigrationTask(Task):
     """Re-arm a failed migration for restore and queue the first revert-chain task."""
 
     command: ClassVar[str] = "revert-migration"
+    is_cancellable_while_running: ClassVar[bool] = False
     timeout_seconds: ClassVar[int] = 300
 
     operation_id: str
 
     def run(self) -> None:
+        """Start reverting the migration."""
         operation = self.bench.migrations.get(self.operation_id)
         if self.running_task_id:
             operation.task_ids["restore"] = self.running_task_id
@@ -28,6 +30,7 @@ class RevertMigrationTask(Task):
     @on_failure
     @on_cancel
     def fail_migration_step(self) -> dict | None:
+        """The callback args that fail the migration step, if there is a chain."""
         operation = self.bench.migrations.get(self.operation_id)
         if not operation.chain:
             return None

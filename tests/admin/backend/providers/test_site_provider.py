@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from admin.backend.providers.sites import SiteProvider
+from admin.backend.providers.site.listing import SiteProvider
 from pilot.core.database.base import QueryResult
 from pilot.exceptions import DatabaseError
 
@@ -16,10 +16,13 @@ class _FakeDatabase:
     def __init__(self, rows: list[list]) -> None:
         self._rows = rows
 
+    has_driver = True
+    placeholder = "%s"
+
     def quote_identifier(self, name: str) -> str:
         return f'"{name}"'
 
-    def execute(self, query: str, read_only: bool = True) -> QueryResult:
+    def execute(self, query: str, read_only: bool = True, *, params=()) -> QueryResult:
         if "tabSingles" not in query:
             raise DatabaseError("no such table")
         return QueryResult(columns=["value"], rows=self._rows, duration_ms=0.0)
@@ -84,7 +87,7 @@ def test_site_provider_reads_setup_complete_for_postgres_site(
         },
     )
     monkeypatch.setattr(
-        "pilot.core.site.config.make_site_database",
+        "pilot.core.site.config.database_state.make_site_database",
         lambda *args, **kwargs: _FakeDatabase([["1"]]),
     )
 

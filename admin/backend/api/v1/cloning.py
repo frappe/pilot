@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import secrets
-from pathlib import Path
 
-from flask import current_app, jsonify, request
+from flask import jsonify, request
 
+from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response
+from admin.backend.api.v1.benches import benches_bp
 from admin.backend.api.v1.benches.support import BENCH_NAME_RE, guard_bench_management, target_bench_dir
-from admin.backend.api.v1.sites.shared import host_resource_key, task_failure
+from admin.backend.api.v1.sites import sites_bp
+from admin.backend.api.v1.sites.shared import task_failure
 from admin.backend.providers.apps import AppProvider
 from pilot.config import BenchConfig
 from pilot.core.bench import Bench
@@ -20,15 +22,18 @@ from pilot.tasks.clone_site import CloneSiteTask
 
 
 def clone_source(name: str) -> Bench:
+    """The source bench; raise ValueError when it does not exist."""
     if not BENCH_NAME_RE.fullmatch(name):
         raise ValueError
-    path = target_bench_dir(Path(current_app.config["BENCH_ROOT"]), name)
+    path = target_bench_dir(ApiRequest.get_bench_root(), name)
     if not (path / "bench.toml").is_file():
         raise ValueError
     return Bench(path)
 
 
+@benches_bp.get("/<name>/clone-apps")
 def clone_apps(name: str):
+    """List the apps of the source bench."""
     try:
         source = clone_source(name)
     except ValueError:
@@ -41,7 +46,9 @@ def clone_apps(name: str):
     return jsonify({"apps": apps})
 
 
+@benches_bp.get("/<name>/clone-apps/<app>/branches")
 def clone_app_branches(name: str, app: str):
+    """List the branch choices of an app."""
     try:
         source = clone_source(name)
     except ValueError:
@@ -57,6 +64,7 @@ def clone_app_branches(name: str, app: str):
 
 
 def get_clone_bench_name(name: str, data: dict) -> str:
+    """The destination bench name; raise when it is missing."""
     if not isinstance(data.get("name"), str):
         raise BenchError("Enter a destination bench name.")
     target = data["name"].strip()
@@ -65,8 +73,10 @@ def get_clone_bench_name(name: str, data: dict) -> str:
     return target
 
 
+@benches_bp.post("/<name>/actions/clone")
 def clone_bench(name: str):
-    root = Path(current_app.config["BENCH_ROOT"])
+    """Queue a bench clone."""
+    root = ApiRequest.get_bench_root()
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return error_response("invalid_clone", "Enter a destination bench name.", 422)
@@ -79,7 +89,7 @@ def clone_bench(name: str):
         source = Bench(target_bench_dir(root, name))
         args = dict(source_bench=source.path.name, name=target, branch=branch, app_branches=app_branches)
         existing = Bench(root).tasks.find_idempotent_task(
-            "clone-bench", args, request.headers.get("Idempotency-Key")
+            "clone-bench", args, ApiRequest.get_idempotency_key()
         )
         if existing:
             return accepted_task_response(root, existing)
@@ -91,8 +101,7 @@ def clone_bench(name: str):
             name=target,
             branch=branch,
             app_branches=app_branches,
-            idempotency_key=request.headers.get("Idempotency-Key"),
-            resource_key=[f"bench:{name}", f"bench:{target}"],
+            idempotency_key=ApiRequest.get_idempotency_key(),
         )
     except TaskConflictError as error:
         return task_failure(error)
@@ -104,6 +113,7 @@ def clone_bench(name: str):
 
 
 def get_clone_site_names(name: str, data) -> tuple[str, str]:
+    """The new site name and target bench; raise when they are invalid."""
     if not isinstance(data, dict) or not all(
         isinstance(data.get(key), str) for key in ("name", "target_bench")
     ):
@@ -115,8 +125,10 @@ def get_clone_site_names(name: str, data) -> tuple[str, str]:
     return target, bench_name
 
 
+@sites_bp.post("/<name>/actions/clone")
 def clone_site(name: str):
-    root = Path(current_app.config["BENCH_ROOT"])
+    """Queue a site clone."""
+    root = ApiRequest.get_bench_root()
     data = request.get_json(silent=True)
     try:
         target, bench_name = get_clone_site_names(name, data)
@@ -129,9 +141,7 @@ def clone_site(name: str):
         destination = Bench(target_bench_dir(root, bench_name))
         password = secrets.token_urlsafe(24)
         args = dict(site=name, name=target, target_bench=bench_name, admin_password=password)
-        existing = bench.tasks.find_idempotent_task(
-            "clone-site", args, request.headers.get("Idempotency-Key")
-        )
+        existing = bench.tasks.find_idempotent_task("clone-site", args, ApiRequest.get_idempotency_key())
         if existing:
             return accepted_task_response(root, existing)
         SiteClone(bench.site(name), destination, target, password).validate()
@@ -141,8 +151,7 @@ def clone_site(name: str):
             name=target,
             target_bench=bench_name,
             admin_password=password,
-            idempotency_key=request.headers.get("Idempotency-Key"),
-            resource_key=[f"site:{name.lower()}", f"bench:{bench_name}", host_resource_key(target)],
+            idempotency_key=ApiRequest.get_idempotency_key(),
         )
     except TaskConflictError as error:
         return task_failure(error)

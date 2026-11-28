@@ -257,13 +257,14 @@ def test_postgres_get_schema_uses_one_connection() -> None:
 def _canned_execute(responses: dict, calls: list | None = None):
     """Fake Database.execute keyed on a substring of the query."""
 
-    def execute(self, query: str, read_only: bool = True) -> "QueryResult":
+    def execute(self, query: str, read_only: bool = True, *, params=()) -> "QueryResult":
         from pilot.core.database import QueryResult
 
         if calls is not None:
             calls.append((query, read_only))
+        text = " ".join([query, *map(str, params)])
         for pattern, (columns, rows) in responses.items():
-            if pattern in query:
+            if pattern in text:
                 return QueryResult(columns=columns, rows=rows, duration_ms=0)
         raise AssertionError(f"Unexpected query: {query}")
 
@@ -389,9 +390,10 @@ def test_mariadb_get_lock_wait_rows_maps_joined_columns() -> None:
     responses = {
         "INNODB_LOCK_WAITS": (
             ["requesting_trx_id", "lock_type", "lock_mode", "lock_table", "lock_index",
-             "trx_state", "trx_started", "trx_query", "trx_rows_locked", "trx_rows_modified", "DB"],
+             "trx_state", "trx_started", "trx_query", "trx_rows_locked", "trx_rows_modified", "DB",
+             "blocking_trx_id", "trx_mysql_thread_id", "trx_query"],
             [[42, "RECORD", "X", "`db`.`tabDoc`", "PRIMARY", "LOCK WAIT",
-              "2026-01-01 00:00:00", "UPDATE tabDoc SET x=1", 3, 1, "db"]],
+              1767225600, "UPDATE tabDoc SET x=1", 3, 1, "db", 41, 7, "SELECT 1 FOR UPDATE"]],
         )
     }
     with patch.object(MariaDB, "execute", _canned_execute(responses)):
@@ -405,10 +407,11 @@ def test_mariadb_get_lock_wait_rows_maps_joined_columns() -> None:
     assert row.table == "`db`.`tabDoc`"
     assert row.index == "PRIMARY"
     assert row.state == "LOCK WAIT"
-    assert row.started == "2026-01-01 00:00:00"
+    assert row.started == "2026-01-01T00:00:00+00:00"
     assert row.query == "UPDATE tabDoc SET x=1"
     assert row.rows_locked == 3
     assert row.rows_modified == 1
+    assert (row.blocking_id, row.blocking_thread_id, row.blocking_query) == ("41", 7, "SELECT 1 FOR UPDATE")
 
 
 def test_mariadb_get_lock_wait_rows_filters_by_database() -> None:
@@ -418,8 +421,8 @@ def test_mariadb_get_lock_wait_rows_filters_by_database() -> None:
             ["requesting_trx_id", "lock_type", "lock_mode", "lock_table", "lock_index",
              "trx_state", "trx_started", "trx_query", "trx_rows_locked", "trx_rows_modified", "DB"],
             [
-                [42, "RECORD", "X", "t", "PRIMARY", "LOCK WAIT", None, None, 1, 0, "site_one"],
-                [43, "RECORD", "X", "t", "PRIMARY", "LOCK WAIT", None, None, 1, 0, "site_two"],
+                [42, "RECORD", "X", "t", "PRIMARY", "LOCK WAIT", None, None, 1, 0, "site_one", None, None, None],
+                [43, "RECORD", "X", "t", "PRIMARY", "LOCK WAIT", None, None, 1, 0, "site_two", None, None, None],
             ],
         )
     }
@@ -459,18 +462,19 @@ def test_mariadb_server_wide_size_breaks_down_by_schema_in_one_scan() -> None:
     assert len([call for call in calls if "information_schema.TABLES" in call[0]]) == 1
 
 
-def test_mariadb_schema_sizes_count_space_a_rebuild_would_reclaim() -> None:
-    """A schema holds its freed pages until it is rebuilt, so the disk cannot
-    hand that space to anything else - it belongs in the schema's size."""
+def test_mariadb_schema_sizes_sum_each_schemas_tablespace_files() -> None:
+    """Allocated file size keeps the freed pages a rebuild would reclaim, and needs
+    no read access to the data directory."""
     db = MariaDB(host="h", port=3306, user="u", password="p", database="")
     calls: list = []
-    responses = {"information_schema.TABLES": ([], [["site_one", 500], [None, 7]])}
+    responses = {"INNODB_SYS_TABLESPACES": ([], [["site_one", 500], ["my@002dsite", 7], ["empty", None]])}
 
     with patch.object(MariaDB, "execute", _canned_execute(responses, calls)):
         sizes = db.get_schema_sizes()
 
-    assert sizes == {"site_one": 500}
-    assert "data_length + index_length + data_free" in calls[0][0]
+    assert sizes == {"site_one": 500, "my-site": 7, "empty": 0}
+    assert "SUM(allocated_size)" in calls[0][0]
+    assert "information_schema.TABLES" not in calls[0][0]
 
 
 def test_postgres_schema_sizes_skip_template_databases() -> None:
@@ -751,10 +755,11 @@ def test_postgres_site_lock_wait_includes_schema_in_relation_name() -> None:
     lock = [1, "relation", "RowExclusiveLock", 16385, "active", None, "UPDATE", "site_one"]
     asked: list[str] = []
 
-    def execute(self, query: str, read_only: bool = True) -> QueryResult:
+    def execute(self, query: str, read_only: bool = True, *, params=()) -> QueryResult:
         if "blocked.granted" in query:
             return QueryResult(columns=[], rows=[lock], duration_ms=0)
         assert "JOIN pg_namespace" in query
+        assert params == [[16385]]
         asked.append(self._database)
         return QueryResult(columns=[], rows=[[16385, "archive", "tabItem"]], duration_ms=0)
 
@@ -1041,3 +1046,26 @@ def test_bench_db_returns_same_instance_on_second_access(tmp_path: Path) -> None
 
     bench = Bench(_bench_config("mariadb"), tmp_path)
     assert bench.db is bench.db
+
+
+@pytest.mark.parametrize(
+    ("host", "socket", "disabled"),
+    [("127.0.0.1", None, True), ("", "/run/m.sock", True), ("db.example.com", None, False)],
+)
+def test_mariadb_skips_tls_only_on_loopback(host: str, socket: str | None, disabled: bool) -> None:
+    from pilot.core.database.engines.mariadb import MariaDB
+
+    engine = MariaDB(host=host, port=3306, user="u", password="p", database="", socket=socket)
+    with patch("pymysql.connect") as connect:
+        engine._connect()
+
+    assert connect.call_args.kwargs["ssl_disabled"] is disabled
+
+
+def test_mariadb_reports_a_refused_connection_as_a_connect_error() -> None:
+    from pilot.exceptions import DatabaseConnectError
+
+    db = MariaDB(host="127.0.0.1", port=1, user="u", password="p", database="d", connect_timeout=1)
+
+    with pytest.raises(DatabaseConnectError):
+        db.execute("SELECT 1")

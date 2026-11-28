@@ -10,6 +10,7 @@ admin/backend/api/v1/
   setup/     first-run and database setup
   settings/  bench config read/write/apply
   sites/     site apps, backups, domains, login, config, storage
+  site_templates.py  saved app selections for new sites
   apps.py    bench app inventory and actions
   tasks.py   task list, logs, events, control
   logs.py    log access
@@ -86,6 +87,8 @@ Every `/sites/<name>/...` route accepts the site's directory name or any hostnam
 
 `GET /sites` and `GET /sites/<name>` include `primary_domain`: the host of the site's `host_name` when it is one of the site's domains, otherwise the directory name.
 
+`GET /site-templates` returns `{"templates": [{"name", "apps"}]}`, the app selections saved in the bench's `config/site-templates.json`. `PUT /site-templates/<name>` takes `{"apps": [...]}` and adds the template, or replaces the one with the same name ignoring case; an invalid name or app list returns 422 `invalid_site_template`. `DELETE /site-templates/<name>` removes it. `POST /sites` takes no template: the dashboard sends the apps the user ended up with. These routes need a bench session.
+
 `DELETE /sites/<name>` queues `drop-site`. Frappe takes a full backup before the drop; pass `?no_backup=1` to skip it on large sites you do not need to keep.
 
 `GET /sites/<name>/domains` returns one row for each hostname. Each row has `domain`, `is_site`, `is_primary`, `public_scheme`, and `tls`. For a hostname that this host serves directly, `tls` is true only when the certificate covers it. The response also has `certificate_email_required`: true when the site uses TLS, the bench is in production, and no Let's Encrypt email is set. It also has `certificate_pending`: true while a `setup-letsencrypt` task for the bench is queued or running. The Admin shows "Certificate pending" on rows without TLS and reads the list again until it is false.
@@ -123,6 +126,12 @@ The provider sends the browser to Central's `central.api.email_oauth.callback` d
 
 Both operations re-point any matching `central.hostname_aliases` entry, so a VM hostname keeps reaching the thing it named. Every route that claims a hostname - creating a site, renaming one, moving the admin - also takes the task resource `host:<hostname>`, so two of them cannot run at once for the same name. That key is host-wide - benches share one nginx and one `/etc/letsencrypt` - so it conflicts with active tasks on every bench of the host, not only its own.
 
+### Site Code Editor
+
+The code editor routes serve two scopes. `/editor/*?app=<name>` opens an app folder. `/sites/<name>/editor/*` opens the site's own `sites/<name>/` folder, but never shows or changes `site_config.json`, `backups`, `private/backups`, `private/files`, `public/files`, `logs` or `locks` (`EditorScope.site_excluded`), and has no git: the editor hides source control and blame there. Both take `?base=<folder>` to open a folder below their root. `admin.backend.core.editor.scope.EditorScope` owns each scope's root, base, excluded paths and saved state. `enable_code_editor` turns both on or off. The pages are `/editor/<app>` and `/editor/site/<name>`.
+
+To embed the site editor, load `/_pilot/editor/site/<name>?base=<folder>` in an iframe on that site. The site's nginx serves the editor, the dashboard sign-in page (`/_pilot/login`) and only the `bootstrap`, `health`, `auth/session` and `/sites/<name>/editor/` API routes under `/_pilot`, and sends them to the Admin on loopback with `X-Forwarded-Prefix: /_pilot`. Without a session, the editor opens the sign-in page, which returns to the editor. Both pages follow the host page's theme: `data-theme="dark"` (Desk) or the `dark` class (frappe-ui apps). A sign-in there uses the Admin password and 2FA, but scripts on the site's pages share its origin, so the session is scoped `site_editor` to the site that answers to the host, opens only that site's editor, and lasts at most 3 hours. Its cookie is `pilot_sid` with `Path=/_pilot/`, so it never replaces the site's own `sid`. nginx sends Pilot only that cookie, as `sid`.
+
 ### Site Storage
 
 `GET /sites/storage` returns every site's `private_bytes`, `public_bytes`, `database_bytes`, and `total_bytes`, plus the `collected_at` of the reading. `database_bytes` is what the schema holds on disk, allocated-but-freed pages included, since nothing else can use that space until the tables are rebuilt.
@@ -130,6 +139,14 @@ Both operations re-point any matching `central.hostname_aliases` entry, so a VM 
 Measuring means a `du` per site directory and one schema-size query, so the route serves `logs/site-storage.json` instead - written by the `pilot-storage` systemd timer every six hours (`pilot.core.site.storage`). Reading never measures, however old the report is; the route falls back to measuring only when there is no report at all, which is the first read on a bench whose timer has not run yet.
 
 `POST /sites/<name>/actions/refresh-storage` queues `refresh-storage-usage` to measure again on demand. One report covers every site on the bench, so the task re-measures all of them and concurrent requests fold into one run.
+
+### Bench Storage
+
+`GET /storage` returns the root disk, the database breakdown and the bench folder breakdown. The database part comes from a few queries on each request; the size of the database data directory comes from the bench report, so no request walks the disk. The bench part is `logs/bench-storage.json` (`pilot.core.bench.storage`), or `null` before the first measure. `bench_task` is the `refresh-bench-storage` task that measures it now, with its status, if any.
+
+`GET /storage?refresh_if_stale=1` also queues that task when the report is missing or older than 10 minutes and no measure runs. The page sends it on every load and polls every 2 seconds while `bench_task` is set, so a measure that fails or never starts is queued again after it ends. `POST /storage/actions/refresh` queues the task on demand, or returns the task that already runs.
+
+The task scans the bench folder once with `DiskScan` (`pilot/internal/disk_scan.py`). It splits the folder into about 256 parts, runs `du -k` on 4 parts at a time, and keeps only the sizes the page shows. It never follows symlinks, and a folder it cannot read counts as empty. The bench total equals `du -sk` of the bench folder. Anything that no labeled part counts is listed under `others`. Four workers suit an IOPS-capped disk such as gp3; more workers only queue at the disk and take IOPS from the database.
 
 ### Backups And Restore
 

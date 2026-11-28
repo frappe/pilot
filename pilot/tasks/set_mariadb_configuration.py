@@ -12,6 +12,7 @@ from pilot.tasks import Task, step
 @dataclass(kw_only=True)
 class SetMariaDBConfigurationTask(Task):
     command: ClassVar[str] = "set-mariadb-configuration"
+    static_resource_keys: ClassVar[tuple[str, ...]] = ("database-server",)
     timeout_seconds: ClassVar[int] = 300
     is_cancellable_while_running: ClassVar[bool] = False
     _AUDIT_ARG_KEYS: ClassVar[tuple[str, ...]] = ("variable", "value_json")
@@ -21,6 +22,7 @@ class SetMariaDBConfigurationTask(Task):
 
     @step("configure", lambda self: f"Updating MariaDB variable {self.variable}")
     def run(self) -> None:
+        """Set a MariaDB variable."""
         try:
             value = json.loads(self.value_json)
         except (TypeError, json.JSONDecodeError) as exc:

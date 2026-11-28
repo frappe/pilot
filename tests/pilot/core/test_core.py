@@ -72,7 +72,7 @@ def test_bench_makes_a_relative_path_absolute(tmp_path: Path, monkeypatch) -> No
 def test_bench_loads_name_from_known_benches_dir(tmp_path: Path, monkeypatch) -> None:
     bench_dir = tmp_path / "benches" / "alpha"
     _write_bench_toml(bench_dir, "alpha")
-    monkeypatch.setattr("pilot.utils.cli_root", lambda: tmp_path)
+    monkeypatch.setattr("pilot.core.server.Server.root", tmp_path)
 
     bench = Bench("alpha")
 
@@ -83,7 +83,7 @@ def test_bench_loads_name_from_known_benches_dir(tmp_path: Path, monkeypatch) ->
 def test_server_resolves_bench_by_name(tmp_path: Path, monkeypatch) -> None:
     bench_dir = tmp_path / "benches" / "alpha"
     _write_bench_toml(bench_dir, "alpha")
-    monkeypatch.setattr("pilot.utils.cli_root", lambda: tmp_path)
+    monkeypatch.setattr("pilot.core.server.Server.root", tmp_path)
 
     bench = Server().bench("alpha")
 
@@ -346,7 +346,7 @@ def test_app_has_marketplace_update_false_when_advertised_commit_is_checked_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app_on_branch(tmp_path, "https://github.com/frappe/myapp")
-    monkeypatch.setattr("pilot.core.app.installed_app_version", lambda *_: "1.0.0")
+    monkeypatch.setattr("pilot.internal.host_resources.InstalledPackages.get_version", lambda *_: "1.0.0")
     entry = {
         "name": "myapp",
         "repo": "https://github.com/frappe/myapp",
@@ -363,7 +363,7 @@ def test_app_has_marketplace_update_false_when_advertised_commit_is_unrelated(
 ) -> None:
     """A commit git cannot fetch or relate to HEAD is not proof of an update."""
     app = _app_on_branch(tmp_path, "https://github.com/frappe/myapp")
-    monkeypatch.setattr("pilot.core.app.installed_app_version", lambda *_: "1.0.0")
+    monkeypatch.setattr("pilot.internal.host_resources.InstalledPackages.get_version", lambda *_: "1.0.0")
     entry = {
         "name": "myapp",
         "repo": "https://github.com/frappe/myapp",
@@ -397,7 +397,7 @@ def _shallow_app(tmp_path: Path) -> tuple[App, Path, list[str]]:
 
 def test_shallow_clone_does_not_offer_an_older_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app, _, shas = _shallow_app(tmp_path)
-    monkeypatch.setattr("pilot.core.app.installed_app_version", lambda *_: "1.0.0")
+    monkeypatch.setattr("pilot.internal.host_resources.InstalledPackages.get_version", lambda *_: "1.0.0")
     _publish(
         {
             "name": "myapp",
@@ -411,7 +411,7 @@ def test_shallow_clone_does_not_offer_an_older_release(tmp_path: Path, monkeypat
 
 def test_shallow_clone_offers_a_newer_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app, _, shas = _shallow_app(tmp_path)
-    monkeypatch.setattr("pilot.core.app.installed_app_version", lambda *_: "1.0.0")
+    monkeypatch.setattr("pilot.internal.host_resources.InstalledPackages.get_version", lambda *_: "1.0.0")
     _publish(
         {
             "name": "myapp",
@@ -453,7 +453,7 @@ def test_app_update_target_prefers_the_release_on_the_apps_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app_on_branch(tmp_path, "https://github.com/frappe/myapp", branch="version-15")
-    monkeypatch.setattr("pilot.core.app.installed_app_version", lambda *_: "1.0.0")
+    monkeypatch.setattr("pilot.internal.host_resources.InstalledPackages.get_version", lambda *_: "1.0.0")
     ahead = _commit_ahead_of_head(app)
     entry = {
         "name": "myapp",
@@ -486,6 +486,7 @@ def test_app_install_checks_out_the_pinned_commit_before_validating(tmp_path: Pa
     seen_at_validation = {}
 
     with (
+        patch.object(type(bench), "is_initialized", new=True),
         patch.object(App, "validate", lambda self: seen_at_validation.update(sha=self.installed_hash)),
         patch.object(App, "_install_into_environment"),
         patch.object(App, "_build_assets_via_env_manager"),
@@ -1063,14 +1064,19 @@ def test_site_create_mariadb_when_bench_is_mariadb(tmp_path: Path, monkeypatch: 
     bench = make_bench(tmp_path)  # mariadb bench, root_password="root"
     captured = _capture_site_cmd(monkeypatch)
     statements = _capture_admin_sql(monkeypatch)
-    monkeypatch.setattr("pilot.managers.database.mariadb.MariaDBManager._detect_socket", lambda self: "")
+    monkeypatch.setattr(
+        "pilot.managers.database.mariadb.MariaDBManager.client_socket", property(lambda self: "/pilot/run/mysqld.sock")
+    )
 
     Site(SiteConfig(name="mdb.localhost", apps=["frappe"], admin_password="secret"), bench).create()
 
     cmd = captured["cmd"]
     # mariadb is frappe's default engine - no --db-type flag is passed
     assert "--db-type" not in cmd
-    assert "--db-host" in cmd
+    # TCP even when the socket exists: the sandbox hides it.
+    assert "--db-socket" not in cmd
+    assert cmd[cmd.index("--db-host") + 1] == "127.0.0.1"
+    assert cmd[cmd.index("--db-port") + 1] == str(bench.config.mariadb.port)
     database = cmd[cmd.index("--db-name") + 1]
     user = cmd[cmd.index("--db-root-username") + 1]
     assert user.startswith("pilot_setup_")
@@ -1252,7 +1258,7 @@ def test_after_a_revert_a_disconnected_newer_release_is_still_offered(
     subprocess.run(["git", "-C", str(app.path), "fetch", "-q", "--depth", "1", "origin", shas[3]], check=True)
     subprocess.run(["git", "-C", str(app.path), "fetch", "-q", "--depth", "1", "origin", shas[1]], check=True)
     subprocess.run(["git", "-C", str(app.path), "checkout", "-q", "-B", "main", shas[1]], check=True)
-    monkeypatch.setattr("pilot.core.app.installed_app_version", lambda *_: "1.0.0")
+    monkeypatch.setattr("pilot.internal.host_resources.InstalledPackages.get_version", lambda *_: "1.0.0")
     _publish(
         {
             "name": "myapp",
@@ -1295,3 +1301,18 @@ def test_follow_branch_is_kept_in_bench_toml(tmp_path: Path) -> None:
     reread = BenchConfig.read(tmp_path).get_app_by_name("myapp")
 
     assert reread.follow_branch is True
+
+
+def test_set_follow_branch_turns_the_flag_on_and_off_in_bench_toml(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path)
+    bench.config.write(tmp_path)
+    app = App(AppConfig(name="myapp", repo="https://github.com/frappe/myapp", branch="develop"), bench)
+
+    app.set_follow_branch(True)
+    added = BenchConfig.read(tmp_path).get_app_by_name("myapp")
+    app.set_follow_branch(False)
+    removed = BenchConfig.read(tmp_path).get_app_by_name("myapp")
+
+    assert (added.branch, added.follow_branch) == ("develop", True)
+    assert removed.follow_branch is False
+    assert app.config.follow_branch is False

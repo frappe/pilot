@@ -88,6 +88,7 @@ class InsufficientDiskSpaceError(BenchError):
 
     @staticmethod
     def format_size(size: int) -> str:
+        """The size in GB, MB or KB."""
         if size >= 1024**3:
             return f"{size / 1024**3:.1f} GB"
         if size >= 1024**2:
@@ -121,6 +122,10 @@ class FrappeCloudError(BenchError):
 
 class DatabaseError(BenchError):
     """A database server operation failed (connection, provisioning, credentials)."""
+
+
+class DatabaseConnectError(DatabaseError):
+    """The database server could not be reached or refused the login."""
 
 
 class TwoFactorError(BenchError):
