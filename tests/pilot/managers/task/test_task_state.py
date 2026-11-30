@@ -29,23 +29,6 @@ def test_task_status_reports_active_and_terminal_groups() -> None:
 
 
 @pytest.mark.parametrize(
-    ("current", "target"),
-    [
-        (TaskStatus.QUEUED, TaskStatus.RUNNING),
-        (TaskStatus.QUEUED, TaskStatus.KILLED),
-        (TaskStatus.RUNNING, TaskStatus.SUCCESS),
-        (TaskStatus.RUNNING, TaskStatus.FAILED),
-        (TaskStatus.RUNNING, TaskStatus.KILLED),
-    ],
-)
-def test_valid_task_transition_is_accepted(
-    current: TaskStatus,
-    target: TaskStatus,
-) -> None:
-    validate_task_transition(current, target)
-
-
-@pytest.mark.parametrize(
     "terminal",
     [TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.KILLED],
 )

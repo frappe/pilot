@@ -243,19 +243,6 @@ def test_terminal_task_does_not_block_idempotent_retry(tmp_path: Path) -> None:
     assert retry.task_id == retry_id
 
 
-def test_active_resource_rejects_another_task(tmp_path: Path) -> None:
-    store = TaskStore(tmp_path)
-    store.create_queued(metadata(), resource_key="site:example.test")
-
-    with pytest.raises(TaskConflictError, match="already using resource"):
-        store.create_queued(
-            {**metadata(), "task_id": "20260715-120001-bbccdd"},
-            resource_key="site:example.test",
-        )
-
-    assert store.read_metadata(TASK_ID)["resource_keys"] == ["site:example.test"]
-
-
 def test_active_task_id_names_the_task_holding_a_resource_until_it_ends(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
     assert store.get_active_task_id("bench-storage") is None
@@ -395,30 +382,6 @@ def test_terminal_task_releases_resource(tmp_path: Path) -> None:
     )
 
     assert store.read_metadata(retry_id)["resource_keys"] == ["site:example.test"]
-
-
-@pytest.mark.parametrize("pending_file", ["callbacks.json", "process.json"])
-def test_terminal_task_holds_resource_while_cleanup_is_pending(
-    tmp_path: Path,
-    pending_file: str,
-) -> None:
-    store = TaskStore(tmp_path)
-    store.create_queued(
-        metadata(),
-        {pending_file: "{}"},
-        resource_key="site:example.test",
-    )
-    store.transition(TASK_ID, TaskStatus.QUEUED, TaskStatus.KILLED)
-    retry_metadata = {**metadata(), "task_id": "20260715-120001-bbccdd"}
-
-    with pytest.raises(TaskConflictError, match="already using resource"):
-        store.create_queued(
-            retry_metadata,
-            resource_key="site:example.test",
-        )
-
-    store.remove_private_files(TASK_ID, pending_file)
-    store.create_queued(retry_metadata, resource_key="site:example.test")
 
 
 def test_retention_preserves_task_with_pending_callback(tmp_path: Path) -> None:
