@@ -87,7 +87,7 @@ def restart_admin(bench_path: Path) -> None:
 
 def _upgrade_dev(on_progress: Progress) -> None:
     """Upgrade a dev checkout."""
-    from admin.backend.frontend import ensure_admin_frontend
+    from admin.backend.frontend import build_admin_frontend
     from pilot.core.server import Server
     from pilot.internal.command import run_command
     from pilot.managers.environment import AdminEnvManager
@@ -98,7 +98,7 @@ def _upgrade_dev(on_progress: Progress) -> None:
     on_progress("Installing admin Python dependencies...")
     AdminEnvManager(root).install_python_deps()
     on_progress("Rebuilding admin frontend...")
-    ensure_admin_frontend(on_progress)
+    build_admin_frontend(on_progress, force=True)
 
 
 def _upgrade_release(on_progress: Progress) -> None:
