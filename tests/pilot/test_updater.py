@@ -90,6 +90,17 @@ def test_perform_upgrade_routes_to_dev_when_dev_build() -> None:
     release.assert_not_called()
 
 
+def test_upgrade_dev_rebuilds_an_existing_admin_frontend() -> None:
+    with (
+        patch("pilot.internal.command.run_command"),
+        patch("pilot.managers.environment.AdminEnvManager"),
+        patch("admin.backend.frontend.build_admin_frontend") as build,
+    ):
+        updater._upgrade_dev(print)
+
+    build.assert_called_once_with(print, force=True)
+
+
 def test_perform_upgrade_routes_to_release_when_not_dev() -> None:
     with (
         patch.object(updater.pilot, "is_dev_build", False),
