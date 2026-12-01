@@ -11,11 +11,7 @@ const props = defineProps<{
 
 const queues = defineModel<string[]>({ required: true })
 
-const STANDARD = [
-  { name: 'default', description: 'Most background jobs' },
-  { name: 'short', description: 'Quick jobs' },
-  { name: 'long', description: 'Slow jobs like imports and reports' },
-]
+const STANDARD = ['default', 'short', 'long']
 const NEW_HINT = "This queue doesn't exist yet. Saving creates it."
 
 const text = ref('')
@@ -49,12 +45,10 @@ const isOffered = (name: string) => {
   return !queues.value.includes(name) && name.toLowerCase().includes(typed.value.toLowerCase())
 }
 
-const standard = computed(() => STANDARD.filter((queue) => isOffered(queue.name)))
+const standard = computed(() => STANDARD.filter(isOffered))
 
 const onBench = computed(() => {
-  return props.known.filter(
-    (name) => !STANDARD.some((queue) => queue.name === name) && isOffered(name),
-  )
+  return props.known.filter((name) => !STANDARD.includes(name) && isOffered(name))
 })
 
 const create = computed(() => {
@@ -63,7 +57,7 @@ const create = computed(() => {
 })
 
 const options = computed(() => [
-  ...standard.value.map((queue) => queue.name),
+  ...standard.value,
   ...onBench.value,
   ...(create.value ? [create.value] : []),
 ])
@@ -208,18 +202,17 @@ const focusInput = () => {
 
           <p v-if="standard.length" class="px-2 pt-1.5 pb-1 text-ink-gray-5 text-xs">Standard</p>
           <div
-            v-for="queue in standard"
-            :key="queue.name"
+            v-for="name in standard"
+            :key="name"
             role="option"
-            :aria-selected="options[active] === queue.name"
-            class="flex items-baseline gap-2 px-2 py-1.5 rounded-4 cursor-pointer"
-            :class="options[active] === queue.name ? 'bg-surface-gray-3' : ''"
+            :aria-selected="options[active] === name"
+            class="flex items-center px-2 py-1.5 rounded-4 cursor-pointer"
+            :class="options[active] === name ? 'bg-surface-gray-3' : ''"
             @mousedown.prevent
-            @mousemove="active = options.indexOf(queue.name)"
-            @click="pick(queue.name)"
+            @mousemove="active = options.indexOf(name)"
+            @click="pick(name)"
           >
-            <span class="text-ink-gray-8 text-base shrink-0">{{ queue.name }}</span>
-            <span class="min-w-0 text-ink-gray-5 text-p-sm truncate">{{ queue.description }}</span>
+            <span class="text-ink-gray-8 text-base truncate">{{ name }}</span>
           </div>
 
           <p v-if="onBench.length" class="px-2 pt-1.5 pb-1 text-ink-gray-5 text-xs">On this bench</p>
