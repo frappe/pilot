@@ -21,6 +21,13 @@ def _coerce_int(value):
         return value
 
 
+def _coerce_digits(value):
+    """Read a string of digits as a number; config validation rejects anything else."""
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value)
+    return value
+
+
 class ConfigPatcher:
     group_types: ClassVar[dict[str, type]] = {
         "bench": dict,
@@ -136,10 +143,10 @@ class ConfigPatcher:
         gunicorn = self.data.get("gunicorn") or {}
         if "workers" in gunicorn:
             workers = gunicorn["workers"]
-            self.config.gunicorn.workers = None if workers in (None, "") else _coerce_int(workers)
+            self.config.gunicorn.workers = None if workers in (None, "") else _coerce_digits(workers)
         for name in ("threads", "timeout"):
             if name in gunicorn:
-                setattr(self.config.gunicorn, name, _coerce_int(gunicorn[name]))
+                setattr(self.config.gunicorn, name, _coerce_digits(gunicorn[name]))
 
     def _apply_resource_limits(self) -> str | None:
         """Apply the resource limits."""
