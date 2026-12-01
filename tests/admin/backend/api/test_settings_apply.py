@@ -271,7 +271,17 @@ def test_unchanged_web_workers_do_not_restart(tmp_path: Path) -> None:
     regenerate.assert_not_called()
 
 
-@pytest.mark.parametrize("gunicorn", [{"workers": 0}, {"threads": "many"}, {"timeout": -1}])
+@pytest.mark.parametrize(
+    "gunicorn",
+    [
+        {"workers": 0},
+        {"threads": "many"},
+        {"timeout": -1},
+        {"timeout": True},
+        {"workers": 2.9},
+        {"threads": "1e3"},
+    ],
+)
 def test_settings_reject_invalid_web_workers(tmp_path: Path, gunicorn: dict) -> None:
     bench_root = tmp_path / "bench"
     client = _client(bench_root)
