@@ -7,13 +7,14 @@ import QueueTags from '@/components/settings/workers/QueueTags.vue'
 import WorkerSection from '@/components/settings/workers/WorkerSection.vue'
 import type { WorkerGroupSettings } from '@/types/settings'
 import { errorMessage } from '@/utils/error'
-
-interface WorkerGroupForm {
-  id: number
-  queues: string[]
-  count: number | string
-  timeout: number | string
-}
+import {
+  collapse,
+  rejectedGroup,
+  snapshot,
+  toSettings,
+  validateGroup,
+  type WorkerGroupForm,
+} from '@/utils/workerGroups'
 
 interface RowError {
   id: number
@@ -27,31 +28,11 @@ const props = defineProps<{ liteMode: boolean }>()
 // The saved groups; the form below holds the unsaved edits.
 const saved = defineModel<WorkerGroupSettings[]>({ required: true })
 
-const QUEUE_NAME = /^[A-Za-z0-9_-]{1,64}$/
-
 const saving = ref(false)
 const error = ref('')
 const rowError = ref<RowError>()
 const groups = ref<WorkerGroupForm[]>([])
 let nextId = 0
-
-// Mirrors WorkerConfig.collapse: a blank timeout counts as Frappe's default.
-const frappeDefaultTimeout = (queue: string) => (queue === 'long' ? 1500 : 300)
-
-const effectiveTimeout = (group: WorkerGroupSettings) => {
-  return group.timeout || Math.max(0, ...(group.queues || []).map(frappeDefaultTimeout))
-}
-
-const collapse = (groups: WorkerGroupSettings[]): WorkerGroupSettings[] => {
-  const hasTimeout = groups.some((group) => group.timeout)
-  return [
-    {
-      queues: [...new Set(groups.flatMap((group) => group.queues || []))],
-      count: groups.reduce((total, group) => total + group.count, 0),
-      timeout: hasTimeout ? Math.max(...groups.map(effectiveTimeout)) : null,
-    },
-  ]
-}
 
 // Lite mode runs one pool, so it shows the saved groups folded into one.
 const baseline = computed(() => {
@@ -80,24 +61,6 @@ const removeGroup = (id: number) => {
   groups.value = groups.value.filter((group) => group.id !== id)
 }
 
-const isBlank = (value: number | string) => String(value ?? '').trim() === ''
-
-const isPositiveInteger = (value: number | string) => {
-  return Number.isInteger(Number(value)) && Number(value) >= 1
-}
-
-const toSettings = (group: WorkerGroupForm): WorkerGroupSettings => ({
-  queues: group.queues,
-  count: Number(group.count),
-  timeout: isBlank(group.timeout) ? null : Number(group.timeout),
-})
-
-const snapshot = (groups: WorkerGroupSettings[]) => {
-  return JSON.stringify(
-    groups.map((group) => [group.queues || [], group.count, group.timeout ?? null]),
-  )
-}
-
 const edited = computed(() => groups.value.map(toSettings))
 const dirty = computed(() => snapshot(edited.value) !== snapshot(baseline.value))
 
@@ -105,21 +68,14 @@ const activeRowError = computed(() => {
   return rowError.value?.snapshot === snapshot(edited.value) ? rowError.value : undefined
 })
 
-const queuesError = (group: WorkerGroupForm) => {
-  if (!group.queues.length) return 'Add at least one queue'
-  if (!group.queues.every((queue) => QUEUE_NAME.test(queue))) {
-    return 'Use up to 64 letters, numbers, - or _ in a queue name'
-  }
-  return activeRowError.value?.id === group.id ? activeRowError.value.message : ''
-}
-
-const validate = (group: WorkerGroupForm) => ({
-  count: isPositiveInteger(group.count) ? '' : 'Enter at least 1',
-  queues: queuesError(group),
-  timeout: isBlank(group.timeout) || isPositiveInteger(group.timeout) ? '' : 'Enter at least 1',
+const groupErrors = computed(() => {
+  return groups.value.map((group) => {
+    const errors = validateGroup(group)
+    const rejected = activeRowError.value?.id === group.id ? activeRowError.value.message : ''
+    return { ...errors, queues: errors.queues || rejected }
+  })
 })
 
-const groupErrors = computed(() => groups.value.map(validate))
 const invalid = computed(() => {
   return groupErrors.value.some((errors) => Object.values(errors).some(Boolean))
 })
@@ -131,23 +87,8 @@ const knownQueues = computed(() => {
   ]
 })
 
-// Frappe holds one timeout per queue; the server rejects the first group that gives a second one.
-const conflictingGroup = (queue: string) => {
-  const sharing = groups.value.filter(
-    (group) => group.queues.includes(queue) && !isBlank(group.timeout),
-  )
-  return sharing.find((group) => Number(group.timeout) !== Number(sharing[0].timeout))
-}
-
-const rejectedGroup = (message: string) => {
-  const index = message.match(/^workers\[(\d+)\]/)
-  if (index) return groups.value[Number(index[1])]
-  const queue = message.match(/^Queue '(.+)' has two timeouts/)
-  return queue ? conflictingGroup(queue[1]) : undefined
-}
-
 const showSaveError = (message: string) => {
-  const group = rejectedGroup(message)
+  const group = rejectedGroup(groups.value, message)
   if (!group) {
     error.value = message
     return
@@ -161,8 +102,8 @@ const save = async () => {
   saving.value = true
   error.value = ''
   rowError.value = undefined
+  const workers = edited.value
   try {
-    const workers = edited.value
     const result = await settingsApi.update({ workers })
     saved.value = workers
     toast.success(result.restarted ? 'Saved & restarted' : 'Saved')
