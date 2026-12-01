@@ -41,6 +41,10 @@ class _FakeBench:
     def python(self, value: Path | None) -> None:
         self._python = value
 
+    @property
+    def staging_path(self) -> Path:
+        return self.apps_path.parent / ".staging"
+
     def apps(self) -> list[App]:
         apps = []
         for child in self.apps_path.iterdir():
@@ -977,6 +981,20 @@ def test_validation_env_reuses_framework_source_but_packages_app(tmp_path: Path)
         assert result.stdout.strip() == "after before"
     finally:
         env.delete()
+
+
+def test_validation_env_lives_on_the_bench_disk(monkeypatch, tmp_path: Path) -> None:
+    """A tmpfs /tmp is too small for frappe's dependencies, and uv can only
+    hardlink from its cache when the env shares the bench's filesystem."""
+    from pilot.core.app.validator.utils import tmp_env as tmp_env_module
+
+    monkeypatch.setattr(tmp_env_module, "ensure_uv", lambda: "uv")
+    monkeypatch.setattr(tmp_env_module, "run_command", lambda argv, **kwargs: None)
+    bench = _FakeBench(apps_path=tmp_path / "apps", env_path=tmp_path / "env")
+
+    env = tmp_env_module.TmpEnv().create(bench)
+
+    assert env.path.parent == bench.staging_path
 
 
 def test_validation_env_installs_uv_when_the_host_has_none(monkeypatch, tmp_path: Path) -> None:
