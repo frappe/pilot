@@ -64,8 +64,12 @@ class App:
 
     @classmethod
     def from_repo(cls, bench: "Bench", repo: str, branch: str = "") -> "App":
-        """Create an App from a git URL, rejecting the framework app."""
+        """Create an App from a git URL, rejecting the framework app. A listed repository
+        takes its registry name, as `get-app <name>` does, so the registry finds it."""
         from pathlib import PurePosixPath
+
+        from pilot.integrations.git.base import same_repository
+        from pilot.integrations.marketplace import Marketplace
 
         name = PurePosixPath(repo.rstrip("/")).name
         if name.endswith(".git"):
@@ -75,7 +79,15 @@ class App:
                 "'frappe' is the base framework, not an app - it can't be added "
                 "with get-app. It's set up when the bench itself is created."
             )
-        return cls(AppConfig(name=name, repo=repo, branch=branch), bench)
+        listed_name = next(
+            (
+                entry["name"]
+                for entry in Marketplace.registry()
+                if same_repository(repo, entry.get("repo", ""))
+            ),
+            name,
+        )
+        return cls(AppConfig(name=listed_name, repo=repo, branch=branch), bench)
 
     @classmethod
     def scaffold(
