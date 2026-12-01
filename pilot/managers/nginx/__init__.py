@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 _TEMPLATES = Path(__file__).parent / "templates"
 ADMIN_CLIENT_MAX_BODY_SIZE = "1024m"
+# Seconds nginx waits for an upstream to answer; site requests wait longer when gunicorn does.
+PROXY_READ_TIMEOUT = 120
 _ERROR_PAGE_TEMPLATE = Template.from_path(_TEMPLATES / "error_page.html.template")
 
 
@@ -123,6 +125,11 @@ class NginxConfigRenderer:
         self.bench = bench
         self._proxy_servers_cache: list[str] | None = None
 
+    @property
+    def web_read_timeout(self) -> int:
+        """Seconds nginx waits for a web worker: no less than the worker's own timeout."""
+        return max(self.bench.config.gunicorn.timeout, PROXY_READ_TIMEOUT)
+
     def generate_bench_config(self, sites: list[tuple["SiteConfig", list[str]]], admin_ssl: bool) -> str:
         """Render the per-bench config from each site's serviceable TLS domains."""
         vhosts = [vhost for site, tls_domains in sites for vhost in self._site_vhosts(site, tls_domains)]
@@ -168,6 +175,7 @@ class NginxConfigRenderer:
             pending=False,
             redirect=f"{scheme}://{mapping.target}" if mapping.redirect else "",
             proxy_pass=f"http://127.0.0.1:{admin.internal_port}",
+            read_timeout=PROXY_READ_TIMEOUT,
             site="",
         )
 
@@ -191,6 +199,7 @@ class NginxConfigRenderer:
             pending=False,
             redirect=f"{scheme}://{target}" if mapping.redirect else "",
             proxy_pass=f"http://bench-{self.bench.config.name}",
+            read_timeout=self.web_read_timeout,
             site=site.name,
             public_root=f"{self.bench.path}/sites/{site.name}/public",
         )
@@ -359,6 +368,7 @@ class NginxConfigRenderer:
         return {
             "upstream_name": config.name,
             "upstream_server": GunicornManager(self.bench).upstream_server,
+            "web_read_timeout": self.web_read_timeout,
             "http_port": nginx.http_port,
             "https_port": nginx.https_port,
             "client_max_body_size": nginx.client_max_body_size,
