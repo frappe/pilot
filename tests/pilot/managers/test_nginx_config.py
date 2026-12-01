@@ -1293,6 +1293,27 @@ def test_admin_takes_backup_uploads_of_at_least_one_gigabyte_while_sites_keep_th
     assert "client_max_body_size 1024m;" not in config[: config.index("server_name admin.example.com;")]
 
 
+def test_site_requests_wait_as_long_as_the_web_worker_timeout(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path, _ADMIN_DATA)
+    renderer.bench.config.gunicorn.timeout = 600
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+    web = f"proxy_pass         http://bench-{renderer.bench.config.name};"
+    admin = f"proxy_pass         http://127.0.0.1:{renderer.bench.config.admin.internal_port};"
+
+    assert config.count(f"{web}\n        proxy_read_timeout 600;") == 2
+    assert f"{web}\n        proxy_read_timeout 120;" not in config
+    assert f"{admin}\n        proxy_read_timeout 120;" in config
+
+
+def test_a_short_web_worker_timeout_keeps_the_default_proxy_wait(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path)
+    renderer.bench.config.gunicorn.timeout = 30
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+
+    assert "proxy_read_timeout 120;" in config
+    assert "proxy_read_timeout 30;" not in config
+
+
 def test_a_larger_site_limit_also_applies_to_the_admin(tmp_path: Path) -> None:
     renderer = _renderer(tmp_path, _ADMIN_DATA)
     renderer.bench.config.nginx.client_max_body_size = "2g"

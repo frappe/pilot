@@ -6,7 +6,10 @@ import { apiErrorMessage, hasApiError } from '@/api/client'
 import { settingsApi } from '@/api/settings'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import CommonSiteConfig from '@/components/settings/CommonSiteConfig.vue'
+import BackgroundWorkers from '@/components/settings/workers/BackgroundWorkers.vue'
+import WebWorkers from '@/components/settings/workers/WebWorkers.vue'
 import { useSession } from '@/composables/auth/useSession'
+import type { GunicornSettings, WorkerGroupSettings } from '@/types/settings'
 import { errorMessage } from '@/utils/error'
 
 const { session } = useSession()
@@ -20,6 +23,9 @@ const liteModeSupported = ref(false)
 const hasBucket = ref(false)
 const bucketBackups = ref(true)
 const production = ref(false)
+const gunicorn = ref<GunicornSettings>()
+// Unset until the saved groups load, so a failed load cannot be saved over them.
+const workers = ref<WorkerGroupSettings[]>()
 const restartOpen = ref(false)
 const restarting = ref(false)
 const restartError = ref('')
@@ -39,6 +45,16 @@ const toggleCodeEditor = async (value: boolean) => {
   }
 }
 
+// Turning lite mode on folds the saved worker groups into one on the server.
+const reloadWorkers = async () => {
+  workers.value = undefined
+  try {
+    workers.value = (await settingsApi.get()).workers ?? []
+  } catch {
+    error.value = 'Could not reload the worker groups.'
+  }
+}
+
 const toggleLiteMode = async (value: boolean) => {
   saving.value = true
   error.value = ''
@@ -46,6 +62,7 @@ const toggleLiteMode = async (value: boolean) => {
     await settingsApi.update({ lite_mode: { enabled: value } })
     liteMode.value = value
     toast.success(`Lite mode ${value ? 'enabled' : 'disabled'}. Rebuilding the process set.`)
+    await reloadWorkers()
   } catch (e) {
     error.value = errorMessage(e, 'Could not update lite mode setting.')
   } finally {
@@ -99,6 +116,8 @@ onMounted(async () => {
     hasBucket.value = Boolean(data?.s3?.bucket)
     bucketBackups.value = data?.s3?.upload_migration_backups ?? true
     production.value = Boolean(data?.production?.enabled)
+    gunicorn.value = data?.gunicorn
+    workers.value = data?.workers ?? []
   } catch {
     error.value = 'Could not load settings.'
   } finally {
@@ -159,6 +178,10 @@ onMounted(async () => {
           @update:model-value="toggleBucketBackups"
         />
       </SettingsRow>
+
+      <WebWorkers v-if="gunicorn && !liteMode" v-model="gunicorn" />
+
+      <BackgroundWorkers v-if="workers" v-model="workers" :lite-mode="liteMode" />
 
       <section class="px-3 py-3.5">
         <CommonSiteConfig />

@@ -32,13 +32,18 @@ class GunicornConfig:
 
         return self.workers or HostPlatform().available_cpu_count
 
+    @staticmethod
+    def is_positive_integer(value: object) -> bool:
+        """Whether a value is a whole number of at least 1; a bool is not a number here."""
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
     def validate(self) -> None:
         """Raise when the gunicorn config is invalid."""
-        if self.workers is not None and (not isinstance(self.workers, int) or self.workers < 1):
+        if self.workers is not None and not self.is_positive_integer(self.workers):
             raise ConfigError(f"gunicorn.workers must be a positive integer, got '{self.workers}'.")
-        if not isinstance(self.threads, int) or self.threads < 1:
+        if not self.is_positive_integer(self.threads):
             raise ConfigError(f"gunicorn.threads must be a positive integer, got '{self.threads}'.")
-        if not isinstance(self.timeout, int) or self.timeout < 1:
+        if not self.is_positive_integer(self.timeout):
             raise ConfigError(f"gunicorn.timeout must be a positive integer, got '{self.timeout}'.")
         if not self.worker_class:
             raise ConfigError("gunicorn.worker_class must not be empty.")
