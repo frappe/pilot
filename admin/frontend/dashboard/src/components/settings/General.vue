@@ -24,7 +24,8 @@ const hasBucket = ref(false)
 const bucketBackups = ref(true)
 const production = ref(false)
 const gunicorn = ref<GunicornSettings>()
-const workers = ref<WorkerGroupSettings[]>([])
+// Unset until the saved groups load, so a failed load cannot be saved over them.
+const workers = ref<WorkerGroupSettings[]>()
 const restartOpen = ref(false)
 const restarting = ref(false)
 const restartError = ref('')
@@ -44,6 +45,16 @@ const toggleCodeEditor = async (value: boolean) => {
   }
 }
 
+// Turning lite mode on folds the saved worker groups into one on the server.
+const reloadWorkers = async () => {
+  workers.value = undefined
+  try {
+    workers.value = (await settingsApi.get()).workers ?? []
+  } catch {
+    error.value = 'Could not reload the worker groups.'
+  }
+}
+
 const toggleLiteMode = async (value: boolean) => {
   saving.value = true
   error.value = ''
@@ -51,6 +62,7 @@ const toggleLiteMode = async (value: boolean) => {
     await settingsApi.update({ lite_mode: { enabled: value } })
     liteMode.value = value
     toast.success(`Lite mode ${value ? 'enabled' : 'disabled'}. Rebuilding the process set.`)
+    await reloadWorkers()
   } catch (e) {
     error.value = errorMessage(e, 'Could not update lite mode setting.')
   } finally {
@@ -169,7 +181,7 @@ onMounted(async () => {
 
       <WebWorkers v-if="gunicorn && !liteMode" v-model="gunicorn" />
 
-      <BackgroundWorkers :key="String(liteMode)" v-model="workers" :lite-mode="liteMode" />
+      <BackgroundWorkers v-if="workers" v-model="workers" :lite-mode="liteMode" />
 
       <section class="px-3 py-3.5">
         <CommonSiteConfig />
