@@ -6,6 +6,7 @@ import { settingsApi } from '@/api/settings'
 import WorkerSection from '@/components/settings/workers/WorkerSection.vue'
 import type { GunicornSettings } from '@/types/settings'
 import { errorMessage } from '@/utils/error'
+import { isBlank, isPositiveInteger } from '@/utils/workerGroups'
 
 // The saved settings; the form below holds the unsaved edits.
 const settings = defineModel<GunicornSettings>({ required: true })
@@ -23,12 +24,6 @@ const discard = () => {
   error.value = ''
 }
 discard()
-
-const isBlank = (value: number | string) => String(value ?? '').trim() === ''
-
-const isPositiveInteger = (value: number | string) => {
-  return !isBlank(value) && Number.isInteger(Number(value)) && Number(value) >= 1
-}
 
 const workersError = computed(() => {
   return isBlank(workers.value) || isPositiveInteger(workers.value) ? '' : 'Enter at least 1'
@@ -56,8 +51,8 @@ const save = async () => {
 
   saving.value = true
   error.value = ''
+  const gunicorn = edited.value
   try {
-    const gunicorn = edited.value
     const result = await settingsApi.update({ gunicorn })
     settings.value = { ...settings.value, ...gunicorn }
     toast.success(result.restarted ? 'Saved & restarted' : 'Saved')
