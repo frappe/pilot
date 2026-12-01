@@ -7,6 +7,7 @@ import QueueTags from '@/components/settings/workers/QueueTags.vue'
 import WorkerSection from '@/components/settings/workers/WorkerSection.vue'
 import type { WorkerGroupSettings } from '@/types/settings'
 import { errorMessage } from '@/utils/error'
+import { unappliedSaveMessage } from '@/utils/settingsSave'
 import {
   collapse,
   rejectedGroup,
@@ -30,6 +31,7 @@ const saved = defineModel<WorkerGroupSettings[]>({ required: true })
 
 const saving = ref(false)
 const error = ref('')
+const unapplied = ref('')
 const rowError = ref<RowError>()
 const groups = ref<WorkerGroupForm[]>([])
 let nextId = 0
@@ -101,14 +103,17 @@ const save = async () => {
 
   saving.value = true
   error.value = ''
+  unapplied.value = ''
   rowError.value = undefined
   const workers = edited.value
   try {
     const result = await settingsApi.update({ workers })
     saved.value = workers
-    toast.success(result.restarted ? 'Saved & restarted' : 'Saved')
+    toast.success(result.restarted ? 'Saved & restarted' : 'Saved. Restart the bench to apply.')
   } catch (e) {
-    showSaveError(errorMessage(e, 'Failed to save.'))
+    unapplied.value = unappliedSaveMessage(e)
+    if (unapplied.value) saved.value = workers
+    else showSaveError(errorMessage(e, 'Failed to save.'))
   } finally {
     saving.value = false
   }
@@ -198,6 +203,6 @@ const note = computed(() => {
       @click="addGroup"
     />
 
-    <ErrorMessage v-if="error" :message="error" class="mt-3" />
+    <ErrorMessage v-if="error || unapplied" :message="error || unapplied" class="mt-3" />
   </WorkerSection>
 </template>

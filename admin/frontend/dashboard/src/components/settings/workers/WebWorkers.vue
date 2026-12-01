@@ -6,6 +6,7 @@ import { settingsApi } from '@/api/settings'
 import WorkerSection from '@/components/settings/workers/WorkerSection.vue'
 import type { GunicornSettings } from '@/types/settings'
 import { errorMessage } from '@/utils/error'
+import { unappliedSaveMessage } from '@/utils/settingsSave'
 import { isBlank, isPositiveInteger } from '@/utils/workerGroups'
 
 // The saved settings; the form below holds the unsaved edits.
@@ -13,6 +14,7 @@ const settings = defineModel<GunicornSettings>({ required: true })
 
 const saving = ref(false)
 const error = ref('')
+const unapplied = ref('')
 const workers = ref<number | string>('')
 const threads = ref<number | string>('')
 const timeout = ref<number | string>('')
@@ -51,13 +53,16 @@ const save = async () => {
 
   saving.value = true
   error.value = ''
+  unapplied.value = ''
   const gunicorn = edited.value
   try {
     const result = await settingsApi.update({ gunicorn })
     settings.value = { ...settings.value, ...gunicorn }
-    toast.success(result.restarted ? 'Saved & restarted' : 'Saved')
+    toast.success(result.restarted ? 'Saved & restarted' : 'Saved. Restart the bench to apply.')
   } catch (e) {
-    error.value = errorMessage(e, 'Failed to save.')
+    unapplied.value = unappliedSaveMessage(e)
+    if (unapplied.value) settings.value = { ...settings.value, ...gunicorn }
+    else error.value = errorMessage(e, 'Failed to save.')
   } finally {
     saving.value = false
   }
@@ -108,6 +113,6 @@ const save = async () => {
       />
     </div>
 
-    <ErrorMessage v-if="error" :message="error" class="mt-3" />
+    <ErrorMessage v-if="error || unapplied" :message="error || unapplied" class="mt-3" />
   </WorkerSection>
 </template>
