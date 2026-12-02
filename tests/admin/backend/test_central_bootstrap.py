@@ -338,6 +338,15 @@ def test_a_postgres_bench_needs_no_sizing(tmp_path: Path, mariadb_manager) -> No
     mariadb_manager.for_config.assert_not_called()
 
 
+def test_an_unassigned_host_needs_no_sizing(tmp_path: Path, mariadb_manager) -> None:
+    config = BenchConfig.read(_awaiting_host(tmp_path), validate=False)
+    config.mariadb.unassigned = True
+
+    tune_database(config)
+
+    mariadb_manager.for_config.assert_not_called()
+
+
 def test_an_external_mariadb_does_not_block_the_credential(tmp_path: Path, mariadb_manager) -> None:
     bench_root = _awaiting_host(tmp_path)
     common = CommonConfig.read(bench_root.parent)

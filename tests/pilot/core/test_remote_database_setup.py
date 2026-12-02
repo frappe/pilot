@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pilot.config import MariaDBConfig
 from pilot.config.common import CommonConfig
 from pilot.core.bench import Bench
 from pilot.core.bench.remote_database.site_database import SiteDatabase
@@ -138,6 +139,15 @@ def test_a_host_with_sites_is_refused_before_any_change(bench: Bench, steps) -> 
             id="already-remote",
         ),
         pytest.param({}, {"delete_local_data": True}, "only with --migrate", id="delete-without-migrate"),
+        pytest.param(
+            {"unassigned": True}, {"migrate": True}, "no local MariaDB server to copy from", id="unassigned-migrate"
+        ),
+        pytest.param(
+            {"unassigned": True},
+            {"migrate": True, "delete_local_data": True},
+            "no local MariaDB server to copy from",
+            id="unassigned-delete",
+        ),
     ],
 )
 def test_a_move_pilot_cannot_make_is_refused_before_any_change(
@@ -149,6 +159,43 @@ def test_a_move_pilot_cannot_make_is_refused_before_any_change(
         bench.setup_remote_database(**{"host": "fdaa:1:2::3", "agent_token": "token", **arguments})
 
     assert steps.mock_calls == []
+
+
+def _unassign(bench: Bench) -> None:
+    """A host built without a MariaDB server, with a SQLite site that keeps its data in its own folder."""
+    bench.config.mariadb = MariaDBConfig(unassigned=True)
+    bench.config.write(bench.path)
+    (bench.sites_path / "lite.local").mkdir()
+    (bench.sites_path / "lite.local" / "site_config.json").write_text('{"db_type": "sqlite"}')
+
+
+def test_an_unassigned_host_attaches_the_database_vm_and_removes_nothing(bench: Bench, steps) -> None:
+    _unassign(bench)
+    messages: list[str] = []
+
+    bench.setup_remote_database("fdaa:1:2::3", "token", on_progress=messages.append)
+
+    remote = CommonConfig.read(bench.path.parent).mariadb
+    assert (remote.remote, remote.unassigned, remote.host) == (True, False, "fdaa:1:2::3")
+    assert [call[0] for call in steps.mock_calls] == ["provision", "rebuild_process_set"]
+    assert not any("Removing" in message for message in messages)
+
+
+def test_a_failed_attach_puts_the_unassigned_host_back(
+    bench: Bench, steps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unassign(bench)
+    _fail_once(monkeypatch, Bench, "write_common_site_config")
+    messages: list[str] = []
+
+    with pytest.raises(BenchError, match="write_common_site_config failed"):
+        bench.setup_remote_database("fdaa:1:2::3", "token", on_progress=messages.append)
+
+    common = CommonConfig.read(bench.path.parent).mariadb
+    assert (common.unassigned, common.remote) == (True, False)
+    assert bench.config.mariadb.unassigned is True
+    assert "Restoring this host's previous database settings" in messages
+    assert "remove_local_server" not in {call[0] for call in steps.mock_calls}
 
 
 class FakeServer:

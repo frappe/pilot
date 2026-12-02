@@ -108,7 +108,7 @@ Site behavior belongs on `Site` or a module under `pilot/core/site`.
 - `pilot setup central`: hand the host to Central and alias the VM hostnames it serves.
 - `pilot setup telemetry`: write the Datum credential to `common_config.toml`.
 - `pilot setup database-server <client_address>`: make this VM the dedicated MariaDB server of one app VM.
-- `pilot setup remote-database <host> [--migrate] [--delete-local-data]`: move every bench of the host to the MariaDB on a database VM and remove the local one. `--migrate` copies the databases of existing sites first.
+- `pilot setup remote-database <host> [--migrate] [--delete-local-data]`: move every bench of the host to the MariaDB on a database VM and remove the local one. `--migrate` copies the databases of existing sites first. On a host created without a database server (`pilot set-bench-config mariadb_unassigned true` before `pilot init`), it attaches the database VM and removes nothing; `--migrate` does not apply there and is refused.
 - `pilot remove production`: remove production deployment files and services.
 - `pilot remove central`: turn Central management off and remove its VM hostname aliases.
 

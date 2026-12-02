@@ -14,8 +14,9 @@ class SetupRemoteDatabaseCommand(Command):
 
     name: ClassVar[str] = "remote-database"
     help: ClassVar[str] = (
-        "Manage the MariaDB on a database VM through its Pilot agent and remove the local one. "
-        "--migrate copies the databases of existing sites there first. Reads the agent's token from the terminal or from standard input."
+        "Manage the MariaDB on a database VM through its Pilot agent and remove the local one. On a host created "
+        "without a database server, attach the database VM. --migrate copies the databases of existing sites "
+        "there first. Reads the agent's token from the terminal or from standard input."
     )
     group: ClassVar[str] = "setup"
 

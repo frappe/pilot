@@ -17,7 +17,9 @@ ACCESS_KEYS = ("host", "port", "agent_port", "agent_token")
 
 class CentralDatabaseAssignment:
     """The MariaDB host Central creates beside this VM. Pilot takes it over before the credential applies,
-    so the credential never lands on a host without a working database."""
+    so the credential never lands on a host without a working database. A host with a local server moves only
+    when the `pilot-database` attribute asks for it. An unassigned host, built without a server, always waits
+    for its database host."""
 
     poll_seconds = 5.0
 
@@ -60,9 +62,12 @@ class CentralDatabaseAssignment:
     @property
     def is_pending(self) -> bool:
         """Whether this host still has to move to the database host Central assigned. The credential waits
-        for that move. Raises MetadataUnavailableError when the metadata service does not answer."""
+        for that move. An unassigned host always has to. Raises MetadataUnavailableError when the metadata
+        service does not answer."""
         if self.bench.config.mariadb.remote:
             return False
+        if self.bench.config.mariadb.unassigned:
+            return True
         assignment = self.metadata.get_object_attribute(DATABASE_ATTRIBUTE) or {}
         return assignment.get("remote") is True
 

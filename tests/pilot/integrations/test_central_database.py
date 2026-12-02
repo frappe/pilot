@@ -35,14 +35,25 @@ def _metadata(*database: str | Exception | None, credentials: list | None = None
     return metadata
 
 
-def _assignment(database: str | None, *answers: dict, remote: bool = False):
+def _assignment(database: str | None, *answers: dict, remote: bool = False, unassigned: bool = False):
     bench = MagicMock()
     bench.config.mariadb.remote = remote
+    bench.config.mariadb.unassigned = unassigned
     client = MagicMock()
     client.get_database_access.side_effect = list(answers)
     assignment = CentralDatabaseAssignment(bench, _metadata(database), client)
     assignment.poll_seconds = 0
     return assignment, bench, client
+
+
+def test_an_unassigned_host_waits_for_its_database_host_whatever_the_attribute_says() -> None:
+    assignment, bench, client = _assignment(None, READY, unassigned=True)
+
+    assert assignment.is_pending is True
+    assert assignment.apply() is True
+
+    assignment.metadata.get_object_attribute.assert_not_called()
+    assert bench.setup_remote_database.call_args.kwargs["host"] == "fdaa:1:2::3"
 
 
 def test_an_assigned_database_host_is_taken_over_with_the_agent_token_central_gives() -> None:

@@ -94,13 +94,15 @@ def install_central_bootstrap_watcher(app: Flask, bench_root: Path) -> CentralBo
 
 
 def tune_database(config: "BenchConfig") -> None:
-    """Size Pilot's MariaDB for this VM once: the image was built on a host with other memory.
+    """Size Pilot's MariaDB for this VM once: the image was built on a host with other memory. A host without
+    a server of its own has nothing to size.
 
     A failure is raised, so the credential never lands on a host without a working database.
     """
     from pilot.managers.database.mariadb import MariaDBManager
 
-    if config.db_type != "mariadb" or config.mariadb.existing or config.mariadb.remote:
+    mariadb = config.mariadb
+    if config.db_type != "mariadb" or mariadb.existing or mariadb.remote or mariadb.unassigned:
         return
     sizing = MariaDBManager.for_config(config.mariadb).tune_to_host()
     logging.info("Sized MariaDB for %s MiB of host memory.", sizing.total_memory_mb)

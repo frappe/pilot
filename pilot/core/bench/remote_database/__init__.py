@@ -22,11 +22,13 @@ if TYPE_CHECKING:
 
 
 class RemoteDatabaseSetup:
-    """Move every bench on a host from Pilot's local MariaDB to the MariaDB on a database VM.
+    """Point every bench on a host at the MariaDB on a database VM. The host starts on Pilot's local MariaDB, or
+    is unassigned: it has no server yet.
 
-    Without `migrate` the host must have no sites, and the local server and its data are deleted. With `migrate`
-    the site databases are copied first, and the local server's data stays unless `delete_local_data` is set.
-    The data also stays while the local server holds a database that the move did not copy.
+    From a local server: without `migrate` the host must have no sites, and the local server and its data are
+    deleted. With `migrate` the site databases are copied first, and the local server's data stays unless
+    `delete_local_data` is set. The data also stays while the local server holds a database that the move did
+    not copy. An unassigned host has nothing to copy or remove, so it refuses `migrate`.
     """
 
     system_schemas = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
@@ -53,7 +55,7 @@ class RemoteDatabaseSetup:
 
     def run(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Take over the remote server, copy the site databases with `migrate`, point every bench at the remote
-        server, then remove the local server."""
+        server, then remove the local server when there is one."""
         from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
 
         local = self.bench.config.mariadb
@@ -78,7 +80,8 @@ class RemoteDatabaseSetup:
         else:
             switch.run()
             switch.start_workloads()
-        self.remove_local_server(local, migration.databases if migration else (), on_progress)
+        if not local.unassigned:
+            self.remove_local_server(local, migration.databases if migration else (), on_progress)
 
     def report_confinement(self, manager: RemoteMariaDBManager, on_progress: Callable[[str], None]) -> None:
         """Warn when the database VM reports that no enforcing AppArmor profile confines its server."""
@@ -137,16 +140,18 @@ class RemoteDatabaseSetup:
         )
 
     def check(self, remote: MariaDBConfig, benches: list[Bench]) -> None:
-        """Refuse before any change: a wrong engine, an incomplete server, or sites to lose without `migrate`."""
+        """Refuse before any change: a wrong engine, an incomplete server, or sites to lose without `migrate`. An
+        unassigned host has no server, so its sites have no MariaDB databases to lose."""
         self.check_local_server()
         if self.delete_local_data and not self.migrate:
             raise BenchError("--delete-local-data applies only with --migrate.")
         remote.validate()
-        if not self.migrate:
+        if not (self.migrate or self.bench.config.mariadb.unassigned):
             self.check_no_sites(benches)
 
     def check_local_server(self) -> None:
-        """Refuse a host that does not run its sites on a MariaDB server of its own that Pilot manages."""
+        """Refuse a host that does not run its sites on a MariaDB server of its own that Pilot manages, unless it
+        has no server yet. Refuse `migrate` there: it has nothing to copy."""
         mariadb = self.bench.config.mariadb
         if self.bench.config.db_type != "mariadb":
             raise BenchError("A remote database server is supported only for MariaDB benches.")
@@ -154,6 +159,8 @@ class RemoteDatabaseSetup:
             raise BenchError("This host uses an existing MariaDB server that Pilot does not manage.")
         if mariadb.remote:
             raise BenchError(f"This host already uses the MariaDB server on {mariadb.host}.")
+        if mariadb.unassigned and self.migrate:
+            raise BenchError("This host has no local MariaDB server to copy from.")
 
     @staticmethod
     def check_no_sites(benches: list[Bench]) -> None:
@@ -203,8 +210,8 @@ class RemoteDatabaseSetup:
 
 
 class RemoteDatabaseSwitch:
-    """Point every bench and every copied site of a host at the remote server. When a step fails, point what it
-    changed back at the local server, so the host stays as it was and the move can run again. Of the production
+    """Point every bench and every copied site of a host at the remote server. When a step fails, put back what
+    it changed, so the host keeps its previous database settings and the move can run again. Of the production
     workloads, only those in `running` run afterwards."""
 
     def __init__(
@@ -276,8 +283,9 @@ class RemoteDatabaseSwitch:
                 manager.start_workload()
 
     def restore(self, error: BaseException) -> None:
-        """Point what `apply` changed back at the local server. A step that fails is noted on `error`."""
-        self.on_progress("Pointing this host back at the local server")
+        """Put back this host's previous database settings where `apply` changed them. A step that fails is
+        noted on `error`."""
+        self.on_progress("Restoring this host's previous database settings")
         self.attempt(self.restore_config, "common_config.toml may still name the remote server", error)
         for database, previous in self.pointed:
             restore_site = partial(database.restore_connection, previous)
@@ -304,4 +312,6 @@ class RemoteDatabaseSwitch:
         try:
             step()
         except Exception as failure:
-            error.add_note(f"Pilot could not point this host back at the local server, so {state}: {failure}")
+            error.add_note(
+                f"Pilot could not restore this host's previous database settings, so {state}: {failure}"
+            )
