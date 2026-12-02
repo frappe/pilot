@@ -10,6 +10,7 @@ admin/backend/api/v1/
   setup/     first-run and database setup
   settings/  bench config read/write/apply
   sites/     site apps, backups, domains, login, config, storage
+  site_templates.py  saved app selections for new sites
   apps.py    bench app inventory and actions
   tasks.py   task list, logs, events, control
   logs.py    log access
@@ -86,6 +87,8 @@ Every `/sites/<name>/...` route accepts the site's directory name or any hostnam
 
 `GET /sites` and `GET /sites/<name>` include `primary_domain`: the host of the site's `host_name` when it is one of the site's domains, otherwise the directory name.
 
+`GET /site-templates` returns `{"templates": [{"name", "apps"}]}`, the app selections saved in the bench's `config/site-templates.json`. `PUT /site-templates/<name>` takes `{"apps": [...]}` and adds the template, or replaces the one with the same name ignoring case; an invalid name or app list returns 422 `invalid_site_template`. `DELETE /site-templates/<name>` removes it. `POST /sites` takes no template: the dashboard sends the apps the user ended up with. These routes need a bench session.
+
 `DELETE /sites/<name>` queues `drop-site`. Frappe takes a full backup before the drop; pass `?no_backup=1` to skip it on large sites you do not need to keep.
 
 `GET /sites/<name>/domains` returns one row for each hostname. Each row has `domain`, `is_site`, `is_primary`, `public_scheme`, and `tls`. For a hostname that this host serves directly, `tls` is true only when the certificate covers it. The response also has `certificate_email_required`: true when the site uses TLS, the bench is in production, and no Let's Encrypt email is set. It also has `certificate_pending`: true while a `setup-letsencrypt` task for the bench is queued or running. The Admin shows "Certificate pending" on rows without TLS and reads the list again until it is false.
@@ -116,6 +119,8 @@ The provider sends the browser to Central's `central.api.email_oauth.callback` d
 `POST /sites/<name>/actions/rename` takes `{"new_name": "...", "keep_old_hostname": true}` and queues `rename-site`. The new name is validated the same way a new site's is, and both names are claimed as task resources so nothing can create or drop either while the site is moving between them. `keep_old_hostname` defaults to true and keeps the old hostname on the site, so open tabs and existing links keep working; pass false to release a pooled name a fleet reuses. `make_primary` defaults to false. Pass true to make the new name the site's `host_name`, so the links the site builds use it and its other domains redirect to it. The Central VM hostname of the site (`site-*`) also redirects to it, except `/api/method/ping`, which Central probes for readiness. A rename also replaces the site's `pilot_auth_token` with one scoped to the new name. See [Renaming without downtime](commands.md#renaming-without-downtime).
 
 `PATCH /settings` takes `{"letsencrypt": {"email": "ops@example.com"}}` to set the Let's Encrypt account email in `bench.toml`. An invalid address gets a 422 `invalid_settings`. It does not issue certificates.
+
+`PATCH /settings` takes `{"gunicorn": {"workers": 4, "threads": 8, "timeout": 120}}` to set the web workers, and `{"workers": [{"queues": ["default"], "count": 2, "timeout": null}]}` to replace the background worker groups. A `null` or blank `gunicorn.workers` means one per CPU, and `GET /settings` reports that count as `gunicorn.default_workers`. Either change regenerates the process configs and restarts a running workload.
 
 `GET /settings/common-site-config` returns `sites/common_site_config.json` without the keys Pilot writes itself (Redis and port settings, `workers`, `maintenance_mode`, mail and S3 settings, `default_site`, `dns_multitenant`); `GET /settings/common-site-config/managed-keys` lists them. Secret-like keys, such as `encryption_key`, are write-only here and in site configuration: they read back as `********`, and a patch can set or remove them. `PATCH` merges a JSON object into the file; a `null` value removes a key. A patch that names a managed or protected key, or sends `********` as a value, gets a 422 `protected_configuration`, and a damaged file gets a 422 `malformed_common_site_config` and is not rewritten. It needs a bench session.
 

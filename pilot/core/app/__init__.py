@@ -64,8 +64,12 @@ class App:
 
     @classmethod
     def from_repo(cls, bench: "Bench", repo: str, branch: str = "") -> "App":
-        """Create an App from a git URL, rejecting the framework app."""
+        """Create an App from a git URL, rejecting the framework app. A listed repository
+        takes its registry name, as `get-app <name>` does, so the registry finds it."""
         from pathlib import PurePosixPath
+
+        from pilot.integrations.git.base import same_repository
+        from pilot.integrations.marketplace import Marketplace
 
         name = PurePosixPath(repo.rstrip("/")).name
         if name.endswith(".git"):
@@ -75,7 +79,15 @@ class App:
                 "'frappe' is the base framework, not an app - it can't be added "
                 "with get-app. It's set up when the bench itself is created."
             )
-        return cls(AppConfig(name=name, repo=repo, branch=branch), bench)
+        listed_name = next(
+            (
+                entry["name"]
+                for entry in Marketplace.registry()
+                if same_repository(repo, entry.get("repo", ""))
+            ),
+            name,
+        )
+        return cls(AppConfig(name=listed_name, repo=repo, branch=branch), bench)
 
     @classmethod
     def scaffold(
@@ -616,17 +628,23 @@ class App:
     def remove(self, force: bool = False, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Uninstall from sites, deregister, pip-uninstall, and delete the clone.
         A symlinked checkout is only unlinked."""
+        from pilot.managers.python_assets import asset_build_lock, discard_previous_bundles
+
         self.ensure_removable()
         self._uninstall_from_all_sites(force, on_progress)
-        self._deregister()
-        on_progress(f"Removing '{self.config.name}' from Python environment...")
-        self._pip_uninstall()
-        if self.path.is_symlink():
-            on_progress(f"Unlinking {self.path}...")
-            self.path.unlink()
-        else:
-            on_progress(f"Deleting {self.path}...")
-            shutil.rmtree(self.path)
+        with asset_build_lock(self.bench):
+            module = self.module_name
+            self._deregister()
+            on_progress(f"Removing '{self.config.name}' from Python environment...")
+            self._pip_uninstall()
+            if self.path.is_symlink():
+                on_progress(f"Unlinking {self.path}...")
+                self.path.unlink()
+            else:
+                on_progress(f"Deleting {self.path}...")
+                shutil.rmtree(self.path)
+            for name in {module, self.config.name}:
+                discard_previous_bundles(self.bench, name)
         on_progress(f"\n'{self.config.name}' removed from bench.")
 
     def _uninstall_from_all_sites(self, force: bool, on_progress: Callable[[str], None]) -> None:
