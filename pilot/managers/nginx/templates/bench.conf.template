@@ -104,7 +104,7 @@ server {
 
     location @app {
         proxy_pass         {{ alias.proxy_pass }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ alias.read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
@@ -126,7 +126,7 @@ server {
     {% endif %}
     location / {
         proxy_pass         {{ alias.proxy_pass }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ alias.read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
@@ -354,7 +354,7 @@ server {
 
     location @app {
         proxy_pass         http://bench-{{ upstream_name }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ web_read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
@@ -389,7 +389,7 @@ server {
 
         {% endif %}
         proxy_pass         http://bench-{{ upstream_name }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ web_read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;

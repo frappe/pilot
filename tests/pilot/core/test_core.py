@@ -449,6 +449,33 @@ def test_app_is_marketplace_false_when_unlisted(tmp_path: Path) -> None:
     assert app.is_marketplace is False
 
 
+INDIA_COMPLIANCE = {
+    "name": "india_compliance",
+    "repo": "https://github.com/resilient-tech/india-compliance",
+    "releases": [],
+}
+
+
+def test_app_from_repo_takes_the_registry_name_of_a_listed_repository(tmp_path: Path) -> None:
+    _publish(INDIA_COMPLIANCE)
+
+    app = App.from_repo(
+        make_bench(tmp_path), "https://github.com/resilient-tech/india-compliance.git", "develop"
+    )
+
+    assert app.config.name == "india_compliance"
+    assert app.is_marketplace is True
+
+
+def test_app_from_repo_names_an_unlisted_repository_after_its_url(tmp_path: Path) -> None:
+    _publish(INDIA_COMPLIANCE)
+
+    app = App.from_repo(make_bench(tmp_path), "https://github.com/someone/india-compliance")
+
+    assert app.config.name == "india-compliance"
+    assert app.is_marketplace is False
+
+
 def test_app_update_target_prefers_the_release_on_the_apps_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
