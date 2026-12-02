@@ -48,7 +48,7 @@ class SiteClone:
         apps = self.source.database_state.installed_apps
         if apps is None:
             raise BenchError("Could not read the source site's installed apps.")
-        return validate_new_site(self.bench, self.name, apps)
+        return validate_new_site(self.bench, self.name, apps, self.source.db_type)
 
     def validate_names(self) -> None:
         """Raise when the source or new site name is invalid."""

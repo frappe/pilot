@@ -68,7 +68,7 @@ def local_database_credentials(bench_root: Path, engine: str) -> dict | None:
 
     common = CommonConfig.read(bench_root.parent)
     section = common.mariadb if engine == "mariadb" else common.postgres
-    if section.existing or not section.root_password:
+    if section.existing or not section.root_password or (engine == "mariadb" and common.mariadb.unassigned):
         return None
     return {
         "host": section.host,

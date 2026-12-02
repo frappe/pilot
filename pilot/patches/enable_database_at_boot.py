@@ -19,7 +19,7 @@ def run(benches_root: Path) -> None:
             continue
         config = BenchConfig.read(bench_dir)
         manager = PostgresManager(config.postgres) if config.db_type == "postgres" else MariaDBManager(config.mariadb)
-        if not HostPlatform().is_macos and not manager.config.existing and manager.unit_path.exists():
+        if not HostPlatform().is_macos and not manager.is_on_another_host and manager.unit_path.exists():
             manager.enable_and_start()
         mark_applied(bench_dir, PATCH_NAME)
 

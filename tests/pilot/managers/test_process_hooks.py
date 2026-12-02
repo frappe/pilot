@@ -194,9 +194,10 @@ def test_systemd_keeps_backslashes_and_quotes_in_hook_arguments() -> None:
 @pytest.mark.parametrize(
     ("mariadb", "expected"),
     [
-        ({"existing": False, "remote": False}, "pilot-mariadb.service"),
-        ({"existing": True, "remote": False}, ""),
-        ({"existing": False, "remote": True}, ""),
+        ({"existing": False, "remote": False, "unassigned": False}, "pilot-mariadb.service"),
+        ({"existing": True, "remote": False, "unassigned": False}, ""),
+        ({"existing": False, "remote": True, "unassigned": False}, ""),
+        ({"existing": False, "remote": False, "unassigned": True}, ""),
     ],
 )
 def test_web_depends_on_the_database_unit_only_when_it_runs_here(mariadb: dict, expected: str) -> None:

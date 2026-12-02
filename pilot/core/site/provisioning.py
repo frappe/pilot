@@ -39,7 +39,7 @@ class SiteProvisioner:
     def provision(self, on_progress: Callable[[str], None], *, schedule_backups: bool = True) -> "Site":
         """Create the site under its creation lock and return it."""
         with SiteCreationOwner(self.bench.path, self.name).locked() as owner:
-            via_wildcard = validate_new_site(self.bench, self.name, self.apps)
+            via_wildcard = validate_new_site(self.bench, self.name, self.apps, self.db_type)
             self.bench.site_aliases.release(self.name)
             owner.claim(os.environ.get(TASK_ID_ENV, ""))
             return self._provision(via_wildcard, on_progress, schedule_backups)
@@ -210,12 +210,13 @@ class SiteProvisioner:
         NginxManager(self.bench).apply_config()
 
 
-def validate_new_site(bench: "Bench", name: str, apps: list[str]) -> bool:
+def validate_new_site(bench: "Bench", name: str, apps: list[str], db_type: str | None = None) -> bool:
     """Raise when the site cannot be created; return whether a wildcard route serves it."""
     from pilot.core.adapters.domain_provider import DomainRouteProvider
     from pilot.core.bench.directory import BenchDirectory
     from pilot.internal.hostnames import matches_wildcard, normalize_host
 
+    bench.require_database_server(db_type)
     path = bench.sites_path / name
     if not path.is_symlink() and (path / "site_config.json").exists():
         raise BenchError(f"Site '{name}' already exists.")

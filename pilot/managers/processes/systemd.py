@@ -105,11 +105,13 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
 
     @property
     def database_service(self) -> str:
-        """The managed database unit the web process needs, or empty when the database is external."""
+        """The managed database unit the web process needs, or empty when the database is external or there is
+        none yet."""
         database = self.bench.config.db_type
         if database not in {"mariadb", "postgres"} or getattr(self.bench.config, database).existing:
             return ""
-        if database == "mariadb" and self.bench.config.mariadb.remote:
+        mariadb = self.bench.config.mariadb
+        if database == "mariadb" and (mariadb.remote or mariadb.unassigned):
             return ""
         return f"pilot-{database}.service"
 

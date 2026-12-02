@@ -67,6 +67,10 @@ def make_database(config: "BenchConfig") -> Database:
             database="",
         )
     mariadb = config.mariadb
+    if mariadb.unassigned:
+        from pilot.managers.database.unassigned_mariadb import NO_DATABASE_SERVER
+
+        raise DatabaseError(NO_DATABASE_SERVER)
     settings: dict[str, Any] = dict(
         host=mariadb.host,
         port=mariadb.port,

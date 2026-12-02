@@ -97,6 +97,7 @@ class SiteRestore:
     ) -> None:
         """Restore the chosen parts in maintenance mode, then migrate."""
         self.require_parts(run, parts)
+        self.site.bench.require_database_server(self.site.db_type)
         self.site.set_maintenance_mode(True)
         try:
             self.restore_parts(run, parts, on_progress)

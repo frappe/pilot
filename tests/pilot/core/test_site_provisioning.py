@@ -115,6 +115,32 @@ def test_provisioning_records_its_owner_before_site_creation_starts(tmp_path, mo
     assert SiteCreationOwner(tmp_path, provisioner.name).is_owned_by("creating-task")
 
 
+@pytest.mark.parametrize("db_type", ["mariadb", None])
+def test_a_mariadb_site_is_refused_before_any_change_while_no_server_is_attached(
+    tmp_path: Path, db_type: str | None
+) -> None:
+    from pilot.exceptions import DatabaseError
+
+    provisioner = _provisioner(tmp_path)
+    provisioner.db_type = db_type
+    provisioner.bench.config.mariadb.unassigned = True
+
+    with (
+        patch.object(provisioner, "_provision") as provision,
+        pytest.raises(DatabaseError, match="no database server yet"),
+    ):
+        provisioner.provision(lambda message: None)
+
+    provision.assert_not_called()
+
+
+def test_a_sqlite_site_needs_no_database_server(tmp_path: Path) -> None:
+    bench = _provisioner(tmp_path).bench
+    bench.config.mariadb.unassigned = True
+
+    bench.require_database_server("sqlite")
+
+
 def test_obtain_cert_never_regenerates_without_ssl(tmp_path: Path) -> None:
     """An ssl_ready=False pass would strip 443 bench-wide while certbot runs."""
     site = MagicMock()

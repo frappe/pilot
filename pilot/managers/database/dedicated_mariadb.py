@@ -30,6 +30,7 @@ class DedicatedMariaDBManager(MariaDBManager):
     )
     # Tests point this at a directory of their own.
     proc_root = Path("/proc")
+    not_installed_hint = ""
 
     @property
     def memory_share(self) -> float:

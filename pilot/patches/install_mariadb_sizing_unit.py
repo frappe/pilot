@@ -32,7 +32,7 @@ def _has_own_mariadb(config, manager) -> bool:
     return (
         config.db_type == "mariadb"
         and not HostPlatform().is_macos
-        and not config.mariadb.existing
+        and not manager.is_on_another_host
         and manager.unit_path.exists()
     )
 

@@ -58,6 +58,7 @@ FLAT_KEYS = {
     "mariadb_socket_path": "mariadb.socket_path",
     "mariadb_host": "mariadb.host",
     "mariadb_existing": "mariadb.existing",
+    "mariadb_unassigned": "mariadb.unassigned",
     # DB ports are flat settings but not offset-managed; the server is shared.
     "mariadb_port": "mariadb.port",
     "postgres_password": "postgres.root_password",

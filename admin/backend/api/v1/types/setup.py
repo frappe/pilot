@@ -25,6 +25,7 @@ class SetupConfiguration(TypedDict):
     mariadb_socket_path: str
     mariadb_host: str
     mariadb_existing: bool
+    mariadb_unassigned: bool
     mariadb_port: int
     postgres_admin_user: str
     postgres_port: int

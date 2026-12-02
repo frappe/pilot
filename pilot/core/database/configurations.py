@@ -16,6 +16,7 @@ from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.exceptions import DatabaseError
 from pilot.managers.database.mariadb import MariaDBManager
 from pilot.managers.database.memory import MEMORY_LIMIT_NAMES, MEMORY_LIMIT_READ_ONLY_REASON
+from pilot.managers.database.unassigned_mariadb import NOT_ATTACHED
 from pilot.managers.platform import HostPlatform
 
 if TYPE_CHECKING:
@@ -76,7 +77,8 @@ class DatabaseConfigurations:
     def snapshot(self) -> dict:
         """The MariaDB variables with their values and edit rules."""
         read_reason = self._read_reason()
-        managed = self.config.db_type == "mariadb" and not self.config.mariadb.existing
+        mariadb = self.config.mariadb
+        managed = self.config.db_type == "mariadb" and not (mariadb.existing or mariadb.unassigned)
         if read_reason:
             return {
                 "engine": self.config.db_type,
@@ -362,6 +364,8 @@ class DatabaseConfigurations:
         """Why the variables cannot be read, or an empty string."""
         if self.config.db_type != "mariadb":
             return self.mariadb_only
+        if self.config.mariadb.unassigned:
+            return NOT_ATTACHED
         manager = self._manager()
         if not self.config.mariadb.existing:
             if not manager.is_installed():
@@ -378,6 +382,8 @@ class DatabaseConfigurations:
             return self.mariadb_only
         if self.config.mariadb.existing:
             return self.external_read_only
+        if self.config.mariadb.unassigned:
+            return NOT_ATTACHED
         if not HostPlatform().is_linux:
             return "MariaDB configuration changes are available only on Linux."
         if require_reachable:

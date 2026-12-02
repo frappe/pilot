@@ -195,6 +195,11 @@ class Monitor:
         return record
 
     @property
+    def has_mariadb_server(self) -> bool:
+        """Whether the bench uses MariaDB and this host has a server for it, here or on another host."""
+        return self.bench.config.db_type == "mariadb" and not self.bench.config.mariadb.unassigned
+
+    @property
     def is_database_remote(self) -> bool:
         """Whether MariaDB runs on a database VM of its own."""
         return self.bench.config.db_type == "mariadb" and self.bench.config.mariadb.remote
@@ -219,7 +224,7 @@ class Monitor:
 
     def collect_database_metrics(self, database_server_record: dict | None = None) -> dict | None:
         """One raw MariaDB sample per host. Never crashes the daemon on a bad DB."""
-        if self.bench.config.db_type != "mariadb":
+        if not self.has_mariadb_server:
             return None
         try:
             from pilot.core.database import make_database
@@ -244,7 +249,7 @@ class Monitor:
     def collect_slow_queries(self) -> None:
         """Append new slow-log rows to the occurrence log. Skips quietly if the
         slow log is off or the DB is unreachable so the daemon never crashes."""
-        if self.bench.config.db_type != "mariadb":
+        if not self.has_mariadb_server:
             return
         try:
             from pilot.core.database import make_database

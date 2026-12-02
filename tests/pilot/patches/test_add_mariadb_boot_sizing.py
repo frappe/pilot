@@ -29,13 +29,14 @@ def test_patch_runs_when_executed_as_a_script(tmp_path: Path) -> None:
 
 def test_boot_sizing_patch_is_repeatable_and_leaves_servers_on_another_host_alone(tmp_path: Path) -> None:
     configs = {}
-    for name in ("managed", "external", "remote", "sqlite"):
+    for name in ("managed", "external", "remote", "unassigned", "sqlite"):
         root = tmp_path / name
         root.mkdir()
         (root / "bench.toml").write_text("")
         config = BenchConfig.default(name, benches_root=tmp_path)
         config.mariadb.existing = name == "external"
         config.mariadb.remote = name == "remote"
+        config.mariadb.unassigned = name == "unassigned"
         if name == "sqlite":
             config.db_type = "sqlite"
         configs[name] = config

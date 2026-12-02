@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import stat
 import subprocess
+from io import BytesIO
 from unittest.mock import MagicMock, Mock, PropertyMock, call, patch
 
 import pytest
@@ -16,6 +17,7 @@ from pilot.exceptions import CommandError, DatabaseError
 from pilot.managers.database.dedicated_mariadb import DedicatedMariaDBManager
 from pilot.managers.database.mariadb import MariaDBManager
 from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
+from pilot.managers.database.unassigned_mariadb import UnassignedMariaDBManager
 from pilot.managers.platform import HostPlatform
 
 MODULE = "pilot.managers.database.mariadb"
@@ -1588,6 +1590,7 @@ def test_sites_reach_pilots_server_on_the_loopback_address(existing: bool, is_ma
             True,
             id="remote",
         ),
+        pytest.param(MariaDBConfig(unassigned=True), UnassignedMariaDBManager, True, id="unassigned"),
     ],
 )
 def test_each_config_gets_the_manager_for_where_its_server_runs(
@@ -1597,6 +1600,40 @@ def test_each_config_gets_the_manager_for_where_its_server_runs(
 
     assert type(manager) is manager_class
     assert manager.is_on_another_host is is_on_another_host
+
+
+def test_an_unassigned_host_reads_as_unreachable_without_running_a_client() -> None:
+    manager = MariaDBManager.for_config(MariaDBConfig(unassigned=True))
+
+    with patch("subprocess.run") as run:
+        assert not (manager.is_running() or manager.is_reachable() or manager.is_healthy())
+        assert not manager.has_valid_credentials()
+
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        pytest.param(lambda manager: manager.provision(), id="provision"),
+        pytest.param(lambda manager: manager.connect(), id="connect"),
+        pytest.param(lambda manager: manager.run_admin_sql("SELECT 1;"), id="sql"),
+        pytest.param(lambda manager: manager.import_sql("_site", BytesIO(b"")), id="import"),
+        pytest.param(lambda manager: manager.restart(), id="restart"),
+        pytest.param(lambda manager: manager.tune_to_host(), id="sizing"),
+    ],
+)
+def test_an_unassigned_host_refuses_what_needs_a_server(operation) -> None:
+    manager = MariaDBManager.for_config(MariaDBConfig(unassigned=True))
+
+    with (
+        patch.object(HostPlatform, "is_macos", new_callable=PropertyMock, return_value=False),
+        patch("subprocess.run") as run,
+        pytest.raises(DatabaseError, match='no database server yet. Attach one with "pilot setup remote-database'),
+    ):
+        operation(manager)
+
+    run.assert_not_called()
 
 
 def test_a_local_server_takes_its_admin_and_accounts_on_this_host() -> None:

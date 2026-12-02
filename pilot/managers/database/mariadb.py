@@ -68,6 +68,10 @@ class MariaDBManager(UserOwnedDBManager):
     _DEFAULT_VERSION = "11.8"
     # The value in MariaDB's own unit. mariadbd extends it while it recovers from a crash.
     _START_TIMEOUT = "15min"
+    not_installed_hint = (
+        " To use a database VM instead, run `pilot set-bench-config mariadb_unassigned true` before "
+        "`pilot init`, then attach the VM with `pilot setup remote-database`."
+    )
     config: MariaDBConfig
 
     def __init__(self, config: MariaDBConfig) -> None:
@@ -84,12 +88,17 @@ class MariaDBManager(UserOwnedDBManager):
             from pilot.managers.database.dedicated_mariadb import DedicatedMariaDBManager
 
             return DedicatedMariaDBManager(config)
+        if config.unassigned:
+            from pilot.managers.database.unassigned_mariadb import UnassignedMariaDBManager
+
+            return UnassignedMariaDBManager(config)
         return cls(config)
 
     @property
     def is_on_another_host(self) -> bool:
-        """Whether the server runs on another host, so this host has no Pilot-owned unit or files for it."""
-        return self.config.existing or self.config.remote
+        """Whether this host has no Pilot-owned unit or files for the server: it runs on another host, or this
+        host waits for one."""
+        return self.config.existing or self.config.remote or self.config.unassigned
 
     @property
     def memory(self) -> MariaDBMemory:

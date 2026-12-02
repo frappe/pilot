@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from pilot.config import BenchConfig
 from pilot.config.country import DEFAULT_COUNTRY, validate_country
-from pilot.exceptions import BenchError
+from pilot.exceptions import BenchError, DatabaseError
 
 if TYPE_CHECKING:
     from pilot.config import S3Config, SiteConfig
@@ -99,6 +99,14 @@ class Bench:
 
             self._db = make_database(self.config)
         return self._db
+
+    def require_database_server(self, db_type: str | None = None) -> None:
+        """Raise when a site on `db_type`, the bench's engine by default, needs a server this host does not
+        have yet."""
+        from pilot.managers.database.unassigned_mariadb import NO_DATABASE_SERVER
+
+        if (db_type or self.config.db_type) == "mariadb" and self.config.mariadb.unassigned:
+            raise DatabaseError(NO_DATABASE_SERVER)
 
     def clone(self, name: str, on_progress=print, *, branch="default", app_branches=None) -> "Bench":
         """Clone this bench under a new name."""

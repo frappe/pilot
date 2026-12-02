@@ -57,7 +57,7 @@ def test_a_binary_version_is_probed_once_until_the_binary_changes(tmp_path: Path
     ],
 )
 def test_a_remote_mariadb_reports_the_version_the_server_gives(answer: object, version: str) -> None:
-    config = SimpleNamespace(mariadb=SimpleNamespace(remote=True, existing=False))
+    config = SimpleNamespace(mariadb=SimpleNamespace(remote=True, existing=False, unassigned=False))
     with patch("pilot.core.database.make_database") as make_database:
         make_database.return_value.get_scalar.side_effect = [answer]
         assert OSProvider(Path("/bench"), config).mariadb_version == version  # type: ignore[arg-type]
@@ -65,7 +65,18 @@ def test_a_remote_mariadb_reports_the_version_the_server_gives(answer: object, v
 
 
 def test_a_local_mariadb_version_comes_from_its_binary(tmp_path: Path) -> None:
-    config = SimpleNamespace(mariadb=SimpleNamespace(remote=False, existing=False))
+    config = SimpleNamespace(mariadb=SimpleNamespace(remote=False, existing=False, unassigned=False))
     with patch.object(OSProvider, "get_flag_version", return_value="11.8.3") as get_flag_version:
         assert OSProvider(tmp_path, config).mariadb_version == "11.8.3"  # type: ignore[arg-type]
     get_flag_version.assert_called_once_with("mariadbd", ["--version"], r"Ver ([\d.]+)")
+
+
+def test_a_host_without_a_database_server_reports_no_mariadb_version(tmp_path: Path) -> None:
+    config = SimpleNamespace(mariadb=SimpleNamespace(remote=False, existing=False, unassigned=True))
+    with (
+        patch.object(OSProvider, "get_flag_version") as get_flag_version,
+        patch("pilot.core.database.make_database") as make_database,
+    ):
+        assert OSProvider(tmp_path, config).mariadb_version == ""  # type: ignore[arg-type]
+    get_flag_version.assert_not_called()
+    make_database.assert_not_called()

@@ -9,6 +9,7 @@ from pilot.config.mariadb import MEMORY_SHARE_RANGE
 from pilot.core.mariadb_memory import calculate_mariadb_memory
 from pilot.exceptions import DatabaseError
 from pilot.managers.database.mariadb import MariaDBManager
+from pilot.managers.database.unassigned_mariadb import NOT_ATTACHED
 from pilot.managers.platform import HostPlatform
 
 if TYPE_CHECKING:
@@ -47,6 +48,8 @@ class DatabaseQuickActions:
             return self._unavailable_capabilities(engine_reason)
         if self.config.mariadb.existing:
             return self._unavailable_capabilities(self.external_mariadb)
+        if self.config.mariadb.unassigned:
+            return self._unavailable_capabilities(NOT_ATTACHED)
 
         server_reason = self.managed_server_reason
         # A remote server takes SQL over TCP, whatever the agent beside it answers.
@@ -331,6 +334,8 @@ class DatabaseQuickActions:
         reason when the agent cannot be asked."""
         if self.config.mariadb.existing:
             return ""
+        if self.config.mariadb.unassigned:
+            return NOT_ATTACHED
         manager = self._manager()
         try:
             if not manager.is_installed():

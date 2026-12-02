@@ -64,6 +64,7 @@ def test_ensure_database_credentials_generates_for_a_fresh_server(remote: bool, 
     bench.config.db_type = "mariadb"
     bench.config.mariadb.existing = False
     bench.config.mariadb.remote = remote
+    bench.config.mariadb.unassigned = False
     bench.config.mariadb.root_password = ""
     bench.config.mariadb.port = 3306
 
@@ -94,6 +95,32 @@ def test_ensure_database_credentials_skips_for_an_existing_server() -> None:
 
     BenchInitializer(bench)._ensure_database_credentials()
 
+    bench.config.write.assert_not_called()
+
+
+def test_an_unassigned_host_gets_no_credentials_and_no_server() -> None:
+    bench = MagicMock()
+    bench.config.db_type = "mariadb"
+    bench.config.mariadb.existing = False
+    bench.config.mariadb.unassigned = True
+    bench.config.mariadb.root_password = ""
+    bench.config.mariadb.port = 3310
+    initializer = BenchInitializer(bench)
+
+    with (
+        patch("pilot.internal.host_resources.LocalPort.get_first_free") as get_first_free,
+        patch.object(BenchInitializer, "_provision_or_verify") as provision_or_verify,
+        patch.object(BenchInitializer, "_install_build_headers"),
+        patch("pilot.managers.redis.RedisManager"),
+        patch("pilot.managers.environment.PythonEnvManager"),
+        patch("pilot.managers.packages.get_package_manager"),
+    ):
+        initializer._ensure_database_credentials()
+        initializer._install_system_packages()
+
+    get_first_free.assert_not_called()
+    provision_or_verify.assert_not_called()
+    assert (bench.config.mariadb.root_password, bench.config.mariadb.port) == ("", 3310)
     bench.config.write.assert_not_called()
 
 

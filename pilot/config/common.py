@@ -216,7 +216,7 @@ class CommonConfig:
         return data
 
     def _mariadb_table(self) -> ConfigDict:
-        """The [mariadb] table, with the keys of a remote or dedicated server only when it is one."""
+        """The [mariadb] table, with the keys of a remote, dedicated or unassigned server only when it is one."""
         table: ConfigDict = {
             "host": self.mariadb.host,
             "port": self.mariadb.port,
@@ -232,6 +232,8 @@ class CommonConfig:
             )
         if self.mariadb.dedicated:
             table["dedicated"] = True
+        if self.mariadb.unassigned:
+            table["unassigned"] = True
         return table
 
     def _central_table(self) -> ConfigDict:

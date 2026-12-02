@@ -47,8 +47,11 @@ class OSProvider:
 
     @property
     def mariadb_version(self) -> str:
-        """The MariaDB version. A server on another host is asked, since a local binary says nothing about it."""
+        """The MariaDB version. A server on another host is asked, since a local binary says nothing about it.
+        Empty while no server is attached."""
         mariadb = self._config.mariadb
+        if mariadb.unassigned:
+            return ""
         if not (mariadb.remote or mariadb.existing):
             return self.get_flag_version("mariadbd", ["--version"], r"Ver ([\d.]+)")
         import pymysql

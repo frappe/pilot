@@ -124,6 +124,24 @@ def test_external_mariadb_disables_every_database_action_without_probing_server(
     manager.performance_schema_enabled.assert_not_called()
 
 
+def test_a_host_without_a_database_server_says_none_is_attached() -> None:
+    config = _config()
+    config.mariadb.unassigned = True
+    manager = _manager()
+    actions = DatabaseQuickActions(config, manager)
+
+    result = actions.capabilities()
+
+    assert result["managed"] is False
+    assert {action["reason"] for action in result["actions"].values()} == {
+        "No database server is attached to this host yet."
+    }
+    with pytest.raises(DatabaseError, match="No database server is attached"):
+        actions.restart()
+    manager.is_healthy.assert_not_called()
+    manager.restart_managed_server.assert_not_called()
+
+
 def test_external_mariadb_restart_is_rejected_before_manager_call() -> None:
     manager = _manager()
     actions = DatabaseQuickActions(_config(existing=True), manager)

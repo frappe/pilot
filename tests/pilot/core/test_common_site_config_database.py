@@ -34,6 +34,17 @@ def test_other_databases_keep_their_own_address(tmp_path: Path, db_type: str, ex
     assert "db_port" not in config
 
 
+def test_an_unassigned_host_gives_no_address(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path)
+    bench.sites_path.mkdir(parents=True)
+    bench.config.mariadb.unassigned = True
+    bench.write_common_site_config()
+
+    config = json.loads((bench.sites_path / "common_site_config.json").read_text())
+    assert "db_host" not in config
+    assert "db_port" not in config
+
+
 def test_a_remote_mariadb_gives_the_remote_address(tmp_path: Path) -> None:
     bench = make_bench(tmp_path)
     bench.sites_path.mkdir(parents=True)

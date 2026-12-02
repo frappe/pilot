@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from pilot.core.app import App
+from pilot.exceptions import DatabaseError
 from pilot.integrations.marketplace import Marketplace, Resolver
 from pilot.tasks.new_site import NewSiteTask
 from tests.pilot.commands.test_commands import make_bench
@@ -39,6 +40,19 @@ def make_task(bench_root: Path, apps: list[str]) -> NewSiteTask:
         db_type=None,
         apps=apps,
     )
+
+
+def test_a_host_without_a_database_server_refuses_before_fetching_apps(tmp_path: Path) -> None:
+    task = make_task(tmp_path, ["helpdesk"])
+    task.bench.config.mariadb.unassigned = True
+
+    with (
+        patch.object(NewSiteTask, "fetch_missing_apps") as fetch_missing_apps,
+        pytest.raises(DatabaseError, match="no database server yet"),
+    ):
+        task.run()
+
+    fetch_missing_apps.assert_not_called()
 
 
 def test_fetch_missing_apps_skips_apps_already_in_apps_txt(tmp_path: Path) -> None:

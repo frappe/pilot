@@ -117,7 +117,7 @@ class StorageProvider:
         """The database storage breakdown. `directory_bytes` is the data directory from the
         last bench report; None leaves `core_bytes` unknown."""
         engine = self._config.db_type
-        if engine not in self.engines_with_schema_sizes:
+        if engine not in self.engines_with_schema_sizes or (engine == "mariadb" and self._config.mariadb.unassigned):
             return DatabaseBreakdown(engine=engine, supported=False, used_bytes=0, binlog_bytes=0)
 
         database = make_database(self._config)

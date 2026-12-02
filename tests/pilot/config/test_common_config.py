@@ -117,6 +117,7 @@ def test_telemetry_is_shared_by_every_bench(tmp_path: Path) -> None:
             ),
             id="dedicated-with-agent",
         ),
+        pytest.param(CommonConfig(mariadb=MariaDBConfig(unassigned=True)), id="unassigned"),
     ],
 )
 def test_a_mariadb_on_its_own_vm_round_trips(tmp_path: Path, config: CommonConfig) -> None:
@@ -129,6 +130,7 @@ def test_local_mariadb_writes_no_remote_or_agent_keys(tmp_path: Path) -> None:
     text = CommonConfig.path(tmp_path).read_text()
     assert "agent_token" not in text
     assert "dedicated" not in text
+    assert "unassigned" not in text
     assert "[agent]" not in text
 
 
@@ -137,6 +139,7 @@ def test_local_mariadb_writes_no_remote_or_agent_keys(tmp_path: Path) -> None:
     [
         {"existing": True},
         {"dedicated": True},
+        {"unassigned": True},
         {"host": "localhost"},
         {"agent_token": ""},
     ],
@@ -145,3 +148,9 @@ def test_incomplete_remote_mariadb_is_refused(changes: dict) -> None:
     values = {"host": "fdaa::3", "remote": True, "agent_token": "token"}
     with pytest.raises(ConfigError):
         MariaDBConfig(**{**values, **changes}).validate()
+
+
+def test_an_unassigned_host_takes_no_other_kind_of_server() -> None:
+    MariaDBConfig(unassigned=True).validate()
+    with pytest.raises(ConfigError, match=r"only one of .*mariadb\.unassigned"):
+        MariaDBConfig(existing=True, unassigned=True).validate()

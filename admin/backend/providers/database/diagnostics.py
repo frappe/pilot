@@ -7,6 +7,7 @@ from pathlib import Path
 from pilot.config import BenchConfig
 from pilot.core.database import Database, make_database, make_site_database, site_database_name
 from pilot.exceptions import DatabaseError
+from pilot.managers.database.unassigned_mariadb import NOT_ATTACHED
 
 NO_DATABASE_SERVER = "SQLite is a per-site database file, not a shared server"
 NOT_SUPPORTED = "The selected engine does not support this operation"
@@ -25,18 +26,23 @@ class DatabaseDiagnosticsProvider:
 
     def __init__(self, bench_root: Path, database: Database | None = None, engine: str = "mariadb") -> None:
         self._bench_root = bench_root
+        self._no_server_reason = NO_DATABASE_SERVER
         if database is not None:
             self._db: Database | None = database
             self._engine = engine
             return
         config = BenchConfig.read(bench_root, validate=False)
         self._engine = config.db_type
-        self._db = None if config.db_type == "sqlite" else make_database(config)
+        if config.db_type == "mariadb" and config.mariadb.unassigned:
+            self._db = None
+            self._no_server_reason = NOT_ATTACHED
+        else:
+            self._db = None if config.db_type == "sqlite" else make_database(config)
 
     def get_diagnostics(self) -> dict:
         """The database engine, version and status."""
         if self._db is None:
-            return {"engine": self._engine, "supported": False, "reason": NO_DATABASE_SERVER}
+            return {"engine": self._engine, "supported": False, "reason": self._no_server_reason}
         database = self._require_server()
         binlog = self._optional(database.get_binlog_status)
         return {
@@ -127,7 +133,7 @@ class DatabaseDiagnosticsProvider:
     def _require_server(self) -> Database:
         """The server connection; raise when there is none."""
         if self._db is None:
-            raise DatabaseError(NO_DATABASE_SERVER)
+            raise DatabaseError(self._no_server_reason)
         return self._db
 
     def _connection_for(self, site: str) -> Database:
