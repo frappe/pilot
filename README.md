@@ -52,7 +52,7 @@ who want a source checkout that compiles the admin UI locally can pass `--dev`:
 curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | bash -s -- --dev
 ```
 
-For an app host whose database runs on a separate database VM, pass `--no-database-server` (or set `PILOT_NO_DATABASE_SERVER=1`) on both the root and the bench user pass. The installer then installs the MariaDB and PostgreSQL clients and headers but no database server. Benches on that host get their database with `pilot setup remote-database <database VM address>`.
+For an app host whose database runs on a separate database VM, pass `--no-database-server` (or set `PILOT_NO_DATABASE_SERVER=1`) on both the root and the bench user pass. The installer then installs the MariaDB and PostgreSQL clients and headers but no database server. Attach the database VM with `pilot setup remote-database <database VM address>`, then create benches with `pilot new` and `pilot init`, which use that server. For a host whose bench must exist before its database VM does, such as an image, see [Remote MariaDB](docs/configuration.md#remote-mariadb).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | bash -s -- --no-database-server

@@ -1577,3 +1577,32 @@ def test_list_site_apps_marks_apps_the_bench_does_not_have(
     output = capsys.readouterr()
     assert output.out.splitlines() == ["frappe", "commera"]
     assert "commera is not on this bench" in output.err
+
+
+def test_remote_database_command_runs_on_a_host_without_benches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    from pilot.core.server import Server
+    from pilot.internal.cli import CliContext, registry
+
+    calls = Mock()
+    monkeypatch.setattr(Server, "setup_remote_database", lambda self, **kwargs: calls.setup(**kwargs))
+    monkeypatch.setattr("sys.stdin", io.StringIO("token\n"))
+    monkeypatch.chdir(tmp_path)
+    parser = registry.build_parser(only="setup")
+    args = parser.parse_args(["setup", "remote-database", "fdaa::3"])
+
+    registry.dispatch(args, parser, CliContext(installation_root=tmp_path))
+
+    assert calls.setup.call_args.kwargs | {"on_progress": None} == {
+        "host": "fdaa::3",
+        "agent_token": "token",
+        "port": 3306,
+        "agent_port": 7781,
+        "admin_user": "pilot",
+        "on_progress": None,
+        "migrate": False,
+        "delete_local_data": False,
+    }

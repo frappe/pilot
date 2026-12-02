@@ -759,12 +759,23 @@ class Bench:
         migrate: bool = False,
         delete_local_data: bool = False,
     ) -> None:
-        """Move this host's benches to a MariaDB on its own VM that Pilot manages through the Pilot agent.
-        `migrate` copies the sites' databases there first."""
+        """Move this bench's host, with every bench on it, to a MariaDB on its own VM that Pilot manages through
+        the Pilot agent. `migrate` copies the sites' databases there first."""
+        from pilot.core.bench.directory import BenchDirectory
         from pilot.core.bench.remote_database import RemoteDatabaseSetup
 
+        # This bench object is in the list, so it holds the new server once the move is done.
+        others = [Bench(path) for path, _ in BenchDirectory.siblings_of(self.path).iter_configs()]
         RemoteDatabaseSetup(
-            self, host, agent_token, port, agent_port, admin_user, migrate, delete_local_data
+            self.path.parent,
+            [self, *others],
+            host,
+            agent_token,
+            port,
+            agent_port,
+            admin_user,
+            migrate,
+            delete_local_data,
         ).run(on_progress)
 
     def setup_central(

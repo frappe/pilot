@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -75,6 +76,34 @@ class Server:
         from pilot.config.common import CommonConfig
 
         return bool(CommonConfig.read(self.benches_dir).agent.token_hash)
+
+    def setup_remote_database(
+        self,
+        host: str,
+        agent_token: str,
+        port: int = 3306,
+        agent_port: int = 7781,
+        admin_user: str = "pilot",
+        on_progress: Callable[[str], None] = lambda message: None,
+        migrate: bool = False,
+        delete_local_data: bool = False,
+    ) -> None:
+        """Move this host, with every bench on it, to a MariaDB on its own VM that Pilot manages through the
+        Pilot agent. Works before the first bench exists. `migrate` copies the sites' databases there first."""
+        from pilot.core.bench.remote_database import RemoteDatabaseSetup
+
+        benches = [self.bench(path) for path, _ in self.benches.iter_configs()]
+        RemoteDatabaseSetup(
+            self.benches_dir,
+            benches,
+            host,
+            agent_token,
+            port,
+            agent_port,
+            admin_user,
+            migrate,
+            delete_local_data,
+        ).run(on_progress)
 
     def bench(self, path_or_name: str | Path) -> "Bench":
         """The bench at a path, or with a name under the benches directory."""

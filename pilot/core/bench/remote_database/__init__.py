@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.config import MariaDBConfig
-from pilot.core.bench.directory import BenchDirectory
 from pilot.core.bench.remote_database.site_database import get_rows
 from pilot.exceptions import BenchError
 
@@ -22,20 +21,22 @@ if TYPE_CHECKING:
 
 
 class RemoteDatabaseSetup:
-    """Point every bench on a host at the MariaDB on a database VM. The host starts on Pilot's local MariaDB, or
-    is unassigned: it has no server yet.
+    """Point a host and every bench on it at the MariaDB on a database VM. The host starts on Pilot's local
+    MariaDB, is unassigned (it has no server yet), or has no benches yet.
 
     From a local server: without `migrate` the host must have no sites, and the local server and its data are
     deleted. With `migrate` the site databases are copied first, and the local server's data stays unless
     `delete_local_data` is set. The data also stays while the local server holds a database that the move did
-    not copy. An unassigned host has nothing to copy or remove, so it refuses `migrate`.
+    not copy. A host without a provisioned local server has nothing to remove. An unassigned host, or a host
+    without benches, has nothing to copy, so it refuses `migrate`.
     """
 
     system_schemas = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
 
     def __init__(
         self,
-        bench: Bench,
+        benches_root: Path,
+        benches: list[Bench],
         host: str,
         agent_token: str,
         port: int = 3306,
@@ -44,7 +45,8 @@ class RemoteDatabaseSetup:
         migrate: bool = False,
         delete_local_data: bool = False,
     ) -> None:
-        self.bench = bench
+        self.benches_root = benches_root
+        self.benches = benches
         self.host = host.strip()
         self.agent_token = agent_token.strip()
         self.port = port
@@ -56,18 +58,17 @@ class RemoteDatabaseSetup:
     def run(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Take over the remote server, copy the site databases with `migrate`, point every bench at the remote
         server, then remove the local server when there is one."""
+        from pilot.config.common import CommonConfig
         from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
 
-        local = self.bench.config.mariadb
+        local = CommonConfig.read(self.benches_root).mariadb
         remote = self.get_config()
-        benches = self.get_benches()
-        self.check(remote, benches)
-        migration = self.get_migration(local, remote, benches, on_progress) if self.migrate else None
+        self.check(local, remote)
+        migration = self.get_migration(local, remote, on_progress) if self.migrate else None
         if migration:
             migration.check()
-        switch = RemoteDatabaseSwitch(
-            self.bench.path.parent, remote, benches, self.get_running_benches(benches), on_progress
-        )
+        running = self.get_running_benches(self.benches)
+        switch = RemoteDatabaseSwitch(self.benches_root, remote, self.benches, running, on_progress)
 
         on_progress(f"Taking over MariaDB on {self.host}")
         # A failed move leaves the admin account in place. The takeover of the next run resets it.
@@ -80,7 +81,7 @@ class RemoteDatabaseSetup:
         else:
             switch.run()
             switch.start_workloads()
-        if not local.unassigned:
+        if self.has_local_server(local):
             self.remove_local_server(local, migration.databases if migration else (), on_progress)
 
     def report_confinement(self, manager: RemoteMariaDBManager, on_progress: Callable[[str], None]) -> None:
@@ -105,13 +106,6 @@ class RemoteDatabaseSetup:
             agent_token=self.agent_token,
         )
 
-    def get_benches(self) -> list[Bench]:
-        """This bench and every other bench in its benches directory. They share one database server."""
-        from pilot.core.bench import Bench
-
-        others = [Bench(path) for path, _ in BenchDirectory.siblings_of(self.bench.path).iter_configs()]
-        return [self.bench, *others]
-
     @staticmethod
     def get_running_benches(benches: list[Bench]) -> set[Path]:
         """The production benches whose workload runs. Only these run again after the move."""
@@ -127,7 +121,6 @@ class RemoteDatabaseSetup:
         self,
         local: MariaDBConfig,
         remote: MariaDBConfig,
-        benches: list[Bench],
         on_progress: Callable[[str], None],
     ) -> RemoteDatabaseMigration:
         """The copy of the site databases from the local server to the remote one."""
@@ -136,24 +129,26 @@ class RemoteDatabaseSetup:
         from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
 
         return RemoteDatabaseMigration(
-            MariaDBManager(local), RemoteMariaDBManager(remote), benches, on_progress
+            MariaDBManager(local), RemoteMariaDBManager(remote), self.benches, on_progress
         )
 
-    def check(self, remote: MariaDBConfig, benches: list[Bench]) -> None:
+    def check(self, local: MariaDBConfig, remote: MariaDBConfig) -> None:
         """Refuse before any change: a wrong engine, an incomplete server, or sites to lose without `migrate`. An
         unassigned host has no server, so its sites have no MariaDB databases to lose."""
-        self.check_local_server()
+        self.check_local_server(local)
         if self.delete_local_data and not self.migrate:
             raise BenchError("--delete-local-data applies only with --migrate.")
         remote.validate()
-        if not (self.migrate or self.bench.config.mariadb.unassigned):
-            self.check_no_sites(benches)
+        if not (self.migrate or local.unassigned):
+            self.check_no_sites(self.benches)
 
-    def check_local_server(self) -> None:
+    def check_local_server(self, mariadb: MariaDBConfig) -> None:
         """Refuse a host that does not run its sites on a MariaDB server of its own that Pilot manages, unless it
-        has no server yet. Refuse `migrate` there: it has nothing to copy."""
-        mariadb = self.bench.config.mariadb
-        if self.bench.config.db_type != "mariadb":
+        has no server or no benches yet. Refuse the database VM itself, and `migrate` where there is nothing to
+        copy."""
+        if mariadb.dedicated:
+            raise BenchError("This VM is a database server. Run the command on the app VM.")
+        if self.benches and not any(bench.config.db_type == "mariadb" for bench in self.benches):
             raise BenchError("A remote database server is supported only for MariaDB benches.")
         if mariadb.existing:
             raise BenchError("This host uses an existing MariaDB server that Pilot does not manage.")
@@ -161,6 +156,10 @@ class RemoteDatabaseSetup:
             raise BenchError(f"This host already uses the MariaDB server on {mariadb.host}.")
         if mariadb.unassigned and self.migrate:
             raise BenchError("This host has no local MariaDB server to copy from.")
+        if not self.benches and self.migrate:
+            raise BenchError(
+                "This host has no benches, so it has no sites to copy. Run the command without --migrate."
+            )
 
     @staticmethod
     def check_no_sites(benches: list[Bench]) -> None:
@@ -172,6 +171,13 @@ class RemoteDatabaseSetup:
                 f"These sites keep their databases on the local server: {', '.join(sites)}. "
                 "Run the command with --migrate to copy them to the remote server."
             )
+
+    @staticmethod
+    def has_local_server(local: MariaDBConfig) -> bool:
+        """Whether Pilot provisioned a MariaDB server of its own on this host, which the move removes."""
+        from pilot.managers.database import MariaDBManager
+
+        return not local.unassigned and MariaDBManager(local).is_provisioned()
 
     def remove_local_server(
         self, local: MariaDBConfig, copied: Sequence[SiteDatabase], on_progress: Callable[[str], None]
@@ -228,6 +234,7 @@ class RemoteDatabaseSwitch:
         self.running = running
         self.on_progress = on_progress
         self.previous_common: MariaDBConfig | None = None
+        self.had_common_config = True
         self.previous: dict[Path, MariaDBConfig] = {}
         self.pointed: list[tuple[SiteDatabase, dict[str, object]]] = []
         self.rewritten: list[Bench] = []
@@ -254,10 +261,13 @@ class RemoteDatabaseSwitch:
             self.rebuild(bench, start=False)
 
     def save(self) -> None:
-        """Write the remote server to common_config.toml, which every bench on the host shares."""
+        """Write the remote server to common_config.toml, which every bench on the host shares. A host without
+        benches may not have the benches directory yet."""
         from pilot.config.common import CommonConfig
 
+        self.benches_root.mkdir(parents=True, exist_ok=True)
         with CommonConfig.open(self.benches_root) as common:
+            self.had_common_config = CommonConfig.path(self.benches_root).exists()
             self.previous_common = common.mariadb
             common.mariadb = replace(self.remote)
         for bench in self.benches:
@@ -295,13 +305,17 @@ class RemoteDatabaseSwitch:
             self.attempt(partial(self.rebuild, bench, bench.path in self.running), state, error)
 
     def restore_config(self) -> None:
-        """Put back the previous server in each bench's config and in common_config.toml."""
+        """Put back the previous server in each bench's config and in common_config.toml. A common_config.toml
+        that `save` created is deleted again."""
         from pilot.config.common import CommonConfig
 
         for bench in self.benches:
             if bench.path in self.previous:
                 bench.config.mariadb = self.previous[bench.path]
         if self.previous_common is None:
+            return
+        if not self.had_common_config:
+            CommonConfig.path(self.benches_root).unlink(missing_ok=True)
             return
         with CommonConfig.open(self.benches_root) as common:
             common.mariadb = self.previous_common

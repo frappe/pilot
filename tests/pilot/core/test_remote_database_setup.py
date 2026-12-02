@@ -14,7 +14,9 @@ import pytest
 from pilot.config import MariaDBConfig
 from pilot.config.common import CommonConfig
 from pilot.core.bench import Bench
+from pilot.core.bench.remote_database import RemoteDatabaseSwitch
 from pilot.core.bench.remote_database.site_database import SiteDatabase
+from pilot.core.server import Server
 from pilot.exceptions import BenchError
 from pilot.managers.database.mariadb import MariaDBManager
 from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
@@ -33,8 +35,8 @@ def bench(tmp_path: Path) -> Bench:
 
 @pytest.fixture
 def steps(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """Record the remote takeover, the unit rebuild and the local removal instead of running them. The local
-    server holds only MariaDB's own schemas.
+    """Record the remote takeover, the unit rebuild and the local removal instead of running them. Pilot
+    provisioned the local server, which holds only MariaDB's own schemas.
 
     Patched through `monkeypatch`, as the tests patch the same methods again: one owner undoes them in order.
     """
@@ -42,6 +44,7 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(RemoteMariaDBManager, "provision", lambda self: calls.provision(self.config))
     monkeypatch.setattr(RemoteMariaDBManager, "get_health", lambda self: {"is_confined": True})
     monkeypatch.setattr(MariaDBManager, "run_admin_sql", lambda self, sql: "SCHEMA_NAME\nmysql\nsys\n")
+    monkeypatch.setattr(MariaDBManager, "is_provisioned", lambda self: True)
     monkeypatch.setattr(
         MariaDBManager,
         "remove_local_server",
@@ -153,7 +156,8 @@ def test_a_host_with_sites_is_refused_before_any_change(bench: Bench, steps) -> 
 def test_a_move_pilot_cannot_make_is_refused_before_any_change(
     bench: Bench, steps, mariadb: dict, arguments: dict, message: str
 ) -> None:
-    bench.config.mariadb = replace(bench.config.mariadb, **mariadb)
+    with CommonConfig.open(bench.path.parent) as common:
+        common.mariadb = replace(common.mariadb, **mariadb)
 
     with pytest.raises(BenchError, match=message):
         bench.setup_remote_database(**{"host": "fdaa:1:2::3", "agent_token": "token", **arguments})
@@ -179,6 +183,80 @@ def test_an_unassigned_host_attaches_the_database_vm_and_removes_nothing(bench: 
     assert (remote.remote, remote.unassigned, remote.host) == (True, False, "fdaa:1:2::3")
     assert [call[0] for call in steps.mock_calls] == ["provision", "rebuild_process_set"]
     assert not any("Removing" in message for message in messages)
+
+
+@pytest.fixture
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Server:
+    """A host installed in a temporary folder, with no benches yet."""
+    monkeypatch.setattr(Server, "root", property(lambda self: tmp_path / "pilot"))
+    return Server()
+
+
+def test_a_host_without_benches_attaches_the_database_vm(server: Server, steps, monkeypatch) -> None:
+    monkeypatch.setattr(MariaDBManager, "is_provisioned", lambda self: False)
+    messages: list[str] = []
+
+    server.setup_remote_database("fdaa:1:2::3", "token", on_progress=messages.append)
+
+    remote = CommonConfig.read(server.benches_dir).mariadb
+    assert (remote.remote, remote.host, remote.agent_token) == (True, "fdaa:1:2::3", "token")
+    assert [call[0] for call in steps.mock_calls] == ["provision"]
+    assert not any("Removing" in message or "rm -rf" in message for message in messages)
+
+
+def test_a_provisioned_local_server_goes_even_without_benches(server: Server, steps) -> None:
+    server.setup_remote_database("fdaa:1:2::3", "token")
+
+    assert [call[0] for call in steps.mock_calls] == ["provision", "remove_local_server"]
+    assert steps.remove_local_server.call_args.kwargs == {"keep_data": False}
+
+
+@pytest.mark.parametrize("had_common_config", [False, True])
+def test_a_failed_save_on_a_host_without_benches_leaves_it_as_it_was(
+    server: Server, steps, monkeypatch: pytest.MonkeyPatch, had_common_config: bool
+) -> None:
+    if had_common_config:
+        server.benches_dir.mkdir(parents=True)
+        CommonConfig().write(server.benches_dir)
+    save = RemoteDatabaseSwitch.save
+
+    def failing_save(switch: RemoteDatabaseSwitch) -> None:
+        save(switch)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(RemoteDatabaseSwitch, "save", failing_save)
+
+    with pytest.raises(OSError, match="disk full"):
+        server.setup_remote_database("fdaa:1:2::3", "token")
+
+    assert CommonConfig.path(server.benches_dir).exists() is had_common_config
+    assert CommonConfig.read(server.benches_dir).mariadb.remote is False
+    assert "remove_local_server" not in {call[0] for call in steps.mock_calls}
+
+
+@pytest.mark.parametrize(
+    ("mariadb", "migrate", "message"),
+    [
+        pytest.param(
+            {"dedicated": True},
+            False,
+            "This VM is a database server. Run the command on the app VM.",
+            id="dedicated",
+        ),
+        pytest.param({}, True, "no benches, so it has no sites to copy", id="migrate"),
+    ],
+)
+def test_a_host_without_benches_refuses_what_it_cannot_do_before_any_change(
+    server: Server, steps, mariadb: dict, migrate: bool, message: str
+) -> None:
+    server.benches_dir.mkdir(parents=True)
+    CommonConfig(mariadb=MariaDBConfig(**mariadb)).write(server.benches_dir)
+
+    with pytest.raises(BenchError, match=message):
+        server.setup_remote_database("fdaa:1:2::3", "token", migrate=migrate)
+
+    assert steps.mock_calls == []
+    assert CommonConfig.read(server.benches_dir).mariadb.remote is False
 
 
 def test_a_failed_attach_puts_the_unassigned_host_back(

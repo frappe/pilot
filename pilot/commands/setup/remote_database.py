@@ -4,21 +4,24 @@ import sys
 from dataclasses import dataclass
 from typing import Annotated, ClassVar
 
-from pilot.commands import Arg, Command
+from pilot.commands import Arg, BenchMode, Command
 from pilot.exceptions import BenchError
 
 
 @dataclass(kw_only=True)
 class SetupRemoteDatabaseCommand(Command):
-    """Move this host's benches to a MariaDB on another VM."""
+    """Move this host and its benches to a MariaDB on another VM."""
 
     name: ClassVar[str] = "remote-database"
     help: ClassVar[str] = (
-        "Manage the MariaDB on a database VM through its Pilot agent and remove the local one. On a host created "
-        "without a database server, attach the database VM. --migrate copies the databases of existing sites "
-        "there first. Reads the agent's token from the terminal or from standard input."
+        "Use the MariaDB on a database VM, which Pilot manages through its Pilot agent. A host on a local server "
+        "moves every bench there and removes the local server; --migrate copies the databases of existing sites "
+        "first. A host created without a database server attaches the VM. On a host with no benches yet, run it "
+        "before `pilot new`. Reads the agent's token from the terminal or from standard input."
     )
     group: ClassVar[str] = "setup"
+    # The host moves as a whole, and it may have no bench yet.
+    bench_mode: ClassVar[BenchMode] = BenchMode.NONE
 
     host: Annotated[str, Arg(help="Address of the database VM, e.g. its private IPv6 address.")]
     port: Annotated[int, Arg(help="Port the remote MariaDB listens on.")] = 3306
@@ -34,7 +37,9 @@ class SetupRemoteDatabaseCommand(Command):
 
     def run(self) -> None:
         """Set up the remote database server."""
-        self.bench.setup_remote_database(
+        from pilot.core.server import Server
+
+        Server().setup_remote_database(
             host=self.host,
             agent_token=self.read_agent_token(),
             port=self.port,

@@ -69,8 +69,7 @@ class MariaDBManager(UserOwnedDBManager):
     # The value in MariaDB's own unit. mariadbd extends it while it recovers from a crash.
     _START_TIMEOUT = "15min"
     not_installed_hint = (
-        " To use a database VM instead, run `pilot set-bench-config mariadb_unassigned true` before "
-        "`pilot init`, then attach the VM with `pilot setup remote-database`."
+        " To use a database VM instead, attach it with `pilot setup remote-database` before `pilot init`."
     )
     config: MariaDBConfig
 

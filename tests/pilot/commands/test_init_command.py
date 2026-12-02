@@ -124,6 +124,63 @@ def test_an_unassigned_host_gets_no_credentials_and_no_server() -> None:
     bench.config.write.assert_not_called()
 
 
+def test_benches_on_a_host_already_on_a_database_vm_use_it_without_a_local_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pilot setup remote-database` ran before `pilot new`. Each init takes over the remote server again, which
+    changes nothing while the admin account already logs in."""
+    import json
+
+    from pilot.commands.bench.create import NewCommand
+    from pilot.config import MariaDBConfig
+    from pilot.config.common import CommonConfig
+    from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
+
+    benches_dir = tmp_path / "benches"
+    benches_dir.mkdir()
+    remote = MariaDBConfig(
+        host="fdaa::3",
+        port=3306,
+        admin_user="pilot",
+        root_password="secret",
+        remote=True,
+        agent_token="token",
+    )
+    CommonConfig(mariadb=remote).write(benches_dir)
+    agent = MagicMock()
+    monkeypatch.setattr(RemoteMariaDBManager, "agent", agent)
+    monkeypatch.setattr(RemoteMariaDBManager, "state_dir", tmp_path / "mariadb-remote")
+    takeovers: list[str] = []
+    monkeypatch.setattr(
+        RemoteMariaDBManager,
+        "get_health",
+        lambda self: takeovers.append(self.config.host) or {"is_provisioned": True, "version": [11, 8]},
+    )
+    monkeypatch.setattr(RemoteMariaDBManager, "has_valid_credentials", lambda self, password=None: True)
+    monkeypatch.setattr(BenchInitializer, "_install_build_headers", lambda self, pkg: None)
+    monkeypatch.setattr("pilot.managers.redis.RedisManager.install", lambda self: None)
+    monkeypatch.setattr("pilot.managers.environment.PythonEnvManager.ensure_python", lambda self: None)
+    monkeypatch.setattr("pilot.managers.packages.get_package_manager", MagicMock)
+    monkeypatch.setattr("pilot.internal.host_resources.LocalPort.is_listening", property(lambda self: False))
+    monkeypatch.setattr("builtins.input", lambda _: "")
+
+    for name in ("first", "second"):
+        NewCommand(target_directory=benches_dir / name, bench_name=name).run()
+        initializer = BenchInitializer(Bench(benches_dir / name))
+        initializer._ensure_database_credentials()
+        initializer._install_system_packages()
+        initializer._create_bench_structure()
+
+        common_site_config = json.loads(
+            (benches_dir / name / "sites" / "common_site_config.json").read_text()
+        )
+        assert (common_site_config["db_host"], common_site_config["db_port"]) == ("fdaa::3", 3306)
+
+    assert CommonConfig.read(benches_dir).mariadb == remote
+    assert takeovers == ["fdaa::3", "fdaa::3"]
+    agent.grant_admin.assert_not_called()
+
+
 def test_ensure_database_credentials_skips_sqlite() -> None:
     bench = MagicMock()
     bench.config.db_type = "sqlite"

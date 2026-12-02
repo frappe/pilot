@@ -812,8 +812,8 @@ prepare_host() {
     echo "   curl -fsSL $INSTALL_URL | ${PILOT_VERSION:+PILOT_VERSION=$PILOT_VERSION }${NO_DATABASE_SERVER:+PILOT_NO_DATABASE_SERVER=1 }bash"
     if [ -n "$NO_DATABASE_SERVER" ]; then
         echo ""
-        echo " Create benches on this host with mariadb_unassigned, then attach the"
-        echo " database once: pilot setup remote-database <database VM address>"
+        echo " Attach the database VM first, then create benches:"
+        echo "   pilot setup remote-database <database VM address>"
     fi
     echo "========================================================================"
 }
