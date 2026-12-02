@@ -73,8 +73,16 @@ server {
     {# on a sandboxed bench a workload can write below sites/, so a link there must not reach a file it
        cannot read. Only the locations that read sites/ refuse links: ACME and the embed serve folders
        outside the bench. #}
-{{ asset_locations }}    location /assets {
+    location @previous_bundles {
+        root {{ previous_bundles_root }};
         {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+{{ asset_locations }}    location /assets {
+{{ asset_snapshot_rule }}        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri =404;
         expires 1y;
         add_header Cache-Control "public, immutable";
@@ -96,7 +104,7 @@ server {
 
     location @app {
         proxy_pass         {{ alias.proxy_pass }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ alias.read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
@@ -118,7 +126,7 @@ server {
     {% endif %}
     location / {
         proxy_pass         {{ alias.proxy_pass }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ alias.read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
@@ -315,8 +323,16 @@ server {
     {# on a sandboxed bench a workload can write below sites/, so a link there must not reach a file it
        cannot read. Only the locations that read sites/ refuse links: ACME and the embed serve folders
        outside the bench. #}
-{{ asset_locations }}    location /assets {
+    location @previous_bundles {
+        root {{ previous_bundles_root }};
         {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+{{ asset_locations }}    location /assets {
+{{ asset_snapshot_rule }}        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri =404;
         expires 1y;
         add_header Cache-Control "public, immutable";
@@ -338,7 +354,7 @@ server {
 
     location @app {
         proxy_pass         http://bench-{{ upstream_name }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ web_read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
@@ -373,7 +389,7 @@ server {
 
         {% endif %}
         proxy_pass         http://bench-{{ upstream_name }};
-        proxy_read_timeout 120;
+        proxy_read_timeout {{ web_read_timeout }};
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
