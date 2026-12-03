@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,7 +10,8 @@ import pytest
 from pilot.config.bench import BenchConfig
 from pilot.exceptions import ConfigError
 from pilot.integrations.central import CentralClientError, InstanceMetadata, apply_central_config
-from pilot.integrations.central.metadata import CONFIG_ATTRIBUTES
+from pilot.integrations.central.database import DATABASE_ATTRIBUTE
+from pilot.integrations.central.metadata import CONFIG_ATTRIBUTES, MetadataUnavailableError
 from tests.pilot.integrations.test_central_client import _bench
 
 _ATTRIBUTE = {
@@ -26,19 +28,42 @@ _TELEMETRY = {"endpoint": "https://datum.example.test", "token": "datum-token"}
 
 
 class _FakeMetadata(InstanceMetadata):
-    """The metadata service. A None value means the attribute is unset."""
+    """The metadata service. A None value means the attribute is unset, and an exception is raised."""
 
-    def __init__(self, value: str | None, **config: dict) -> None:
+    def __init__(self, value: str | None, database: dict | Exception | None = None, **config: dict) -> None:
         super().__init__()
         self.value = value
+        self.database = database
         self.config = {CONFIG_ATTRIBUTES[target]: json.dumps(patch) for target, patch in config.items()}
         self.requested: list[str] = []
 
-    def get_attribute(self, name: str) -> str | None:
+    def read_attribute(self, name: str) -> str:
         self.requested.append(name)
+        if isinstance(self.database, Exception) and name == DATABASE_ATTRIBUTE:
+            raise self.database
+        if name == DATABASE_ATTRIBUTE:
+            return json.dumps(self.database) if self.database else ""
         if name in CONFIG_ATTRIBUTES.values():
-            return self.config.get(name)
-        return self.value
+            return self.config.get(name, "")
+        return self.value or ""
+
+
+class _Response:
+    def __init__(self, body: str) -> None:
+        self.body = body
+
+    def read(self) -> bytes:
+        return self.body.encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("http://169.254.169.254/", code, "error", {}, None)  # type: ignore[arg-type]
 
 
 def test_credentials_come_back_from_the_configured_attribute(monkeypatch) -> None:
@@ -100,6 +125,28 @@ def test_apply_waits_while_the_cloud_has_not_published_yet(tmp_path: Path) -> No
 
     assert apply_central_config(bench, _FakeMetadata(None)) is False
     assert bench.config.central.bootstrapped is False
+
+
+@pytest.mark.parametrize(
+    "database",
+    [
+        pytest.param({"remote": True}, id="assigned"),
+        pytest.param(MetadataUnavailableError("timed out"), id="unreadable"),
+    ],
+)
+def test_apply_waits_until_the_host_moved_to_its_assigned_database_host(
+    tmp_path: Path, database: dict | Exception
+) -> None:
+    """The boot unit moves the host. The Admin's watcher must not apply the credential before it."""
+    bench = _awaiting_bench(tmp_path)
+    metadata = _FakeMetadata(json.dumps(_ATTRIBUTE), database=database)
+
+    assert apply_central_config(bench, metadata) is False
+    assert BenchConfig.read(bench.path).central.bootstrapped is False
+
+    bench.config.mariadb.remote = True
+    assert apply_central_config(bench, metadata) is True
+    assert BenchConfig.read(bench.path).central.bootstrapped is True
 
 
 def test_apply_skips_a_host_that_is_not_central_managed(tmp_path: Path) -> None:
@@ -220,19 +267,6 @@ def test_a_non_json_attribute_raises() -> None:
 def test_the_token_exchange_uses_the_metadata_headers() -> None:
     calls: list[tuple[str, str, dict]] = []
 
-    class _Response:
-        def __init__(self, body: str) -> None:
-            self.body = body
-
-        def read(self) -> bytes:
-            return self.body.encode()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
     def fake_urlopen(request, timeout=None):
         calls.append((request.method, request.full_url, dict(request.headers)))
         if request.full_url.endswith("/api/token"):
@@ -251,9 +285,31 @@ def test_the_token_exchange_uses_the_metadata_headers() -> None:
     assert attribute_call[2]["X-metadata-token"] == "imds-token"
 
 
-def test_an_unreachable_metadata_service_is_not_an_error() -> None:
-    with patch(
-        "pilot.integrations.central.metadata.urllib.request.urlopen",
-        side_effect=OSError("no route to host"),
-    ):
-        assert InstanceMetadata(timeout=0.1).get_attribute("my-key") is None
+@pytest.mark.parametrize(
+    ("token", "attribute", "is_unset"),
+    [
+        pytest.param(_Response("imds-token"), _http_error(404), True, id="not-found"),
+        pytest.param(_Response("imds-token"), _Response(""), True, id="empty"),
+        pytest.param(_Response("imds-token"), TimeoutError("timed out"), False, id="timeout"),
+        pytest.param(_Response("imds-token"), _http_error(503), False, id="server-error"),
+        pytest.param(OSError("no route to host"), None, False, id="unreachable"),
+        pytest.param(_Response(""), None, False, id="no-token"),
+    ],
+)
+def test_only_an_answer_that_the_attribute_is_unset_reads_as_unset(token, attribute, is_unset: bool) -> None:
+    """Like Atlas's guest script: HTTP 404 or an empty value is unset, any other failure is unknown."""
+
+    def fake_urlopen(request, timeout=None):
+        answer = token if request.full_url.endswith("/api/token") else attribute
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    metadata = InstanceMetadata(timeout=0.1)
+    with patch("pilot.integrations.central.metadata.urllib.request.urlopen", side_effect=fake_urlopen):
+        assert metadata.get_attribute(DATABASE_ATTRIBUTE) is None
+        if is_unset:
+            assert metadata.get_object_attribute(DATABASE_ATTRIBUTE) is None
+        else:
+            with pytest.raises(MetadataUnavailableError):
+                metadata.get_object_attribute(DATABASE_ATTRIBUTE)

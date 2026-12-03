@@ -549,8 +549,16 @@ def test_mariadb_get_binlog_status_sums_file_sizes(tmp_path: Path) -> None:
     assert status.size_bytes == 3072
 
 
-def test_mariadb_get_binlog_files_stats_local_files(tmp_path: Path) -> None:
-    db = MariaDB(host="h", port=3306, user="u", password="p", database="")
+@pytest.mark.parametrize(
+    ("host", "has_times"),
+    [
+        pytest.param("localhost", [True, False], id="local-server-stats-its-files"),
+        # Another host's binlogs are not on this disk, even when a file of the same name is.
+        pytest.param("10.0.0.5", [False, False], id="other-host-reads-no-local-file"),
+    ],
+)
+def test_mariadb_get_binlog_files_stats_local_files(tmp_path: Path, host: str, has_times: list[bool]) -> None:
+    db = MariaDB(host=host, port=3306, user="u", password="p", database="")
     (tmp_path / "mysql-bin.000001").write_bytes(b"x")
 
     with patch.object(MariaDB, "execute", _canned_execute(_binlog_responses(tmp_path))):
@@ -558,8 +566,7 @@ def test_mariadb_get_binlog_files_stats_local_files(tmp_path: Path) -> None:
 
     assert [f.name for f in files] == ["mysql-bin.000001", "mysql-bin.000002"]
     assert [f.size_bytes for f in files] == [1024, 2048]
-    assert files[0].modified_ms is not None  # exists on disk
-    assert files[1].modified_ms is None  # unreadable/missing -> best-effort None
+    assert [f.modified_ms is not None for f in files] == has_times
 
 
 def test_mariadb_get_binlog_files_empty_when_disabled() -> None:

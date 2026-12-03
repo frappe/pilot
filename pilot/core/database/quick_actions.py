@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -8,6 +9,7 @@ from pilot.config.mariadb import MEMORY_SHARE_RANGE
 from pilot.core.mariadb_memory import calculate_mariadb_memory
 from pilot.exceptions import DatabaseError
 from pilot.managers.database.mariadb import MariaDBManager
+from pilot.managers.database.unassigned_mariadb import NOT_ATTACHED
 from pilot.managers.platform import HostPlatform
 
 if TYPE_CHECKING:
@@ -24,6 +26,7 @@ class DatabaseQuickActions:
     unreachable = "MariaDB is not reachable with Pilot's admin credentials."
 
     external_mariadb = "Database actions are available only for Pilot-managed MariaDB instances."
+    dedicated_server = "The database server has its own VM, so MariaDB uses all of the VM's memory."
     memory_share_step = 0.05
 
     def __init__(
@@ -35,7 +38,7 @@ class DatabaseQuickActions:
         self.manager = (
             manager
             if manager is not None
-            else (MariaDBManager(config.mariadb) if config.db_type == "mariadb" else None)
+            else (MariaDBManager.for_config(config.mariadb) if config.db_type == "mariadb" else None)
         )
 
     def capabilities(self) -> dict:
@@ -45,20 +48,19 @@ class DatabaseQuickActions:
             return self._unavailable_capabilities(engine_reason)
         if self.config.mariadb.existing:
             return self._unavailable_capabilities(self.external_mariadb)
+        if self.config.mariadb.unassigned:
+            return self._unavailable_capabilities(NOT_ATTACHED)
 
-        manager = self._manager()
-        server_reason = self._managed_server_reason()
-        reachable = False if server_reason else manager.is_healthy()
-        restart = self._restart_capability(server_reason)
+        server_reason = self.managed_server_reason
+        # A remote server takes SQL over TCP, whatever the agent beside it answers.
+        reachable = self._manager().is_healthy() if self.config.mariadb.remote or not server_reason else False
+        restart = self._restart_capability()
         performance = self._performance_schema_capability(reachable, restart)
-        configuration = self._configuration_capability(reachable, server_reason)
+        configuration = self._configuration_capability(reachable)
         innodb_buffer_pool = self._innodb_buffer_pool_capability(configuration)
         max_connections = self._max_connections_capability(configuration)
         memory_share = self._memory_share_capability(configuration)
-        manage_binlogs = self._capability(
-            not server_reason and reachable,
-            server_reason or ("" if reachable else self.unreachable),
-        )
+        manage_binlogs = self._manage_binlogs_capability(reachable)
         return {
             "engine": self.config.db_type,
             "managed": not self.config.mariadb.existing,
@@ -120,7 +122,7 @@ class DatabaseQuickActions:
         low, high = MEMORY_SHARE_RANGE
         if type(memory_share) not in (int, float) or not low <= memory_share <= high:
             raise ValueError(f"memory_share must be between {low} and {high}.")
-        return self._require_available(self._configuration_capability())
+        return self._require_available(self._memory_share_capability())
 
     def require_restart(self) -> dict:
         """Raise when a restart is not available."""
@@ -195,7 +197,7 @@ class DatabaseQuickActions:
             "requires_restart": True,
         }
 
-    def _restart_capability(self, server_reason: str | None = None) -> dict:
+    def _restart_capability(self) -> dict:
         """Whether the server can be restarted."""
         engine_reason = self._engine_reason()
         if engine_reason:
@@ -203,16 +205,11 @@ class DatabaseQuickActions:
         if self.config.mariadb.existing:
             return self._capability(False, "Pilot cannot restart an external MariaDB server.")
 
-        server_reason = self._managed_server_reason() if server_reason is None else server_reason
-        if server_reason:
-            return self._capability(False, server_reason)
+        if self.managed_server_reason:
+            return self._capability(False, self.managed_server_reason)
         return self._capability(True)
 
-    def _configuration_capability(
-        self,
-        reachable: bool | None = None,
-        server_reason: str | None = None,
-    ) -> dict:
+    def _configuration_capability(self, reachable: bool | None = None) -> dict:
         """Whether the server config can be changed."""
         engine_reason = self._engine_reason()
         if engine_reason:
@@ -228,9 +225,8 @@ class DatabaseQuickActions:
                 "MariaDB configuration actions are available only on Linux.",
             )
 
-        server_reason = self._managed_server_reason() if server_reason is None else server_reason
-        if server_reason:
-            return self._capability(False, server_reason)
+        if self.managed_server_reason:
+            return self._capability(False, self.managed_server_reason)
         reachable = self._manager().is_healthy() if reachable is None else reachable
         if not reachable:
             return self._capability(False, self.unreachable)
@@ -283,6 +279,8 @@ class DatabaseQuickActions:
 
     def _memory_share_capability(self, configuration: dict | None = None) -> dict:
         """Whether the memory share can be changed, with its range."""
+        if self.config.mariadb.remote:
+            return self._remote_memory_share()
         configuration = configuration or self._configuration_capability()
         if not configuration["available"]:
             return self._unavailable_memory_share(configuration["reason"])
@@ -302,6 +300,7 @@ class DatabaseQuickActions:
             )
         return {
             **self._capability(True),
+            "applicable": True,
             "current": self.config.mariadb.memory_share,
             "min": low,
             "max": high,
@@ -310,15 +309,41 @@ class DatabaseQuickActions:
             "requires_restart": False,
         }
 
-    def _managed_server_reason(self) -> str:
-        """Why the managed server is not usable, or an empty string."""
+    def _manage_binlogs_capability(self, reachable: bool) -> dict:
+        """Whether the binlogs can be listed and purged. That is SQL only, so a remote server needs no agent."""
+        if self.managed_server_reason and not self.config.mariadb.remote:
+            return self._capability(False, self.managed_server_reason)
+        return self._capability(reachable, "" if reachable else self.unreachable)
+
+    def _remote_memory_share(self) -> dict:
+        """No split to show or change: MariaDB has the database VM's memory to itself."""
+        capability = {**self._unavailable_memory_share(self.dedicated_server), "applicable": False}
+        # The agent reports the memory. Do not wait for an agent that did not answer once already.
+        if self.managed_server_reason:
+            return capability
+        manager = self._manager()
+        try:
+            total_mb = manager.host_memory_mb
+        except DatabaseError:
+            return capability
+        return {**capability, "current": manager.memory_share, "total_memory_mb": total_mb}
+
+    @cached_property
+    def managed_server_reason(self) -> str:
+        """Why the managed server is not usable, or an empty string. For a remote server it is the agent's
+        reason when the agent cannot be asked."""
         if self.config.mariadb.existing:
             return ""
+        if self.config.mariadb.unassigned:
+            return NOT_ATTACHED
         manager = self._manager()
-        if not manager.is_installed():
-            return "MariaDB is not installed on this server."
-        if not manager.is_provisioned():
-            return "Pilot's MariaDB server has not been provisioned."
+        try:
+            if not manager.is_installed():
+                return "MariaDB is not installed on this server."
+            if not manager.is_provisioned():
+                return "Pilot's MariaDB server has not been provisioned."
+        except DatabaseError as error:
+            return str(error)
         return ""
 
     def _engine_reason(self) -> str:
@@ -392,6 +417,7 @@ class DatabaseQuickActions:
         """The memory share capability as unavailable."""
         return {
             **cls._capability(False, reason),
+            "applicable": True,
             "current": None,
             "min": None,
             "max": None,

@@ -9,6 +9,7 @@ from pilot.exceptions import BenchError
 from pilot.internal.atomic_file import OVERWRITE_JOURNAL
 
 if TYPE_CHECKING:
+    from pilot.config import MariaDBConfig, PostgresConfig
     from pilot.core.bench import Bench
 
 # `tasks` is left out: the task store creates it.
@@ -159,22 +160,26 @@ class BenchInitializer:
         """Generate a root password and free port for a fresh shared DB server,
         the first time any bench on this host provisions one. Later benches on
         the same host inherit them from common_config.toml instead."""
-        if self.bench.config.db_type not in ("mariadb", "postgres"):
-            return
         import secrets
 
         from pilot.internal.host_resources import LocalPort
 
-        db = (
-            self.bench.config.mariadb
-            if self.bench.config.db_type == "mariadb"
-            else self.bench.config.postgres
-        )
+        config = self.bench.config
+        db: PostgresConfig | MariaDBConfig
+        if config.db_type == "postgres":
+            db = config.postgres
+        elif config.db_type == "mariadb" and not config.mariadb.unassigned:
+            db = config.mariadb
+        else:
+            # SQLite has no server. The database VM attached to an unassigned host later brings its own.
+            return
         if db.existing or db.root_password:
             return
-        db.port = LocalPort(db.port).get_first_free()
+        # A remote server listens on its own host, so a free port here says nothing about it.
+        if not (config.db_type == "mariadb" and config.mariadb.remote):
+            db.port = LocalPort(db.port).get_first_free()
         db.root_password = secrets.token_hex(nbytes=8)
-        self.bench.config.write(self.bench.path)
+        config.write(self.bench.path)
 
     def _configure_redis(self) -> None:
         """Write the Redis configs."""
@@ -205,7 +210,7 @@ class BenchInitializer:
         # Provision only the configured database engine.
         if self.bench.config.db_type == "postgres":
             self._provision_or_verify(self._postgres_manager(), "PostgreSQL")
-        elif self.bench.config.db_type == "sqlite":
+        elif self.bench.config.db_type == "sqlite" or self.bench.config.mariadb.unassigned:
             pass
         else:
             self._provision_or_verify(self._mariadb_manager(), "MariaDB")
@@ -260,4 +265,4 @@ class BenchInitializer:
         """The MariaDB manager for this bench."""
         from pilot.managers.database import MariaDBManager
 
-        return MariaDBManager(self.bench.config.mariadb)
+        return MariaDBManager.for_config(self.bench.config.mariadb)

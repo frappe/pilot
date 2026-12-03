@@ -31,6 +31,8 @@ class SlowQueryProvider(WindowedLogProvider):
         config = BenchConfig.read(self._bench_root)
         if config.db_type != "mariadb":
             return {"enabled": False, "unsupported": True, "sites": [], "counts": [], "durations": []}
+        if config.mariadb.unassigned:
+            return {"enabled": False, "sites": [], "counts": [], "durations": []}
         database = make_database(config)
         if not isinstance(database, MariaDB) or not database.is_slow_log_enabled():
             return {"enabled": False, "sites": [], "counts": [], "durations": []}

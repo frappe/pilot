@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pilot.core.database.base import (
     BinlogFile,
@@ -67,7 +67,11 @@ def make_database(config: "BenchConfig") -> Database:
             database="",
         )
     mariadb = config.mariadb
-    return MariaDB(
+    if mariadb.unassigned:
+        from pilot.managers.database.unassigned_mariadb import NO_DATABASE_SERVER
+
+        raise DatabaseError(NO_DATABASE_SERVER)
+    settings: dict[str, Any] = dict(
         host=mariadb.host,
         port=mariadb.port,
         user=mariadb.admin_user,
@@ -75,6 +79,12 @@ def make_database(config: "BenchConfig") -> Database:
         database="",
         socket=mariadb.socket_path or None,
     )
+    if mariadb.remote:
+        from pilot.core.agent.roles.database.client import DatabaseAgentClient
+        from pilot.core.database.engines.remote_mariadb import RemoteMariaDB
+
+        return RemoteMariaDB(**settings, agent=DatabaseAgentClient.for_config(mariadb))
+    return MariaDB(**settings)
 
 
 def read_site_config(bench_root: Path | str, site_name: str) -> dict:

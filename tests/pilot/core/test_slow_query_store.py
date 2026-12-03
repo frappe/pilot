@@ -135,3 +135,12 @@ def test_records_sorted_and_capped_to_max_records(tmp_path: Path) -> None:
     records = log.records()
     assert len(records) == MAX_RECORDS
     assert records == sorted(records, key=lambda r: r["time"])
+
+
+def test_the_slow_log_size_is_kept_even_when_no_row_is_new(tmp_path: Path) -> None:
+    """The monitor skips an unchanged slow log by this size, so a grown log without new rows must move it."""
+    log = SlowQueryLog(tmp_path / "slow.json")
+    log.append([_row("SELECT 1", 1.0)], log_size_bytes=4096)
+    log.append([], log_size_bytes=8192)
+
+    assert (log.log_size_bytes, len(log.records())) == (8192, 1)

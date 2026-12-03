@@ -24,6 +24,7 @@ class NewSiteTask(Task):
     def run(self) -> None:
         """Get missing apps and create the site."""
         self.require_production_privileges()
+        self.bench.require_database_server(self.db_type)
         self.fetch_missing_apps()
         self.reload_for_site_apps()
         self.create()

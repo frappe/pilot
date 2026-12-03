@@ -34,6 +34,16 @@ def test_a_development_bench_or_an_existing_server_is_always_ready(
     is_reachable.assert_not_called()
 
 
+def test_an_unassigned_host_has_no_database_to_wait_for(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    runtime.bench.config.mariadb.unassigned = True
+
+    with patch.object(MariaDBManager, "is_reachable") as is_reachable:
+        assert runtime.is_database_ready
+
+    is_reachable.assert_not_called()
+
+
 def test_a_restart_brings_nginx_in_line_with_the_sandbox_after_the_units_restart(tmp_path: Path) -> None:
     """`sandbox` takes effect on `pilot restart`, so nginx must start refusing links in sites/ there too."""
     from unittest.mock import MagicMock

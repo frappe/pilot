@@ -24,7 +24,14 @@ class UserOwnedDBManager(SystemdUserMixin):
     _BREW_FORMULA_BASE: str = ""
     _DEFAULT_VERSION: str = ""
     _START_TIMEOUT: str = ""
+    # Another way out when the server is not installed, appended to that error.
+    not_installed_hint: str = ""
     config: MariaDBConfig | PostgresConfig
+
+    @property
+    def is_on_another_host(self) -> bool:
+        """Whether this host has no Pilot-owned unit or files for the server."""
+        return self.config.existing
 
     def is_installed(self) -> bool:
         """Whether the database server is installed."""
@@ -53,7 +60,7 @@ class UserOwnedDBManager(SystemdUserMixin):
         raise DatabaseError(
             f"{self._DISPLAY_NAME} is not installed. Re-run install.sh as root to "
             f"install it (it provisions {self._SYSTEM_PACKAGE} for every supported "
-            f"distro), or install '{self._SYSTEM_PACKAGE}' yourself."
+            f"distro), or install '{self._SYSTEM_PACKAGE}' yourself.{self.not_installed_hint}"
         )
 
     @property

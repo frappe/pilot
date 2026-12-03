@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from pilot.config import BenchConfig
 from pilot.config.country import DEFAULT_COUNTRY, validate_country
-from pilot.exceptions import BenchError
+from pilot.exceptions import BenchError, DatabaseError
 
 if TYPE_CHECKING:
     from pilot.config import S3Config, SiteConfig
@@ -99,6 +99,14 @@ class Bench:
 
             self._db = make_database(self.config)
         return self._db
+
+    def require_database_server(self, db_type: str | None = None) -> None:
+        """Raise when a site on `db_type`, the bench's engine by default, needs a server this host does not
+        have yet."""
+        from pilot.managers.database.unassigned_mariadb import NO_DATABASE_SERVER
+
+        if (db_type or self.config.db_type) == "mariadb" and self.config.mariadb.unassigned:
+            raise DatabaseError(NO_DATABASE_SERVER)
 
     def clone(self, name: str, on_progress=print, *, branch="default", app_branches=None) -> "Bench":
         """Clone this bench under a new name."""
@@ -582,11 +590,14 @@ class Bench:
 
         BenchProduction(self).restart_processes()
 
-    def rebuild_process_set(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
-        """Reinstall the production process units for the current process set."""
+    def rebuild_process_set(
+        self, on_progress: Callable[[str], None] = lambda message: None, start: bool = True
+    ) -> None:
+        """Reinstall the production process units for the current process set. Without `start` the workload
+        stays stopped."""
         from pilot.core.bench.production import BenchProduction
 
-        BenchProduction(self).rebuild_process_set(on_progress)
+        BenchProduction(self).rebuild_process_set(on_progress, start=start)
 
     def remove_production(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Remove the production setup."""
@@ -736,6 +747,36 @@ class Bench:
         from pilot.core.bench.admin_domain import AdminDomainChange
 
         AdminDomainChange(self, domain, tls).run(on_progress)
+
+    def setup_remote_database(
+        self,
+        host: str,
+        agent_token: str,
+        port: int = 3306,
+        agent_port: int = 7781,
+        admin_user: str = "pilot",
+        on_progress: Callable[[str], None] = lambda message: None,
+        migrate: bool = False,
+        delete_local_data: bool = False,
+    ) -> None:
+        """Move this bench's host, with every bench on it, to a MariaDB on its own VM that Pilot manages through
+        the Pilot agent. `migrate` copies the sites' databases there first."""
+        from pilot.core.bench.directory import BenchDirectory
+        from pilot.core.bench.remote_database import RemoteDatabaseSetup
+
+        # This bench object is in the list, so it holds the new server once the move is done.
+        others = [Bench(path) for path, _ in BenchDirectory.siblings_of(self.path).iter_configs()]
+        RemoteDatabaseSetup(
+            self.path.parent,
+            [self, *others],
+            host,
+            agent_token,
+            port,
+            agent_port,
+            admin_user,
+            migrate,
+            delete_local_data,
+        ).run(on_progress)
 
     def setup_central(
         self,

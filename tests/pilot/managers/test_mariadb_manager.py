@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import stat
 import subprocess
+from io import BytesIO
 from unittest.mock import MagicMock, Mock, PropertyMock, call, patch
 
 import pytest
@@ -13,7 +14,10 @@ from pilot.core.mariadb_memory import (
     live_sizing_values,
 )
 from pilot.exceptions import CommandError, DatabaseError
+from pilot.managers.database.dedicated_mariadb import DedicatedMariaDBManager
 from pilot.managers.database.mariadb import MariaDBManager
+from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
+from pilot.managers.database.unassigned_mariadb import UnassignedMariaDBManager
 from pilot.managers.platform import HostPlatform
 
 MODULE = "pilot.managers.database.mariadb"
@@ -1569,3 +1573,146 @@ def test_sites_reach_pilots_server_on_the_loopback_address(existing: bool, is_ma
     manager = MariaDBManager(MariaDBConfig(host="db.example.com", existing=existing))
     with patch.object(HostPlatform, "is_macos", new_callable=PropertyMock, return_value=is_macos):
         assert manager.site_host == host
+
+
+# The boot sizing unit builds its manager this way too, so a dedicated server keeps its whole-VM sizing.
+@pytest.mark.parametrize(
+    ("config", "manager_class", "is_on_another_host"),
+    [
+        pytest.param(MariaDBConfig(), MariaDBManager, False, id="local"),
+        pytest.param(
+            MariaDBConfig(host="db.example.com", existing=True), MariaDBManager, True, id="existing"
+        ),
+        pytest.param(MariaDBConfig(dedicated=True), DedicatedMariaDBManager, False, id="dedicated"),
+        pytest.param(
+            MariaDBConfig(host="fdaa:1:2::3", remote=True, agent_token="token"),
+            RemoteMariaDBManager,
+            True,
+            id="remote",
+        ),
+        pytest.param(MariaDBConfig(unassigned=True), UnassignedMariaDBManager, True, id="unassigned"),
+    ],
+)
+def test_each_config_gets_the_manager_for_where_its_server_runs(
+    config: MariaDBConfig, manager_class: type, is_on_another_host: bool
+) -> None:
+    manager = MariaDBManager.for_config(config)
+
+    assert type(manager) is manager_class
+    assert manager.is_on_another_host is is_on_another_host
+
+
+def test_an_unassigned_host_reads_as_unreachable_without_running_a_client() -> None:
+    manager = MariaDBManager.for_config(MariaDBConfig(unassigned=True))
+
+    with patch("subprocess.run") as run:
+        assert not (manager.is_running() or manager.is_reachable() or manager.is_healthy())
+        assert not manager.has_valid_credentials()
+
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        pytest.param(lambda manager: manager.provision(), id="provision"),
+        pytest.param(lambda manager: manager.connect(), id="connect"),
+        pytest.param(lambda manager: manager.run_admin_sql("SELECT 1;"), id="sql"),
+        pytest.param(lambda manager: manager.import_sql("_site", BytesIO(b"")), id="import"),
+        pytest.param(lambda manager: manager.restart(), id="restart"),
+        pytest.param(lambda manager: manager.tune_to_host(), id="sizing"),
+    ],
+)
+def test_an_unassigned_host_refuses_what_needs_a_server(operation) -> None:
+    manager = MariaDBManager.for_config(MariaDBConfig(unassigned=True))
+
+    with (
+        patch.object(HostPlatform, "is_macos", new_callable=PropertyMock, return_value=False),
+        patch("subprocess.run") as run,
+        pytest.raises(DatabaseError, match='no database server yet. Attach one with "pilot setup remote-database'),
+    ):
+        operation(manager)
+
+    run.assert_not_called()
+
+
+def test_a_local_server_takes_its_admin_and_accounts_on_this_host() -> None:
+    manager = MariaDBManager.for_config(MariaDBConfig())
+    assert manager.get_admin_host() == "localhost"
+    assert manager.get_account_host() == "%"
+
+
+def test_removing_the_local_server_stops_it_and_deletes_its_units_and_data(tmp_path) -> None:
+    units = tmp_path / "units"
+    (units / "pilot-mariadb.service.d").mkdir(parents=True)
+    for name in ("pilot-mariadb.service", "pilot-mariadb-sizing.service"):
+        (units / name).write_text("[Unit]\n")
+    state = tmp_path / "databases" / "mariadb"
+    (state / "data").mkdir(parents=True)
+    manager = _manager()
+
+    with (
+        patch.object(MariaDBManager, "user_unit_dir", new_callable=PropertyMock, return_value=units),
+        patch.object(MariaDBManager, "state_dir", new_callable=PropertyMock, return_value=state),
+        patch(f"{MODULE}.HostPlatform") as platform,
+        patch("pilot.managers.database.base.HostPlatform", platform),
+        patch(f"{MODULE}.subprocess.run") as run,
+        patch(f"{MODULE}.run_command") as run_command,
+    ):
+        platform.return_value.is_macos = False
+        run.return_value.returncode = 3
+        manager.remove_local_server()
+
+    # One call for each unit, so a missing sizing unit does not keep the server running.
+    assert [call.args[0][-3:] for call in run.call_args_list] == [
+        ["disable", "--now", "pilot-mariadb.service"],
+        ["disable", "--now", "pilot-mariadb-sizing.service"],
+        ["--user", "is-active", "pilot-mariadb.service"],
+    ]
+    assert run_command.call_args.args[0][-1] == "daemon-reload"
+    assert list(units.iterdir()) == []
+    assert not state.exists()
+
+
+def test_a_local_server_that_does_not_stop_keeps_its_units_and_data(tmp_path) -> None:
+    """Deleting the unit and the data directory of a running server would orphan it."""
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "pilot-mariadb.service").write_text("[Unit]\n")
+    state = tmp_path / "databases" / "mariadb"
+    (state / "data").mkdir(parents=True)
+    manager = _manager()
+
+    with (
+        patch.object(MariaDBManager, "user_unit_dir", new_callable=PropertyMock, return_value=units),
+        patch.object(MariaDBManager, "state_dir", new_callable=PropertyMock, return_value=state),
+        patch(f"{MODULE}.HostPlatform") as platform,
+        patch("pilot.managers.database.base.HostPlatform", platform),
+        patch(f"{MODULE}.subprocess.run") as run,
+        patch(f"{MODULE}.run_command") as run_command,
+        pytest.raises(DatabaseError, match="did not stop"),
+    ):
+        platform.return_value.is_macos = False
+        # `systemctl is-active` exits 0 for a running unit.
+        run.return_value.returncode = 0
+        manager.remove_local_server()
+
+    run_command.assert_not_called()
+    assert (units / "pilot-mariadb.service").exists()
+    assert (state / "data").is_dir()
+
+
+def test_macos_has_no_local_server_of_pilots_to_remove(tmp_path) -> None:
+    """Homebrew owns the server there, so a host that moved to a remote server leaves it alone."""
+    manager = _manager()
+
+    with (
+        patch(f"{MODULE}.HostPlatform") as platform,
+        patch(f"{MODULE}.subprocess.run") as run,
+        patch(f"{MODULE}.run_command") as run_command,
+    ):
+        platform.return_value.is_macos = True
+        manager.remove_local_server()
+
+    run.assert_not_called()
+    run_command.assert_not_called()

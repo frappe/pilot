@@ -405,11 +405,12 @@ CI_DROPPED_PACKAGES = {
 }
 
 
-def _ci_install_packages(distro: str, tmp_path: Path) -> list[str]:
+def _install_packages(distro: str, tmp_path: Path, mode: str = "CI_MODE") -> list[str]:
     result = run_installer_functions(
         f"""
 DISTRO={distro}
-CI_MODE=1
+{mode}=1
+add_distro_repos() {{ :; }}
 is_root() {{ return 0; }}
 services_to_disable() {{ :; }}
 ensure_curl() {{ :; }}
@@ -432,14 +433,102 @@ install_system_packages
 
 
 def test_ci_mode_installs_the_full_client_stack(tmp_path: Path) -> None:
-    assert _ci_install_packages("ubuntu", tmp_path) == CI_UBUNTU_PACKAGES
+    assert _install_packages("ubuntu", tmp_path) == CI_UBUNTU_PACKAGES
 
 
 @pytest.mark.parametrize("distro", EXPECTED_PACKAGES)
 def test_ci_mode_drops_servers_and_production(distro: str, tmp_path: Path) -> None:
-    installed = _ci_install_packages(distro, tmp_path)
+    installed = _install_packages(distro, tmp_path)
     assert "git" in installed
     assert not (set(CI_DROPPED_PACKAGES[distro]) & set(installed))
+
+
+# An app host with a separate database VM drops only the database servers.
+# Fedora's and Arch's *client* packages are literally named mariadb and postgresql.
+DATABASE_SERVER_PACKAGES = {
+    "debian": ["mariadb-server", "postgresql"],
+    "ubuntu": ["mariadb-server", "postgresql"],
+    "fedora": ["mariadb-server", "postgresql-server"],
+    "arch": ["mariadb", "postgresql"],
+}
+
+
+@pytest.mark.parametrize("distro", DATABASE_SERVER_PACKAGES)
+def test_no_database_server_drops_only_the_database_servers(distro: str, tmp_path: Path) -> None:
+    result = run_installer_functions(
+        f"""
+DISTRO={distro}
+NO_DATABASE_SERVER=1
+base_tools_present() {{ return 0; }}
+pkg_available() {{ return 0; }}
+pkg_installed() {{ printf '%s\\n' "$1"; return 0; }}
+system_packages_present
+""",
+        tmp_path,
+    )
+
+    assert result.returncode == 0, result.stderr
+    servers = DATABASE_SERVER_PACKAGES[distro]
+    assert result.stdout.splitlines() == [p for p in EXPECTED_PACKAGES[distro] if p not in servers]
+
+    installed = _install_packages(distro, tmp_path, mode="NO_DATABASE_SERVER")
+    assert not set(servers) & set(installed)
+    # pkg_available fails in the install helper, so no WAF module is expected.
+    expected = (
+        set(EXPECTED_PACKAGES[distro])
+        - set(servers)
+        - {"libnginx-mod-http-modsecurity", "nginx-mod-modsecurity"}
+    )
+    assert expected <= set(installed)
+
+
+@pytest.mark.parametrize(("distro", "is_added"), [("debian", True), ("ubuntu", True), ("fedora", False)])
+def test_no_database_server_still_adds_the_mariadb_repository(
+    distro: str, is_added: bool, tmp_path: Path
+) -> None:
+    """The client and mariadb-dump must match the 11.8 server on the database VM."""
+    result = run_installer_functions(
+        f"""
+DISTRO={distro}
+NO_DATABASE_SERVER=1
+fetch_and_run_as_root() {{ echo "fetch $*"; }}
+add_distro_repos
+""",
+        tmp_path,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert ("--mariadb-server-version=mariadb-11.8" in result.stdout) is is_added
+
+
+def test_no_database_server_skips_the_mariadbd_apparmor_override(tmp_path: Path) -> None:
+    apparmor = tmp_path / "apparmor.d"
+    apparmor.mkdir()
+    (apparmor / "mariadbd").write_text("profile mariadbd /usr/sbin/mariadbd {\n}\n")
+    result = run_installer_functions(
+        f"""
+NO_DATABASE_SERVER=1
+bench_home() {{ echo /home/frappe; }}
+APPARMOR_DIR={apparmor}
+install_mariadb_apparmor_override frappe
+""",
+        tmp_path,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not (apparmor / "local").exists()
+
+
+def test_no_database_server_is_accepted_on_the_command_line(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["sh", "-c", f'{INSTALLER_FUNCTIONS}\necho "mode=$NO_DATABASE_SERVER"', "sh", "--no-database-server"],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "mode=1" in result.stdout
 
 
 def test_sudoers_grant_falls_back_when_wildcards_are_rejected(tmp_path: Path) -> None:
@@ -683,6 +772,8 @@ install_mariadb_apparmor_override frappe
     assert override.exists() is is_overridden
     if is_overridden:
         assert "owner /home/frappe/pilot/databases/mariadb/** rwk," in override.read_text()
+        # Without it the unit never reports ready and its start times out.
+        assert "owner /run/user/*/systemd/notify w," in override.read_text()
         assert f"reloaded -r {apparmor}/mariadbd" in result.stdout
 
 

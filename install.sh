@@ -28,6 +28,10 @@ DEV_MODE="${PILOT_DEV:-}"
 # and headless browsers. CI still gets clients, dev headers, redis, uv and the
 # admin environment.
 CI_MODE="${PILOT_CI:-}"
+# --no-database-server prepares an app host whose database runs on a separate
+# database VM: the database clients and headers are installed, the servers are not.
+# Everything else matches a normal install. Pass it on both passes.
+NO_DATABASE_SERVER="${PILOT_NO_DATABASE_SERVER:-}"
 # A release tag such as v0.0.87 installs that release instead of the latest.
 PILOT_VERSION="${PILOT_VERSION:-}"
 
@@ -41,10 +45,14 @@ while [ $# -gt 0 ]; do
         --user) BENCH_USER="$2"; shift 2 ;;
         --user=*) BENCH_USER="${1#*=}"; shift ;;
         --dev) DEV_MODE=1; shift ;;
-    --ci) CI_MODE=1; shift ;;
+        --ci) CI_MODE=1; shift ;;
+        --no-database-server) NO_DATABASE_SERVER=1; shift ;;
         --version) PILOT_VERSION="$2"; shift 2 ;;
         --version=*) PILOT_VERSION="${1#*=}"; shift ;;
-        *) echo "Unknown option: $1"; exit 1 ;;
+        *)
+            echo "Unknown option: $1"
+            echo "Options: --user <name>, --dev, --ci, --no-database-server, --version <tag>"
+            exit 1 ;;
     esac
 done
 
@@ -287,40 +295,50 @@ add_distro_repos() {
     esac
 }
 
+# CI benches and app hosts with a separate database VM use an external database.
+has_database_server() {
+    [ -z "$CI_MODE" ] && [ -z "$NO_DATABASE_SERVER" ]
+}
+
 # One MariaDB, PostgreSQL and Redis per bench user (rootless, systemctl --user),
-# shared across that user's benches. The dev headers are for the Python client
-# libraries frappe's virtualenv compiles during `pilot init`.
-database_packages() {
+# shared across that user's benches. Without a database server, clients and
+# headers stay: the CLI shells out to them and the virtualenv compiles client
+# libraries against the headers during `pilot init`.
+database_package_names() {
     case "$DISTRO" in
         macos)
+            # Homebrew's mariadb formula is client and server in one and starts
+            # nothing by itself, so only CI leaves it out.
             if [ -n "$CI_MODE" ]; then
-                missing_packages redis
+                printf '%s\n' redis
             else
-                missing_packages "mariadb@$MARIADB_VERSION" "postgresql@$POSTGRES_VERSION" redis
+                printf '%s\n' "mariadb@$MARIADB_VERSION" "postgresql@$POSTGRES_VERSION" redis
             fi ;;
         debian|ubuntu)
-            if [ -n "$CI_MODE" ]; then
-                # CI benches use an external database, so the servers stay out.
-                # Clients and headers stay: the CLI shells out to them and the
-                # virtualenv compiles client libraries against the headers.
-                missing_packages mariadb-client libmariadb-dev postgresql-client libpq-dev pkg-config redis-server
+            if has_database_server; then
+                printf '%s\n' mariadb-server mariadb-client libmariadb-dev postgresql postgresql-client libpq-dev pkg-config redis-server
             else
-                missing_packages mariadb-server mariadb-client libmariadb-dev postgresql postgresql-client libpq-dev pkg-config redis-server
+                printf '%s\n' mariadb-client libmariadb-dev postgresql-client libpq-dev pkg-config redis-server
             fi ;;
         fedora)
             # Fedora 41+ ships valkey in place of redis (the alias the runtime resolves).
-            if [ -n "$CI_MODE" ]; then
-                missing_packages mariadb mariadb-connector-c-devel postgresql libpq-devel pkgconf-pkg-config valkey
+            if has_database_server; then
+                printf '%s\n' mariadb-server mariadb mariadb-connector-c-devel postgresql-server postgresql libpq-devel pkgconf-pkg-config valkey
             else
-                missing_packages mariadb-server mariadb mariadb-connector-c-devel postgresql-server postgresql libpq-devel pkgconf-pkg-config valkey
+                printf '%s\n' mariadb mariadb-connector-c-devel postgresql libpq-devel pkgconf-pkg-config valkey
             fi ;;
         arch)
-            if [ -n "$CI_MODE" ]; then
-                missing_packages mariadb-clients mariadb-libs postgresql-libs pkgconf redis
+            if has_database_server; then
+                printf '%s\n' mariadb mariadb-clients mariadb-libs postgresql postgresql-libs pkgconf redis
             else
-                missing_packages mariadb mariadb-clients mariadb-libs postgresql postgresql-libs pkgconf redis
+                printf '%s\n' mariadb-clients mariadb-libs postgresql-libs pkgconf redis
             fi ;;
     esac
+}
+
+database_packages() {
+    # shellcheck disable=SC2046
+    missing_packages $(database_package_names)
 }
 
 # What `pilot setup production` needs. Installing the WAF module up front keeps
@@ -451,13 +469,11 @@ system_packages_present() {
 
     case "$DISTRO" in
         macos)
-            packages="mariadb@$MARIADB_VERSION postgresql@$POSTGRES_VERSION redis nginx certbot" ;;
-        debian|ubuntu)
-            packages="mariadb-server mariadb-client libmariadb-dev postgresql postgresql-client libpq-dev pkg-config redis-server nginx certbot supervisor $(waf_packages)" ;;
-        fedora)
-            packages="mariadb-server mariadb mariadb-connector-c-devel postgresql-server postgresql libpq-devel pkgconf-pkg-config valkey nginx certbot supervisor $(waf_packages)" ;;
+            packages="$(database_package_names) nginx certbot" ;;
+        debian|ubuntu|fedora)
+            packages="$(database_package_names) nginx certbot supervisor $(waf_packages)" ;;
         arch)
-            packages="mariadb mariadb-clients mariadb-libs postgresql postgresql-libs pkgconf redis nginx certbot supervisor" ;;
+            packages="$(database_package_names) nginx certbot supervisor" ;;
         *)
             return 1 ;;
     esac
@@ -581,14 +597,15 @@ EOF
     chmod 644 /etc/logrotate.d/pilot
 }
 
-# The distro mariadbd AppArmor profile (Ubuntu 26.04) denies ~/pilot; it includes
+# The distro mariadbd AppArmor profile (Ubuntu 26.04) denies ~/pilot and the user
+# manager's notify socket, which the Type=notify unit reports ready on; it includes
 # local/mariadbd, where this keeps one block per bench user. An empty profile
-# (MariaDB's own repo) or no AppArmor skips it.
+# (MariaDB's own repo), no AppArmor, or no database server on this host skips it.
 install_mariadb_apparmor_override() {
     home="$(bench_home "$1")"
     apparmor_dir="${APPARMOR_DIR:-/etc/apparmor.d}"
     profile="$apparmor_dir/mariadbd"
-    [ -n "$home" ] && [ -f "$profile" ] || return 0
+    [ -z "$NO_DATABASE_SERVER" ] && [ -n "$home" ] && [ -f "$profile" ] || return 0
     grep -q '^[[:space:]]*profile[[:space:]]' "$profile" || return 0
     echo "Allowing mariadbd to use Pilot's MariaDB directories for '$1'..."
     override="$apparmor_dir/local/mariadbd"
@@ -605,6 +622,7 @@ owner $home/pilot/databases/mariadb/ r,
 owner $home/pilot/databases/mariadb/** rwk,
 owner $home/pilot/system/logs/ r,
 owner $home/pilot/system/logs/** rw,
+owner /run/user/*/systemd/notify w,
 $end
 EOF
     } > "$override.pilot"
@@ -779,9 +797,11 @@ prepare_host() {
     install_sudoers_grants "$BENCH_USER"
     install_build_swap_helper "$BENCH_USER"
 
+    databases="database engines"
+    [ -z "$NO_DATABASE_SERVER" ] || databases="database clients"
     echo ""
     echo "========================================================================"
-    echo " User '$BENCH_USER' is ready — base tools, database engines and the"
+    echo " User '$BENCH_USER' is ready — base tools, $databases and the"
     echo " production stack are installed system-wide, so day-to-day Pilot"
     echo " commands never need root."
     echo ""
@@ -789,7 +809,12 @@ prepare_host() {
     echo " the installer again:"
     echo ""
     echo "   su - $BENCH_USER"
-    echo "   curl -fsSL $INSTALL_URL | ${PILOT_VERSION:+PILOT_VERSION=$PILOT_VERSION }bash"
+    echo "   curl -fsSL $INSTALL_URL | ${PILOT_VERSION:+PILOT_VERSION=$PILOT_VERSION }${NO_DATABASE_SERVER:+PILOT_NO_DATABASE_SERVER=1 }bash"
+    if [ -n "$NO_DATABASE_SERVER" ]; then
+        echo ""
+        echo " Attach the database VM first, then create benches:"
+        echo "   pilot setup remote-database <database VM address>"
+    fi
     echo "========================================================================"
 }
 

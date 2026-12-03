@@ -30,13 +30,19 @@ class BenchRuntime:
     @property
     def is_database_ready(self) -> bool:
         """Whether the database that Pilot runs for this production bench is reachable.
-        True for an existing server, SQLite or a development bench."""
+        True for an existing server, SQLite, a development bench, or a host with no server to wait for."""
         from pilot.managers.database import MariaDBManager, PostgresManager
 
         config = self.bench.config
         if not config.production.enabled or config.db_type == "sqlite":
             return True
-        manager = PostgresManager(config.postgres) if config.db_type == "postgres" else MariaDBManager(config.mariadb)
+        manager: PostgresManager | MariaDBManager
+        if config.db_type == "postgres":
+            manager = PostgresManager(config.postgres)
+        elif config.mariadb.unassigned:
+            return True
+        else:
+            manager = MariaDBManager.for_config(config.mariadb)
         return manager.config.existing or manager.is_reachable()
 
     def start(self, on_progress: Callable[[str], None]) -> None:

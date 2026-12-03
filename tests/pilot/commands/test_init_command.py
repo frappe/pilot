@@ -52,17 +52,27 @@ def test_raises_when_existing_credentials_are_wrong() -> None:
     manager.provision.assert_not_called()
 
 
-def test_ensure_database_credentials_generates_for_a_fresh_server() -> None:
+@pytest.mark.parametrize(
+    ("remote", "port"),
+    [
+        pytest.param(False, 3311, id="local-takes-a-free-port"),
+        pytest.param(True, 3306, id="remote-keeps-its-port"),
+    ],
+)
+def test_ensure_database_credentials_generates_for_a_fresh_server(remote: bool, port: int) -> None:
     bench = MagicMock()
     bench.config.db_type = "mariadb"
     bench.config.mariadb.existing = False
+    bench.config.mariadb.remote = remote
+    bench.config.mariadb.unassigned = False
     bench.config.mariadb.root_password = ""
     bench.config.mariadb.port = 3306
 
-    with patch("pilot.internal.host_resources.LocalPort.get_first_free", return_value=3306):
+    with patch("pilot.internal.host_resources.LocalPort.get_first_free", return_value=3311):
         BenchInitializer(bench)._ensure_database_credentials()
 
     assert bench.config.mariadb.root_password
+    assert bench.config.mariadb.port == port
     bench.config.write.assert_called_once_with(bench.path)
 
 
@@ -86,6 +96,89 @@ def test_ensure_database_credentials_skips_for_an_existing_server() -> None:
     BenchInitializer(bench)._ensure_database_credentials()
 
     bench.config.write.assert_not_called()
+
+
+def test_an_unassigned_host_gets_no_credentials_and_no_server() -> None:
+    bench = MagicMock()
+    bench.config.db_type = "mariadb"
+    bench.config.mariadb.existing = False
+    bench.config.mariadb.unassigned = True
+    bench.config.mariadb.root_password = ""
+    bench.config.mariadb.port = 3310
+    initializer = BenchInitializer(bench)
+
+    with (
+        patch("pilot.internal.host_resources.LocalPort.get_first_free") as get_first_free,
+        patch.object(BenchInitializer, "_provision_or_verify") as provision_or_verify,
+        patch.object(BenchInitializer, "_install_build_headers"),
+        patch("pilot.managers.redis.RedisManager"),
+        patch("pilot.managers.environment.PythonEnvManager"),
+        patch("pilot.managers.packages.get_package_manager"),
+    ):
+        initializer._ensure_database_credentials()
+        initializer._install_system_packages()
+
+    get_first_free.assert_not_called()
+    provision_or_verify.assert_not_called()
+    assert (bench.config.mariadb.root_password, bench.config.mariadb.port) == ("", 3310)
+    bench.config.write.assert_not_called()
+
+
+def test_benches_on_a_host_already_on_a_database_vm_use_it_without_a_local_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pilot setup remote-database` ran before `pilot new`. Each init takes over the remote server again, which
+    changes nothing while the admin account already logs in."""
+    import json
+
+    from pilot.commands.bench.create import NewCommand
+    from pilot.config import MariaDBConfig
+    from pilot.config.common import CommonConfig
+    from pilot.managers.database.remote_mariadb import RemoteMariaDBManager
+
+    benches_dir = tmp_path / "benches"
+    benches_dir.mkdir()
+    remote = MariaDBConfig(
+        host="fdaa::3",
+        port=3306,
+        admin_user="pilot",
+        root_password="secret",
+        remote=True,
+        agent_token="token",
+    )
+    CommonConfig(mariadb=remote).write(benches_dir)
+    agent = MagicMock()
+    monkeypatch.setattr(RemoteMariaDBManager, "agent", agent)
+    monkeypatch.setattr(RemoteMariaDBManager, "state_dir", tmp_path / "mariadb-remote")
+    takeovers: list[str] = []
+    monkeypatch.setattr(
+        RemoteMariaDBManager,
+        "get_health",
+        lambda self: takeovers.append(self.config.host) or {"is_provisioned": True, "version": [11, 8]},
+    )
+    monkeypatch.setattr(RemoteMariaDBManager, "has_valid_credentials", lambda self, password=None: True)
+    monkeypatch.setattr(BenchInitializer, "_install_build_headers", lambda self, pkg: None)
+    monkeypatch.setattr("pilot.managers.redis.RedisManager.install", lambda self: None)
+    monkeypatch.setattr("pilot.managers.environment.PythonEnvManager.ensure_python", lambda self: None)
+    monkeypatch.setattr("pilot.managers.packages.get_package_manager", MagicMock)
+    monkeypatch.setattr("pilot.internal.host_resources.LocalPort.is_listening", property(lambda self: False))
+    monkeypatch.setattr("builtins.input", lambda _: "")
+
+    for name in ("first", "second"):
+        NewCommand(target_directory=benches_dir / name, bench_name=name).run()
+        initializer = BenchInitializer(Bench(benches_dir / name))
+        initializer._ensure_database_credentials()
+        initializer._install_system_packages()
+        initializer._create_bench_structure()
+
+        common_site_config = json.loads(
+            (benches_dir / name / "sites" / "common_site_config.json").read_text()
+        )
+        assert (common_site_config["db_host"], common_site_config["db_port"]) == ("fdaa::3", 3306)
+
+    assert CommonConfig.read(benches_dir).mariadb == remote
+    assert takeovers == ["fdaa::3", "fdaa::3"]
+    agent.grant_admin.assert_not_called()
 
 
 def test_ensure_database_credentials_skips_sqlite() -> None:
@@ -278,7 +371,9 @@ def test_init_builds_the_framework_assets(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("admin_enabled", [True, False])
-def test_init_prepares_the_admin_frontend_only_for_an_enabled_admin(tmp_path: Path, admin_enabled: bool) -> None:
+def test_init_prepares_the_admin_frontend_only_for_an_enabled_admin(
+    tmp_path: Path, admin_enabled: bool
+) -> None:
     bench = make_bench(tmp_path)
     bench.config.admin.enabled = admin_enabled
     initializer = BenchInitializer(bench)

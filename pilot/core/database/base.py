@@ -103,7 +103,7 @@ class BinlogStatus:
 class BinlogFile:
     name: str
     size_bytes: int
-    modified_ms: int | None  # None when the binlog directory is remote or unreadable
+    modified_ms: int | None  # None when the file's time cannot be read
 
 
 @dataclass

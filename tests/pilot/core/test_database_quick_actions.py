@@ -17,11 +17,13 @@ def _config(
     *,
     db_type: str = "mariadb",
     existing: bool = False,
+    remote: bool = False,
     allow_management: bool = True,
 ) -> BenchConfig:
     config = BenchConfig.default("test")
     config.db_type = db_type
     config.mariadb.existing = existing
+    config.mariadb.remote = remote
     config.admin.allow_bench_management = allow_management
     return config
 
@@ -120,6 +122,24 @@ def test_external_mariadb_disables_every_database_action_without_probing_server(
     manager.is_installed.assert_not_called()
     manager.is_healthy.assert_not_called()
     manager.performance_schema_enabled.assert_not_called()
+
+
+def test_a_host_without_a_database_server_says_none_is_attached() -> None:
+    config = _config()
+    config.mariadb.unassigned = True
+    manager = _manager()
+    actions = DatabaseQuickActions(config, manager)
+
+    result = actions.capabilities()
+
+    assert result["managed"] is False
+    assert {action["reason"] for action in result["actions"].values()} == {
+        "No database server is attached to this host yet."
+    }
+    with pytest.raises(DatabaseError, match="No database server is attached"):
+        actions.restart()
+    manager.is_healthy.assert_not_called()
+    manager.restart_managed_server.assert_not_called()
 
 
 def test_external_mariadb_restart_is_rejected_before_manager_call() -> None:
@@ -250,12 +270,43 @@ def test_the_memory_split_previews_the_sizing_of_each_share() -> None:
     with patch("pilot.managers.platform.HostPlatform.is_linux", new_callable=PropertyMock, return_value=True):
         capability = DatabaseQuickActions(_config(), _manager()).capabilities()["actions"]["memory_share"]
 
+    assert capability["applicable"] is True
     assert (capability["current"], capability["min"], capability["max"]) == (0.5, 0.2, 0.8)
     assert capability["total_memory_mb"] == 4096
     shares = [step["share"] for step in capability["steps"]]
     assert shares[0] == 0.2 and shares[-1] == 0.8 and 0.5 in shares
     pools = [step["innodb_buffer_pool_mb"] for step in capability["steps"]]
     assert pools == sorted(pools)
+
+
+@pytest.mark.parametrize(
+    ("host_memory", "current", "total_memory_mb"),
+    [
+        pytest.param({"return_value": 4096}, 1.0, 4096, id="memory-known"),
+        pytest.param(
+            {"side_effect": DatabaseError("Pilot cannot reach the Pilot agent.")},
+            None,
+            None,
+            id="agent-unreachable",
+        ),
+    ],
+)
+def test_a_dedicated_database_server_has_no_memory_split(
+    host_memory: dict, current: float | None, total_memory_mb: int | None
+) -> None:
+    manager = _manager()
+    manager.memory_share = 1.0
+    type(manager).host_memory_mb = PropertyMock(**host_memory)
+    actions = DatabaseQuickActions(_config(remote=True), manager)
+
+    with patch("pilot.managers.platform.HostPlatform.is_linux", new_callable=PropertyMock, return_value=True):
+        capability = actions.capabilities()["actions"]["memory_share"]
+        with pytest.raises(DatabaseError, match="its own VM"):
+            actions.require_memory_share(0.5)
+
+    assert (capability["available"], capability["applicable"], capability["steps"]) == (False, False, [])
+    # MariaDB has all of the database VM's memory, which the buffer pool view measures against.
+    assert (capability["current"], capability["total_memory_mb"]) == (current, total_memory_mb)
 
 
 @pytest.mark.parametrize("share", [0.1, 0.9, "0.5"])
@@ -306,3 +357,35 @@ def test_a_memory_share_that_fails_to_apply_is_not_saved(tmp_path) -> None:
 
     assert CommonConfig.read(tmp_path).mariadb.memory_share != 0.65
     manager.tune_to_host_locked.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("healthy", "manage_binlogs"),
+    [
+        pytest.param(True, (True, ""), id="sql-reachable"),
+        pytest.param(False, (False, DatabaseQuickActions.unreachable), id="sql-unreachable"),
+    ],
+)
+def test_an_unreachable_agent_disables_only_the_actions_that_need_it(
+    healthy: bool, manage_binlogs: tuple[bool, str]
+) -> None:
+    agent_down = "Pilot cannot reach the Pilot agent on fdaa::3: Connection refused"
+    manager = _manager(healthy=healthy)
+    manager.is_installed.side_effect = DatabaseError(agent_down)
+    type(manager).host_memory_mb = host_memory = PropertyMock(return_value=4096)
+
+    with patch("pilot.managers.platform.HostPlatform.is_linux", new_callable=PropertyMock, return_value=True):
+        actions = DatabaseQuickActions(_config(remote=True), manager).capabilities()["actions"]
+
+    reasons = {name: (action["available"], action["reason"]) for name, action in actions.items()}
+    assert reasons == {
+        "restart": (False, agent_down),
+        "performance_schema": (False, agent_down),
+        "innodb_buffer_pool_size": (False, agent_down),
+        "max_connections": (False, agent_down),
+        "memory_share": (False, DatabaseQuickActions.dedicated_server),
+        "manage_binlogs": manage_binlogs,
+    }
+    # One failed agent request answers for every action, so the request waits for it once.
+    manager.is_installed.assert_called_once()
+    host_memory.assert_not_called()

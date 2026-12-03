@@ -94,34 +94,46 @@ def install_central_bootstrap_watcher(app: Flask, bench_root: Path) -> CentralBo
 
 
 def tune_database(config: "BenchConfig") -> None:
-    """Size Pilot's MariaDB for this VM once: the image was built on a host with other memory.
+    """Size Pilot's MariaDB for this VM once: the image was built on a host with other memory. A host without
+    a server of its own has nothing to size.
 
     A failure is raised, so the credential never lands on a host without a working database.
     """
     from pilot.managers.database.mariadb import MariaDBManager
 
-    if config.db_type != "mariadb" or config.mariadb.existing:
+    mariadb = config.mariadb
+    if config.db_type != "mariadb" or mariadb.existing or mariadb.remote or mariadb.unassigned:
         return
-    sizing = MariaDBManager(config.mariadb).tune_to_host()
+    sizing = MariaDBManager.for_config(config.mariadb).tune_to_host()
     logging.info("Sized MariaDB for %s MiB of host memory.", sizing.total_memory_mb)
 
 
 def main() -> None:
-    """Apply the Central credential at boot."""
+    """Move the host to its assigned database host, then apply the Central credential at boot."""
     parser = argparse.ArgumentParser(description="Apply this host's Central credential.")
     parser.add_argument("--bench-root", required=True, type=Path, help="Path of the bench directory.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     from pilot.config import BenchConfig
+    from pilot.core.bench import Bench
+    from pilot.integrations.central.database import CentralDatabaseAssignment
 
     config = BenchConfig.read(args.bench_root, validate=False)
     if not config.central.is_awaiting_bootstrap:
         logging.info("This host is not awaiting a Central credential.")
         return
 
-    tune_database(config)
-    CentralBootstrapWatcher(args.bench_root).run_until_applied()
+    bench = Bench(config, args.bench_root)
+    assignment = CentralDatabaseAssignment(bench)
+    assignment.apply()
+    tune_database(bench.config)
+
+    # Only this unit moves the host, so it applies an assignment that shows up while the credential waits.
+    watcher = CentralBootstrapWatcher(args.bench_root)
+    while not watcher.check_once():
+        assignment.apply()
+        time.sleep(watcher.interval)
     logging.info("Central bootstrap applied; this host is configured.")
 
 
