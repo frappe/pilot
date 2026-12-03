@@ -69,6 +69,7 @@ These rules are mandatory for agents changing this repo:
 ## Working Rules
 
 - Read `SPEC.md` before starting changes.
+- Before you change task queue logic in `pilot/internal/tasks` (claim, status transitions, resource keys, reconcile, cancel, timeout, wrapper or callback order), update `pilot/internal/tasks/spec/TaskQueue.tla`, run TLC, and get human approval for the model change and the TLC result. Then change the code and keep `tests/pilot/managers/task/test_task_queue_model.py` in sync. See `pilot/internal/tasks/spec/README.md`.
 - Do not touch unrelated dirty files.
 - Do not delete data directories.
 - The top-level `benches/` directory is local data and must stay ignored.
