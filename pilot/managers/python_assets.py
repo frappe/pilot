@@ -119,6 +119,7 @@ class PythonAssetBuilder:
         with asset_build_lock(self.bench):
             self.prepare_asset_fallback()
             self.build_all_locked(self.bench.apps())
+            self.publish_asset_locations()
 
     def build_all_locked(self, apps: list["App"]) -> None:
         with contextlib.ExitStack() as stack:
@@ -144,18 +145,19 @@ class PythonAssetBuilder:
                 # The full rebuild already produced assets for every app.
                 self.build_all_locked(self.bench.apps())
                 yield False
-                return
-            frappe_in_batch = any(app.module_name == "frappe" for app in apps)
-            if apps and not frappe_in_batch and self.page_island_script.is_file() is True:
-                stack.enter_context(
-                    self.keeping_previous_bundles(
-                        "frappe", self.bench.apps_path / "frappe", islands_only=True
+            else:
+                frappe_in_batch = any(app.module_name == "frappe" for app in apps)
+                if apps and not frappe_in_batch and self.page_island_script.is_file() is True:
+                    stack.enter_context(
+                        self.keeping_previous_bundles(
+                            "frappe", self.bench.apps_path / "frappe", islands_only=True
+                        )
                     )
-                )
-            for app in apps:
-                stack.enter_context(self.keeping_previous_bundles(app.module_name, app.path))
-            self.repair_local_asset_maps()
-            yield True
+                for app in apps:
+                    stack.enter_context(self.keeping_previous_bundles(app.module_name, app.path))
+                self.repair_local_asset_maps()
+                yield True
+            self.publish_asset_locations()
 
     def build_assets_for_app(self, app: "App", force: bool = False, skip_frontend: bool = False) -> None:
         """Build one app's assets, from cache, release or source."""
@@ -203,6 +205,19 @@ class PythonAssetBuilder:
 
         if self.bench.config.production.enabled is True:
             NginxManager(self.bench).prepare_asset_fallback()
+
+    def publish_asset_locations(self) -> None:
+        """Give nginx a location for each new app or public link, which a sandboxed bench serves only by its location."""
+        from pilot.managers.nginx import NginxManager
+
+        if self.bench.config.production.enabled is not True:
+            return
+        try:
+            NginxManager(self.bench).reload_for_asset_change()
+        except CommandError as error:
+            logging.warning(
+                "Assets of bench '%s' are built, but nginx did not reload: %s", self.bench.config.name, error
+            )
 
     def repair_local_asset_maps(self) -> None:
         """Ensure Frappe's compiler can read the manifests it merges into."""
