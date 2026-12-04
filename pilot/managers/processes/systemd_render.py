@@ -242,6 +242,8 @@ class SystemdRenderer(ServiceRenderer):
             f"StopPropagatedFrom={self.bench_name}.target\n\n"
             f"[Socket]\n"
             f"ListenStream={pd.listen_address}\n"
+            # a unix socket carries the bench's tokens, so only the bench user may connect
+            + ("SocketMode=0600\n" if (pd.listen_address or "").startswith("/") else "")
         )
 
     def render_target(self, unit_names: list[str]) -> str:

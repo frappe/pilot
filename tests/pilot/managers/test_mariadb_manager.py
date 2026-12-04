@@ -73,9 +73,9 @@ def test_small_vm_limits_leave_memory_for_other_pilot_processes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("total_memory_mb", "buffer_pool_mb"), [(512, 64), (799, 64), (800, 128), (1024, 128)]
+    ("total_memory_mb", "buffer_pool_mb"), [(512, 64), (956, 64), (1023, 64), (1024, 128)]
 )
-def test_a_host_under_800_mb_gets_the_small_buffer_pool(total_memory_mb: int, buffer_pool_mb: int) -> None:
+def test_a_host_under_1_gb_gets_the_small_buffer_pool(total_memory_mb: int, buffer_pool_mb: int) -> None:
     assert calculate_mariadb_memory(total_memory_mb).innodb_buffer_pool_mb == buffer_pool_mb
 
 
