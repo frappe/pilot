@@ -95,6 +95,8 @@ On a sandboxed bench, nginx follows no symlinks below the bench (`disable_symlin
 
 Nginx config is rendered from bench and site state. Regenerate it with `pilot setup nginx` or `pilot setup config`.
 
+Pilot does not set `ssl_ecdh_curve`, so nginx uses the key exchange groups of its OpenSSL. With OpenSSL 3.5 or later (`nginx -V`), these include the post-quantum hybrid group `X25519MLKEM768`, and a TLS 1.3 client that supports it gets it with no configuration. An older OpenSSL does not know the group. Check a site with `openssl s_client -groups X25519MLKEM768 -tls1_3 -connect <domain>:443`, which prints `Negotiated TLS1.3 group: X25519MLKEM768`.
+
 All benches on a host share one nginx. A config change holds the host lock `benches/.nginx.lock` from its first write until `nginx -t` passes and nginx reloads, or until Pilot puts back the files that nginx rejected. Another bench's config change waits for the lock, so its `nginx -t` never sees untested files.
 
 Let's Encrypt setup uses configured domains and should run after nginx is rendered. Site domain changes should reload nginx through site/domain code.
