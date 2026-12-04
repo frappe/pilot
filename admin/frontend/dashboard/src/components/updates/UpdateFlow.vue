@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { Button, Spinner, Tooltip } from 'frappe-ui'
 import { type Component, computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 
 import Collapsable from '@/components/common/Collapsable.vue'
 import MigrateIcon from '@/components/icons/MigrateIcon.vue'
@@ -28,11 +27,11 @@ type Stage = {
   time: string
   panels: Panel[]
   summary: string
+  taskId?: string | null
 }
 
 const props = defineProps<{ op: MigrationSummary }>()
 
-const router = useRouter()
 const { titleMap } = useAppRegistry()
 
 const shown = ref(new Set<string>())
@@ -247,6 +246,7 @@ const appsStage = computed<Stage>(() => {
     time: span(linksOf('update')),
     panels,
     summary: '',
+    taskId: retained(linksOf('update').at(-1)?.task_id),
   }
 })
 
@@ -308,6 +308,7 @@ const runStages = computed(() => {
     time: span(linksOf('complete-migration')),
     panels: [],
     summary: 'Web and workers',
+    taskId: retained(linksOf('complete-migration').at(-1)?.task_id),
   })
 
   return list
@@ -338,7 +339,7 @@ const restoreStages = computed<Stage[]>(() => {
       id: `revert-${app.name}`,
       label: titleMap.value[app.name] || app.name,
       status,
-      taskId,
+      taskId: null,
       time: '',
       children: [],
     }))
@@ -350,6 +351,7 @@ const restoreStages = computed<Stage[]>(() => {
       time: span(linksOf('revert-apps')),
       panels: [{ key: 'revert-apps', title: '', noun: 'apps', rows }],
       summary: '',
+      taskId,
     })
   }
 
@@ -385,6 +387,7 @@ const restoreStages = computed<Stage[]>(() => {
     time: span(linksOf('restart-services')),
     panels: [],
     summary: 'Web and workers',
+    taskId: retained(linksOf('restart-services').at(-1)?.task_id),
   })
 
   return list
@@ -469,8 +472,6 @@ const toggled = (set: Set<string>, key: string) => {
   return next
 }
 
-const openTask = (taskId: string) => router.push({ name: 'TaskDetail', params: { taskId } })
-
 watch(
   () => props.op.id,
   () => {
@@ -531,22 +532,32 @@ watch(
         </span>
 
         <div class="min-w-0">
-          <button
-            type="button"
-            class="group flex items-center gap-4 w-full min-h-9 enabled:cursor-pointer text-left"
-            :disabled="!stage.panels.length"
-            :aria-expanded="stage.panels.length ? shown.has(stage.key) : undefined"
-            @click="shown = toggled(shown, stage.key)"
-          >
+          <div class="group relative flex items-center gap-4 min-h-9">
             <span class="flex-1 min-w-0">
-              <span
-                class="block text-base-medium truncate"
-                :class="isIdle(stage.status) ? 'text-ink-gray-5' : 'text-ink-gray-8 group-[:enabled:hover]:text-ink-gray-9'"
-              >
-                {{ stage.name }}
+              <span class="flex items-center gap-1">
+                <button
+                  type="button"
+                  class="min-w-0 text-left text-base-medium truncate enabled:cursor-pointer after:absolute after:inset-0"
+                  :class="isIdle(stage.status) ? 'text-ink-gray-5' : 'text-ink-gray-8 enabled:group-hover:text-ink-gray-9'"
+                  :disabled="!stage.panels.length"
+                  :aria-expanded="stage.panels.length ? shown.has(stage.key) : undefined"
+                  @click="shown = toggled(shown, stage.key)"
+                >
+                  {{ stage.name }}
+                </button>
+
+                <Tooltip v-if="stage.taskId" text="Open task">
+                  <RouterLink
+                    :to="{ name: 'TaskDetail', params: { taskId: stage.taskId } }"
+                    class="relative text-ink-gray-5 hover:text-ink-gray-8 shrink-0"
+                    aria-label="Open task"
+                  >
+                    <span class="size-3.5 lucide-arrow-up-right" aria-hidden="true" />
+                  </RouterLink>
+                </Tooltip>
               </span>
 
-              <span class="block mt-1 text-ink-gray-5 group-[:enabled:hover]:text-ink-gray-6 text-sm truncate">
+              <span class="block mt-1 text-ink-gray-5 group-hover:text-ink-gray-6 text-sm truncate">
                 {{ subtext(stage) }}
               </span>
             </span>
@@ -557,7 +568,7 @@ watch(
               :class="shown.has(stage.key) && 'rotate-180'"
               aria-hidden="true"
             />
-          </button>
+          </div>
 
           <slot v-if="stage.key === failedKey" name="failure" />
 
@@ -584,7 +595,17 @@ watch(
                   <div class="flex items-center gap-2 h-8 text-base">
                     <Spinner v-if="row.status === 'running'" class="size-3.5 text-ink-amber-6 shrink-0" />
                     <span v-else class="size-3.5 shrink-0" :class="mark[row.status]" />
-                    <span class="min-w-12 truncate" :class="rowInk(row.status)">{{ row.label }}</span>
+                    <span class="min-w-0 truncate" :class="rowInk(row.status)">{{ row.label }}</span>
+
+                    <Tooltip v-if="row.taskId" text="Open task">
+                      <RouterLink
+                        :to="{ name: 'TaskDetail', params: { taskId: row.taskId } }"
+                        class="text-ink-gray-5 hover:text-ink-gray-8 shrink-0"
+                        aria-label="Open task"
+                      >
+                        <span class="size-3.5 lucide-arrow-up-right" aria-hidden="true" />
+                      </RouterLink>
+                    </Tooltip>
 
                     <component
                       :is="row.revision.url ? 'a' : 'span'"
@@ -613,17 +634,6 @@ watch(
                     <span v-if="row.time" class="ml-auto tabular-nums text-ink-gray-5 text-sm shrink-0">
                       {{ row.time }}
                     </span>
-
-                    <Tooltip v-if="row.taskId && !row.children.length" text="Open task">
-                      <Button
-                        class="shrink-0"
-                        size="sm"
-                        variant="ghost"
-                        icon="lucide-arrow-up-right"
-                        label="Open task"
-                        @click="openTask(row.taskId)"
-                      />
-                    </Tooltip>
                   </div>
                 </template>
 
@@ -640,18 +650,17 @@ watch(
                       {{ child.label }}
                     </span>
 
-                    <span class="ml-auto tabular-nums text-ink-gray-5">{{ child.time }}</span>
-
                     <Tooltip v-if="child.taskId" text="Open task">
-                      <Button
-                        class="shrink-0"
-                        size="sm"
-                        variant="ghost"
-                        icon="lucide-arrow-up-right"
-                        label="Open task"
-                        @click="openTask(child.taskId)"
-                      />
+                      <RouterLink
+                        :to="{ name: 'TaskDetail', params: { taskId: child.taskId } }"
+                        class="text-ink-gray-5 hover:text-ink-gray-8 shrink-0"
+                        aria-label="Open task"
+                      >
+                        <span class="size-3.5 lucide-arrow-up-right" aria-hidden="true" />
+                      </RouterLink>
                     </Tooltip>
+
+                    <span class="ml-auto tabular-nums text-ink-gray-5">{{ child.time }}</span>
                   </li>
                 </ol>
               </Collapsable>
