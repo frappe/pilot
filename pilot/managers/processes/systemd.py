@@ -129,7 +129,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
                 )
                 continue
             (self.systemd_conf_dir / self._unit_name(pd.name)).write_text(renderer.render(pd))
-            workload_units.append(self._unit_name(pd.name))
+            if not pd.starts_on_connect:
+                workload_units.append(self._unit_name(pd.name))
             if socket := renderer.get_socket_name(pd):
                 (self.systemd_conf_dir / socket).write_text(renderer.render_socket(pd))
                 workload_units.append(socket)
@@ -317,8 +318,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         # A target restart also restarts the sockets, which drops the requests waiting in them.
         if not self.is_running():
             return super().restart()
-        units = [self._unit_name(pd.name) for pd in self.process_definitions if pd.name != "admin"]
-        run_command(self._systemctl("restart", *units), env=self._systemctl_env())
+        definitions = [pd for pd in self.process_definitions if pd.name != "admin"]
+        self._restart_units(definitions, timeout=None)
         return None
 
     @override
@@ -392,12 +393,18 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
     @override
     def restart_processes(self, definitions: list[ProcessDefinition]) -> None:
         """Restart the processes."""
-        units = [self._unit_name(definition.name) for definition in definitions]
         # A restart waits for the slowest unit to stop, then for the units to start.
         timeout = self.systemctl_timeout + max(
             (definition.stop_timeout or 90 for definition in definitions), default=0
         )
-        run_command(self._systemctl("restart", *units), env=self._systemctl_env(), timeout=timeout)
+        self._restart_units(definitions, timeout=timeout)
+
+    def _restart_units(self, definitions: list[ProcessDefinition], timeout: int | None) -> None:
+        """Restart the units; one started on connection restarts only if it runs, so it is not started early."""
+        for action, on_connect in (("restart", False), ("try-restart", True)):
+            units = [self._unit_name(pd.name) for pd in definitions if pd.starts_on_connect is on_connect]
+            if units:
+                run_command(self._systemctl(action, *units), env=self._systemctl_env(), timeout=timeout)
 
     def is_configured(self) -> bool:
         """Whether the bench target is enabled."""

@@ -120,6 +120,7 @@ def test_restart_keeps_the_web_socket_open(bench, is_running, argv) -> None:
     definitions = [MagicMock() for _ in names]
     for definition, name in zip(definitions, names, strict=True):
         definition.name = name
+        definition.starts_on_connect = False
     calls = []
     with (
         patch.object(
@@ -245,6 +246,51 @@ def test_systemd_start_links_units_an_upgrade_added(bench) -> None:
         manager.start_workload()
 
     install.assert_called_once_with()
+
+
+def test_restart_leaves_a_process_that_starts_on_connection_stopped(bench) -> None:
+    """A restart starts what it restarts; one started on connection is restarted only if it runs."""
+    manager = SystemdProcessManager(bench)
+    web, flow = MagicMock(starts_on_connect=False), MagicMock(starts_on_connect=True)
+    web.name, flow.name = "web", "frappe-flow_server"
+    calls = []
+    with (
+        patch.object(
+            SystemdProcessManager, "process_definitions", new_callable=PropertyMock, return_value=[web, flow]
+        ),
+        patch.object(manager, "is_running", return_value=True),
+        patch.object(
+            systemd_module, "run_command", side_effect=lambda argv, **kwargs: calls.append(argv[2:])
+        ),
+    ):
+        manager.restart()
+
+    assert calls == [
+        ["restart", "test-bench-web.service"],
+        ["try-restart", "test-bench-frappe-flow_server.service"],
+    ]
+
+
+def test_the_target_starts_only_the_socket_of_a_process_that_starts_on_connection(bench) -> None:
+    from pilot.managers.processes.definitions import ProcessDefinition
+    from pilot.managers.processes.systemd_render import SystemdRenderer
+
+    manager = SystemdProcessManager(bench)
+    manager.systemd_conf_dir.mkdir(parents=True, exist_ok=True)
+    socket_path = str(bench.path / "flow-server" / "flow.sock")
+    flow = ProcessDefinition(
+        name="frappe-flow_server",
+        argv=["flow"],
+        log_file=bench.logs_path / "flow.log",
+        listen_address=socket_path,
+        starts_on_connect=True,
+    )
+
+    units = manager._write_units([flow], SystemdRenderer("test-bench"))
+
+    assert units == ["test-bench-frappe-flow_server.socket"]
+    socket_unit = (manager.systemd_conf_dir / "test-bench-frappe-flow_server.socket").read_text()
+    assert f"ListenStream={socket_path}\nSocketMode=0600\n" in socket_unit
 
 
 def test_settings_restart_reopens_the_web_socket_on_its_new_port(bench) -> None:
