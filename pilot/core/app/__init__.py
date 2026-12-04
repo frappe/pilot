@@ -254,8 +254,17 @@ class App:
 
     @property
     def has_page_islands(self) -> bool:
-        """Whether the app has Frappe UI pages, whose islands Frappe builds."""
-        return any((self.path / self.config.name).glob("*/page/*/*.island.js"))
+        """Whether the app has Frappe UI pages whose islands Frappe builds: those that name no
+        island of the app's own build, as Frappe's `ui/vite/island/pages.js` reads them."""
+        return any(
+            page.stem == page.parent.name and self.is_frappe_built_page(json.loads(page.read_text()))
+            for page in (self.path / self.config.name).glob("*/page/*/*.json")
+        )
+
+    @staticmethod
+    def is_frappe_built_page(page: dict) -> bool:
+        """Whether this page json is a Frappe UI page that Frappe's page-island build makes."""
+        return page.get("doctype") == "Page" and page.get("type") == "Frappe UI" and not page.get("island")
 
     @property
     def has_studio_apps(self) -> bool:
