@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.core.app.node_packages import NodePackages, get_app_packages
+from pilot.core.app.prebuilt_assets import build_output_paths
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.atomic_file import atomic_write_private_text, exchange_paths, exclusive_file_lock
 from pilot.internal.command import run_command
@@ -61,6 +62,7 @@ def read_json_object(path: Path) -> dict:
 
 
 class PythonAssetBuilder:
+    spa_chunk_re = re.compile(r"[-.][a-zA-Z0-9_-]{8}\.(?:js|css)$")
     bundle_re = re.compile(r"^(.+)\.bundle\.[A-Z0-9]{8}\.(js|css)$")
 
     def __init__(self, manager: "PythonEnvManager") -> None:
@@ -123,7 +125,7 @@ class PythonAssetBuilder:
     def build_all_locked(self, apps: list["App"]) -> None:
         with contextlib.ExitStack() as stack:
             for app in apps:
-                stack.enter_context(self.keeping_previous_bundles(app.module_name, app.path))
+                stack.enter_context(self.keeping_previous_bundles(app))
             self.repair_local_asset_maps()
             for app in apps:
                 for packages in get_app_packages(app.path, self.frontend_dirs(app)):
@@ -148,12 +150,10 @@ class PythonAssetBuilder:
             frappe_in_batch = any(app.module_name == "frappe" for app in apps)
             if apps and not frappe_in_batch and self.page_island_script.is_file() is True:
                 stack.enter_context(
-                    self.keeping_previous_bundles(
-                        "frappe", self.bench.apps_path / "frappe", islands_only=True
-                    )
+                    self.keeping_previous_bundles(self.bench.app("frappe"), islands_only=True)
                 )
             for app in apps:
-                stack.enter_context(self.keeping_previous_bundles(app.module_name, app.path))
+                stack.enter_context(self.keeping_previous_bundles(app))
             self.repair_local_asset_maps()
             yield True
 
@@ -229,20 +229,31 @@ class PythonAssetBuilder:
 
     @contextlib.contextmanager
     def keeping_previous_bundles(
-        self, name: str, app_path: Path, *, islands_only: bool = False
+        self, app: "App", *, islands_only: bool = False
     ) -> Iterator[None]:
         """Keep one outgoing generation available to nginx, including while live files are replaced."""
         if self.bench.config.production.enabled is not True:
             yield
             return
 
-        public = (app_path / name / "public").resolve()
+        name = app.module_name
+        public = (app.path / name / "public").resolve()
         root = previous_bundles_root(self.bench)
         app_snapshot = root / "assets" / name
         scope = PAGE_ISLAND_PATH if islands_only else Path()
         snapshot = app_snapshot / scope
         building = root / "building" / "assets" / name / scope
         outgoing = self.get_outgoing_bundles(name, public, islands_only=islands_only)
+        if not islands_only:
+            for output in build_output_paths(app, include_html=False):
+                directory = app.path.resolve() / output
+                if not directory.is_relative_to(public) or directory.resolve() != directory:
+                    continue
+                outgoing.update(
+                    path.relative_to(public)
+                    for path in directory.rglob("*")
+                    if self.spa_chunk_re.search(path.name) and path.is_file()
+                )
         # A failed build can leave a live file truncated at the same hashed URL.
         # Keep the protected bytes until a successful retry publishes its output.
         outgoing.update(scope / path.relative_to(building) for path in building.rglob("*") if path.is_file())
