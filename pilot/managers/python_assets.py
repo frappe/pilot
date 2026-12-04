@@ -82,13 +82,16 @@ class PythonAssetBuilder:
         limit_mb = build_memory_limit_mb(self.bench.config.build.memory_limit_mb) if can_read_memory() else 0
         capped = bool(limit_mb) and can_cap_memory()
         command = argv[0]
+        swap_mb = 0
         if capped:
             swap_mb = build_swap_limit_mb()
             argv = memory_capped(argv, limit_mb, swap_mb)
         else:
             logging.warning("Memory control unavailable here, so this build runs uncapped.")
 
-        kwargs["env"] = self.get_build_env(kwargs.get("env") or {}, limit_mb)
+        # The scope lets the build swap past its RAM cap, so the heap may grow there too: on a
+        # small host a large frontend then finishes slowly instead of failing at the RAM cap.
+        kwargs["env"] = self.get_build_env(kwargs.get("env") or {}, limit_mb + swap_mb)
         try:
             run_command(argv, **kwargs)
         except CommandError as error:

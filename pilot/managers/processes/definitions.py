@@ -33,6 +33,7 @@ class ProcessDefinition:
     app: str | None = None  # the app that declares it; None for the bench's own processes
     socket_file: Path | None = None  # removed before each start; a stale one blocks listen()
     listen_address: str | None = None  # systemd holds it, so a restart queues requests instead of refusing them
+    starts_on_connect: bool = False  # only its socket starts with the bench; the first connection starts it
     restart_on_failure: bool = True
     stop_main_process_only: bool = False  # it stops its own children; a signal to them too kills their jobs
     pre_run: list[str] = field(default_factory=list)
