@@ -40,7 +40,7 @@ const routes = [
     path: '/sites/:name/:tab?',
     name: 'SiteDetail',
     component: () => import('@/pages/sites/SiteDetail.vue'),
-    meta: { group: 'Sites' },
+    meta: { group: 'Sites', showUpdateStatus: true },
   },
   { path: '/server', redirect: '/storage' },
   {

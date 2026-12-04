@@ -511,6 +511,44 @@ def test_a_production_build_requires_a_working_nginx_fallback(tmp_path: Path) ->
         compile_assets.assert_not_called()
 
 
+def test_a_production_build_publishes_new_asset_locations_to_nginx(tmp_path: Path) -> None:
+    builder = make_builder()
+    builder.bench.sites_path = tmp_path / "sites"
+    builder.bench.config.production.enabled = True
+    app = make_app(tmp_path / "apps" / "helpdesk", "helpdesk")
+    app.has_source_changes = True
+    events = []
+
+    with (
+        patch.object(builder, "prepare_asset_fallback"),
+        patch.object(builder, "build_app_from_source", side_effect=lambda app: events.append("build")),
+        patch(
+            "pilot.managers.nginx.NginxManager.reload_for_asset_change",
+            side_effect=lambda: events.append("nginx"),
+        ),
+    ):
+        builder.build_assets_for_app(app)
+
+    assert events == ["build", "nginx"]
+
+
+def test_a_failed_build_leaves_nginx_alone(tmp_path: Path) -> None:
+    builder = make_builder()
+    builder.bench.sites_path = tmp_path / "sites"
+    builder.bench.config.production.enabled = True
+    app = make_app(tmp_path / "apps" / "helpdesk", "helpdesk")
+    app.has_source_changes = True
+
+    with (
+        patch.object(builder, "prepare_asset_fallback"),
+        patch.object(builder, "build_app_from_source", side_effect=BenchError("build failed")),
+        patch("pilot.managers.nginx.NginxManager.reload_for_asset_change") as reload_nginx,
+    ):
+        with pytest.raises(BenchError, match="build failed"):
+            builder.build_assets_for_app(app)
+        reload_nginx.assert_not_called()
+
+
 def test_retry_keeps_the_manifest_generations_island_dependencies(tmp_path: Path) -> None:
     builder = make_builder()
     builder.bench.sites_path = tmp_path / "sites"
