@@ -30,6 +30,7 @@ A process runs as `<app>-<name>`, here `mail-stalwart`, and logs to `logs/mail-s
 | `env` | table of strings or numbers | empty | Environment variables, over the defaults below. |
 | `restart_on_failure` | bool | `true` | Restart after a non-zero exit. |
 | `stop_timeout` | int | manager default | Seconds to wait for a graceful stop. |
+| `socket` | string | none | A unix socket path in the bench. With systemd, only the socket starts with the bench; the first connection starts the process, which gets the socket as `LISTEN_FDS`. The process may exit when it is idle, and the next connection starts it again. Other managers ignore it. |
 | `read_paths` | list of strings | empty | Paths the process may read with [`sandbox = true`](production.md#sandbox). |
 | `write_paths` | list of strings | empty | Paths the process may read and write with the sandbox. |
 

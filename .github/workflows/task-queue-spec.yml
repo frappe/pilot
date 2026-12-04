@@ -1,0 +1,37 @@
+name: Task Queue Spec
+
+on:
+  push:
+    branches: [develop, master]
+    paths: ["pilot/internal/tasks/spec/**"]
+  pull_request:
+    branches: [develop, master]
+    paths: ["pilot/internal/tasks/spec/**"]
+
+jobs:
+  translation:
+    runs-on: ubuntu-22.04
+    env:
+      TLA_TOOLS_VERSION: v1.7.4
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Download TLA+ tools
+        run: curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" "https://github.com/tlaplus/tlaplus/releases/download/$TLA_TOOLS_VERSION/tla2tools.jar"
+
+      - name: Check that the PlusCal translation is current
+        run: |
+          work="$RUNNER_TEMP/spec"
+          mkdir -p "$work"
+          cp pilot/internal/tasks/spec/TaskQueue.tla "$work/"
+          (cd "$work" && java -cp "$RUNNER_TEMP/tla2tools.jar" pcal.trans -nocfg TaskQueue.tla)
+          if ! diff -u pilot/internal/tasks/spec/TaskQueue.tla "$work/TaskQueue.tla"; then
+            echo "::error file=pilot/internal/tasks/spec/TaskQueue.tla::The PlusCal translation is out of date. Run pcal.trans (see spec/README.md) and commit the result."
+            exit 1
+          fi
