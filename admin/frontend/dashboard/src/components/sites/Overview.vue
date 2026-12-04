@@ -669,9 +669,9 @@ onMounted(load)
 
             <div
               v-else-if="jobRunTotal || allFailedJobs.length"
-              class="items-center grid grid-cols-2 mt-3"
+              class="flex items-center mt-3"
             >
-              <div class="flex justify-center items-center gap-4 pr-5">
+              <div class="flex items-center gap-4 pr-5 shrink-0">
                 <span class="relative place-items-center grid size-24 shrink-0">
                   <CircularProgress
                     :value="100 - jobSuccess"
@@ -697,7 +697,7 @@ onMounted(load)
                 </span>
               </div>
 
-              <div class="flex flex-col pl-5 border-outline-gray-2 border-l border-dashed min-w-0">
+              <div class="flex flex-col flex-1 pl-5 border-outline-gray-2 border-l border-dashed min-w-0">
                 <span class="flex items-center h-7 text-ink-gray-5 text-sm">Failed jobs</span>
 
                 <span
