@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -53,7 +54,7 @@ def test_dev_build_compiles_from_source(tmp_path: Path) -> None:
 
 
 def test_build_frontend_skips_when_dist_already_exists(tmp_path: Path) -> None:
-    frontend_dir = tmp_path / "frontend"
+    frontend_dir = tmp_path / "frontend" / "dashboard"
     dist_dir = tmp_path / "dist"
     frontend_dir.mkdir(parents=True)
     (dist_dir / "assets").mkdir(parents=True)
@@ -64,8 +65,41 @@ def test_build_frontend_skips_when_dist_already_exists(tmp_path: Path) -> None:
     run_command.assert_not_called()
 
 
+def test_build_frontend_rebuilds_when_source_changed_after_the_build(tmp_path: Path) -> None:
+    frontend_dir = tmp_path / "frontend" / "dashboard"
+    dist_dir = tmp_path / "dist"
+    frontend_dir.mkdir(parents=True)
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("old index")
+    shared_source = tmp_path / "frontend" / "cloud-sdk" / "index.ts"
+    shared_source.parent.mkdir()
+    shared_source.write_text("export {}")
+    built_at = (dist_dir / "index.html").stat().st_mtime
+    os.utime(shared_source, (built_at + 60, built_at + 60))
+
+    with patch("pilot.internal.command.run_command", side_effect=write_build_output):
+        frontend._build_frontend(frontend_dir, dist_dir, "dashboard", lambda message: None)
+    assert (dist_dir / "index.html").read_text() == "new index"
+
+
+def test_build_frontend_ignores_changes_in_node_modules(tmp_path: Path) -> None:
+    frontend_dir = tmp_path / "frontend" / "dashboard"
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("old index")
+    package = frontend_dir / "node_modules" / "vue" / "index.js"
+    package.parent.mkdir(parents=True)
+    package.write_text("export {}")
+    built_at = (dist_dir / "index.html").stat().st_mtime
+    os.utime(package, (built_at + 60, built_at + 60))
+
+    with patch("pilot.internal.command.run_command") as run_command:
+        frontend._build_frontend(frontend_dir, dist_dir, "dashboard", lambda message: None)
+    run_command.assert_not_called()
+
+
 def test_build_frontend_skips_when_in_app_embed_outputs_exist(tmp_path: Path) -> None:
-    frontend_dir = tmp_path / "frontend"
+    frontend_dir = tmp_path / "frontend" / "dashboard"
     dist_dir = tmp_path / "dist"
     frontend_dir.mkdir(parents=True)
     (dist_dir / "esm").mkdir(parents=True)
@@ -78,7 +112,7 @@ def test_build_frontend_skips_when_in_app_embed_outputs_exist(tmp_path: Path) ->
 
 
 def test_build_frontend_rebuilds_an_in_app_embed_without_the_sdk_runtime(tmp_path: Path) -> None:
-    frontend_dir = tmp_path / "frontend"
+    frontend_dir = tmp_path / "frontend" / "dashboard"
     dist_dir = tmp_path / "dist"
     frontend_dir.mkdir(parents=True)
     dist_dir.mkdir(parents=True)
@@ -99,7 +133,7 @@ def test_build_frontend_rebuilds_an_in_app_embed_without_the_sdk_runtime(tmp_pat
 
 
 def test_build_frontend_builds_when_dist_is_missing(tmp_path: Path) -> None:
-    frontend_dir = tmp_path / "frontend"
+    frontend_dir = tmp_path / "frontend" / "dashboard"
     dist_dir = tmp_path / "dist"
     frontend_dir.mkdir(parents=True)
 
@@ -112,7 +146,7 @@ def test_build_frontend_builds_when_dist_is_missing(tmp_path: Path) -> None:
 
 
 def test_build_frontend_forces_rebuild_even_when_dist_exists(tmp_path: Path) -> None:
-    frontend_dir = tmp_path / "frontend"
+    frontend_dir = tmp_path / "frontend" / "dashboard"
     dist_dir = tmp_path / "dist"
     frontend_dir.mkdir(parents=True)
     (dist_dir / "assets").mkdir(parents=True)
