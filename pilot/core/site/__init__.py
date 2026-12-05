@@ -455,13 +455,22 @@ class Site:
         *,
         schedule_backups: bool = True,
         skip_assets: bool = False,
+        disable_scheduler: bool = False,
+        site_config: dict | None = None,
     ) -> "Site":
         """Create a site, install apps, reload nginx, and issue TLS if needed."""
         from pilot.core.site.provisioning import SiteProvisioner
 
-        return SiteProvisioner(bench, name, apps, admin_password, db_type, skip_assets).provision(
-            on_progress, schedule_backups=schedule_backups
-        )
+        return SiteProvisioner(
+            bench,
+            name,
+            apps,
+            admin_password,
+            db_type,
+            skip_assets,
+            disable_scheduler=disable_scheduler,
+            site_config=site_config,
+        ).provision(on_progress, schedule_backups=schedule_backups)
 
     def finish_provisioning(
         self, apps: list[str], on_progress: Callable[[str], None] = lambda message: None

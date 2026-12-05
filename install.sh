@@ -149,6 +149,23 @@ pkg_install() {
     esac
 }
 
+disable_man_db_auto_update() {
+    [ -n "$CI_MODE" ] || return 0
+    case "$DISTRO" in
+        debian|ubuntu) ;;
+        *) return 0 ;;
+    esac
+    # Debian/Ubuntu's man-db dpkg trigger checks this sentinel file; removing it
+    # skips manual-page indexing on every subsequent apt-get install.
+    run_sudo rm -f /var/lib/man-db/auto-update
+    if command -v debconf-set-selections >/dev/null 2>&1; then
+        tmp="$(mktemp)"
+        printf '%s\n' 'man-db man-db/auto-update boolean false' > "$tmp"
+        run_sudo debconf-set-selections "$tmp"
+        rm -f "$tmp"
+    fi
+}
+
 pkg_installed() {
     case "$DISTRO" in
         macos)  brew list --versions "$1" >/dev/null 2>&1 ;;
@@ -420,6 +437,7 @@ install_system_packages() {
         fi
     fi
     echo "$DISTRO detected — installing base dependencies..."
+    disable_man_db_auto_update
     new_services=$(services_to_disable)
     ensure_curl
     add_distro_repos
