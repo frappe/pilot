@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.command import run_command
@@ -47,13 +51,23 @@ class SiteDatabaseClone:
         import json
 
         original = json.loads((self.source.path / "site_config.json").read_text())
-        if self.config["db_type"] == "postgres":
+        db_type = self.config["db_type"]
+        if db_type == "postgres":
             self.postgres(original)
+        elif db_type == "sqlite":
+            self.sqlite(original)
         else:
             self.mariadb(original)
 
     def cleanup(self) -> None:
         """Drop only the generated destination database and its login."""
+        if self.config["db_type"] == "sqlite":
+            db_dir = self.destination.path / "db"
+            if db_dir.is_symlink():
+                db_dir.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(db_dir, ignore_errors=True)
+            return
         name = self.generated_database_name
         if self.config["db_type"] == "postgres":
             self.postgres_admin_sql(f'DROP DATABASE IF EXISTS "{name}";\nDROP ROLE IF EXISTS "{name}";')
@@ -63,6 +77,88 @@ class SiteDatabaseClone:
             MariaDBManager(self.destination.bench.config.mariadb).run_admin_sql(
                 f"DROP DATABASE IF EXISTS `{name}`;\nDROP USER IF EXISTS '{name}'@'%';"
             )
+
+    def sqlite(self, original: dict, tmpfs_root: Path | None = None) -> Path | None:
+        """Back up the source SQLite database atomically into the clone's unique db_name."""
+        source_db_name = original["db_name"]
+        target_db_name = self.config["db_name"]
+        source_db = self.source.path / "db" / f"{source_db_name}.db"
+        if not source_db.is_file():
+            raise BenchError(f"Source SQLite database not found: {source_db}")
+
+        tmpfs_site_dir: Path | None = None
+        if tmpfs_root is not None:
+            tmpfs_site_dir = tmpfs_root / self.destination.config.name
+            target_db_dir = tmpfs_site_dir / "db"
+            if tmpfs_site_dir.exists() or tmpfs_site_dir.is_symlink():
+                raise BenchError(f"Target tmpfs database path already exists: {tmpfs_site_dir}")
+            tmpfs_site_dir.mkdir(mode=0o700)
+            target_db_dir.mkdir(mode=0o700)
+            (self.destination.path / "db").symlink_to(target_db_dir)
+        else:
+            target_db_dir = self.destination.path / "db"
+            target_db_dir.mkdir(mode=0o700)
+
+        target_db = target_db_dir / f"{target_db_name}.db"
+        try:
+            with closing(sqlite3.connect(source_db)) as src, closing(sqlite3.connect(target_db)) as dst:
+                src.backup(dst)
+        except BaseException:
+            if tmpfs_site_dir is not None:
+                shutil.rmtree(tmpfs_site_dir, ignore_errors=True)
+            raise
+        return tmpfs_site_dir
+
+    @classmethod
+    def dump_mariadb_to_file(cls, original: dict, source_bench, output: Path) -> None:
+        """Dump a MariaDB database once into a SQL file for reuse across parallel clones."""
+        source = cls.mysql_args(original, source_bench)
+        command = [
+            "mariadb-dump",
+            *source,
+            "--single-transaction",
+            "--quick",
+            "--skip-lock-tables",
+            "--",
+            original["db_name"],
+        ]
+        with output.open("wb") as handle:
+            result = subprocess.run(
+                command,
+                stdout=handle,
+                env={**os.environ, "MYSQL_PWD": original["db_password"]},
+                check=False,
+            )
+        if result.returncode != 0:
+            raise BenchError(f"mariadb-dump failed with exit code {result.returncode}.")
+
+    def create_mariadb_database(self) -> str:
+        """Create the generated MariaDB database and its user login."""
+        from pilot.managers.database import MariaDBManager
+
+        manager = MariaDBManager(self.destination.bench.config.mariadb)
+        name = self.generated_database_name
+        password = manager._sql_quote(self.config["db_password"])
+        manager.run_admin_sql(
+            f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
+            f"CREATE USER '{name}'@'%' IDENTIFIED BY {password};\n"
+            f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'%';"
+        )
+        return name
+
+    def restore_mariadb_from_file(self, dump_path: Path) -> None:
+        """Create the MariaDB database and user, then import an existing SQL dump file."""
+        name = self.create_mariadb_database()
+        target = self.mysql_args(self.config, self.destination.bench)
+        with dump_path.open("rb") as handle:
+            result = subprocess.run(
+                ["mariadb", *target, "--", name],
+                stdin=handle,
+                env={**os.environ, "MYSQL_PWD": self.config["db_password"]},
+                check=False,
+            )
+        if result.returncode != 0:
+            raise BenchError(f"mariadb import failed for {name} with exit code {result.returncode}.")
 
     @property
     def generated_database_name(self) -> str:
@@ -74,16 +170,7 @@ class SiteDatabaseClone:
 
     def mariadb(self, original: dict) -> None:
         """Create the MariaDB database and user, and stream the data."""
-        from pilot.managers.database import MariaDBManager
-
-        manager = MariaDBManager(self.destination.bench.config.mariadb)
-        name = self.generated_database_name
-        password = manager._sql_quote(self.config["db_password"])
-        manager.run_admin_sql(
-            f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
-            f"CREATE USER '{name}'@'%' IDENTIFIED BY {password};\n"
-            f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'%';"
-        )
+        self.create_mariadb_database()
         source = self.mysql_args(original, self.source.bench)
         target = self.mysql_args(self.config, self.destination.bench)
         schema = self.get_parallel_schema(original, source)

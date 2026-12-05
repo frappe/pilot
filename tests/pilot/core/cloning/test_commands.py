@@ -26,7 +26,7 @@ def test_clone_cli_reports_generated_password_only_after_success(
 
     monkeypatch.setattr(Site, "clone", clone)
     command = CloneSiteCommand(
-        bench=source, source="source.localhost", target="copy.localhost", admin_password=password
+        bench=source, source="source.localhost", targets=["copy.localhost"], admin_password=password
     )
     if fails:
         with pytest.raises(RuntimeError, match="clone failed"):
@@ -38,3 +38,27 @@ def test_clone_cli_reports_generated_password_only_after_success(
     if output:
         assert f"Generated Administrator password: {passwords[0]}" in output
     assert passwords[0] == password if password is not None else len(passwords[0]) >= 24
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"targets": ["a.localhost", "b.localhost"]}, "Multiple target sites require --ephemeral"),
+        ({"targets": ["a.localhost"], "tmpfs": True}, "--tmpfs requires --ephemeral"),
+        (
+            {"targets": ["a.localhost"], "ephemeral": True, "admin_password": "secret"},
+            "--admin-password cannot be used with --ephemeral",
+        ),
+        (
+            {"targets": ["a.localhost"], "ephemeral": True, "target_bench": "other"},
+            "only supports the current bench",
+        ),
+    ],
+)
+def test_clone_cli_rejects_invalid_ephemeral_flag_combinations(source, kwargs, match):
+    from pilot.commands.sites.clone import CloneSiteCommand
+    from pilot.exceptions import BenchError
+
+    command = CloneSiteCommand(bench=source, source="source.localhost", **kwargs)
+    with pytest.raises(BenchError, match=match):
+        command.run()

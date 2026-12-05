@@ -175,24 +175,29 @@ class SiteClone:
             "maintenance_mode": 1,
             "host_name": f"http://{self.name}:{self.bench.config.http_port}",
         }
-        if original.get("encryption_key"):
-            config["encryption_key"] = original["encryption_key"]
         if engine == "mariadb":
             from pilot.managers.database import MariaDBManager
 
             config["db_host"] = MariaDBManager(settings).site_host
+        if original.get("encryption_key"):
+            config["encryption_key"] = original["encryption_key"]
         return config
 
     def copy_files(self, site) -> None:
         """Copy the site's files, backups and other directories."""
+        self.copy_site_files(self.source.path, site.path)
+
+    @classmethod
+    def copy_site_files(cls, source_path: Path, target_path: Path) -> None:
+        """Copy a site's uploads and skeleton directories while enforcing upload symlink safety."""
         for relative in ("public/files", "private/files", "private/backups", "logs", "locks"):
-            (site.path / relative).mkdir(parents=True, exist_ok=True)
+            (target_path / relative).mkdir(parents=True, exist_ok=True)
         for relative in ("public/files", "private/files"):
-            source = self.source.path / relative
+            source = source_path / relative
             if source.is_dir():
-                self.validate_upload_links(source)
-                BenchArtifacts.copy_directory(source, site.path / relative)
-        BenchArtifacts.relocate_links(self.source.path.resolve(), site.path.resolve())
+                cls.validate_upload_links(source)
+                BenchArtifacts.copy_directory(source, target_path / relative)
+        BenchArtifacts.relocate_links(source_path.resolve(), target_path.resolve())
 
     @staticmethod
     def validate_upload_links(root: Path) -> None:

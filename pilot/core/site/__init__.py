@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import cached_property
@@ -54,6 +55,18 @@ class Site:
 
         password = secrets.token_urlsafe(24) if admin_password is None else admin_password
         return SiteClone(self, destination or self.bench, name, password).run(on_progress)
+
+    def clone_ephemeral(
+        self,
+        names: list[str],
+        *,
+        tmpfs: bool = False,
+        on_progress=print,
+    ) -> list["Site"]:
+        """Clone the site into one or more lightweight ephemeral test sites in parallel."""
+        from pilot.core.site.clone_ephemeral import EphemeralSiteCloner
+
+        return EphemeralSiteCloner(self, names, tmpfs=tmpfs).run(on_progress)
 
     @property
     def exists(self) -> bool:
@@ -383,10 +396,12 @@ class Site:
         archived_sites_path: str | None = None,
     ) -> None:
         """Drop the site, its database and its routes."""
+        from pilot.core.site.clone_ephemeral import EphemeralSiteCloner
         from pilot.core.site.commands import SiteCommands
         from pilot.managers.nginx import NginxManager
 
         self.ensure_exists()
+        tmpfs_db_dir = EphemeralSiteCloner.find_tmpfs_db_dir(self)
         provider_domains = self._provider_domains()
         has_processes = self.bench.processes.has_declarations(self.active_apps())
         cmd = [*self.bench.frappe_call, "frappe", "drop-site", self.config.name]
@@ -400,6 +415,8 @@ class Site:
         on_progress(f"Dropping site '{self.config.name}'...")
         with SiteCommands(self).setup_credentials(self.db_type) as credentials:
             run_command(cmd + credentials, cwd=self.bench.sites_path, stream_output=True)
+        if tmpfs_db_dir is not None:
+            shutil.rmtree(tmpfs_db_dir, ignore_errors=True)
         # The site directory is archived, so only the cron entry remains.
         try:
             CronManager(self.bench.path).remove_schedule(self.config.name)
