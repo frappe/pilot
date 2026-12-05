@@ -29,9 +29,7 @@ provide('cloudSettingsTranslate', __)
 const lazyPanel = (loader: Parameters<typeof defineAsyncComponent>[0]) =>
   defineAsyncComponent({
     loader,
-    loadingComponent: PanelFallback,
     errorComponent: PanelFallback,
-    delay: 150,
     onError: (_error, retry, fail, attempts) => (attempts < 3 ? retry() : fail()),
   })
 
