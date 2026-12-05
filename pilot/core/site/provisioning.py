@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from pilot.config import SiteConfig
@@ -67,11 +68,12 @@ class SiteProvisioner:
             self.bench,
         )
         on_progress(f"Creating site '{self.name}'...")
-        site.create(db_type=self.db_type)
-        self.write_storage_credentials(site)
-        self.write_email_sender_name(site)
-        self.write_route_policy(site)
-        self.finish(site, on_progress)
+        if self.skip_assets:
+            self._create_and_finish(site, on_progress, asset_build=None)
+        else:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                asset_build = executor.submit(self.build_missing_assets)
+                self._create_and_finish(site, on_progress, asset_build=asset_build)
         if origin_tls:
             self.obtain_cert(site, on_progress)
         if schedule_backups:
@@ -79,14 +81,36 @@ class SiteProvisioner:
         on_progress(f"\nSite '{self.name}' created successfully.")
         return site
 
-    def finish(self, site: "Site", on_progress: Callable[[str], None]) -> None:
+    def _create_and_finish(
+        self,
+        site: "Site",
+        on_progress: Callable[[str], None],
+        *,
+        asset_build: Future[None] | None,
+    ) -> None:
+        site.create(db_type=self.db_type)
+        self.write_storage_credentials(site)
+        self.write_email_sender_name(site)
+        self.write_route_policy(site)
+        self.finish(site, on_progress, asset_build=asset_build)
+
+    def finish(
+        self,
+        site: "Site",
+        on_progress: Callable[[str], None],
+        *,
+        asset_build: Future[None] | None = None,
+    ) -> None:
         """The steps after the site is created, from installing its apps on."""
         self.install_apps(site, on_progress)
         self.write_pilot_communication_config(site)
         self.bench.write_common_site_config()
         site.enable_scheduler()
         if not self.skip_assets:
-            self.build_missing_assets()
+            if asset_build is not None:
+                asset_build.result()
+            else:
+                self.build_missing_assets()
         self.add_to_hosts(site)
         self.reload_nginx()
 

@@ -797,12 +797,22 @@ class Bench:
         config.write(self.path)
 
     def initialize(
-        self, commit: str = "", skip_frontend: bool = False, on_progress: Callable[[str], None] = lambda message: None
+        self,
+        commit: str = "",
+        skip_frontend: bool = False,
+        on_progress: Callable[[str], None] = lambda message: None,
+        *,
+        ephemeral_database: bool = False,
     ) -> None:
         """Set up the bench from bench.toml; `commit` pins the framework app."""
         from pilot.core.bench.initializer import BenchInitializer
 
-        BenchInitializer(self, commit, skip_frontend=skip_frontend).run(on_progress)
+        BenchInitializer(
+            self,
+            commit,
+            skip_frontend=skip_frontend,
+            ephemeral_database=ephemeral_database,
+        ).run(on_progress)
 
     def setup_production(
         self,

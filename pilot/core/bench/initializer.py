@@ -17,10 +17,18 @@ if TYPE_CHECKING:
 class BenchInitializer:
     """Initializes a fresh bench and rolls back partial setup on failure."""
 
-    def __init__(self, bench: "Bench", commit: str = "", skip_frontend: bool = False) -> None:
+    def __init__(
+        self,
+        bench: "Bench",
+        commit: str = "",
+        skip_frontend: bool = False,
+        *,
+        ephemeral_database: bool = False,
+    ) -> None:
         self.bench = bench
         self.commit = commit
         self.skip_frontend = skip_frontend
+        self.ephemeral_database = ephemeral_database
         self._rollback_actions: list[tuple[str, Callable[[], None]]] = []
         self._created_directories: list[str] = []
 
@@ -73,6 +81,8 @@ class BenchInitializer:
                 ("Configure Redis", self._configure_redis),
             ]
         )
+        if self.bench.config.db_type == "mariadb" and self.bench.config.mariadb.existing:
+            steps.append(("Configure external MariaDB", self._configure_existing_mariadb))
         # `pilot start` prepares the Admin frontend once a disabled Admin is enabled.
         if self.bench.config.admin.enabled:
             steps.append(("Prepare admin frontend", lambda: self._ensure_admin_frontend(on_progress)))
@@ -261,3 +271,7 @@ class BenchInitializer:
         from pilot.managers.database import MariaDBManager
 
         return MariaDBManager(self.bench.config.mariadb)
+
+    def _configure_existing_mariadb(self) -> None:
+        """Apply Frappe defaults and optional CI tuning on an external MariaDB server."""
+        self._mariadb_manager().configure_existing_server(ephemeral=self.ephemeral_database)

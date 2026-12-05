@@ -1141,6 +1141,28 @@ class MariaDBManager(UserOwnedDBManager):
             env={**os.environ, "MYSQL_PWD": self.config.root_password},
         )
 
+    def configure_existing_server(self, *, ephemeral: bool = False) -> None:
+        """Apply Frappe defaults (and optional non-durable CI tuning) on an external MariaDB server."""
+        if not self.config.existing:
+            return
+        statements = [
+            "SET GLOBAL character_set_server = 'utf8mb4'",
+            "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'",
+            "SET GLOBAL innodb_snapshot_isolation = OFF",
+        ]
+        if ephemeral:
+            statements.extend(
+                [
+                    "SET GLOBAL innodb_flush_log_at_trx_commit = 0",
+                    "SET GLOBAL sync_binlog = 0",
+                    "SET GLOBAL innodb_buffer_pool_size = 536870912",
+                    "SET GLOBAL table_open_cache = 4000",
+                    "SET GLOBAL innodb_adaptive_hash_index = OFF",
+                    "SET GLOBAL innodb_stats_on_metadata = OFF",
+                ]
+            )
+        self.run_admin_sql("; ".join(statements) + ";\n")
+
     def recreate_database(self, db_name: str) -> None:
         """Drop and create an empty database. Grants name the database, so they survive."""
         database = db_name.replace("`", "")

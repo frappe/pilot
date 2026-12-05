@@ -34,6 +34,10 @@ class InitCommand(Command):
             "a later bench may pick another for itself. Fixed once initialised."
         ),
     ] = ""
+    ci_database: Annotated[
+        bool,
+        Arg(help="Apply non-durable fast InnoDB globals on an external MariaDB server (for ephemeral CI)."),
+    ] = False
 
     def run(self) -> None:
         """Set up the bench."""
@@ -42,7 +46,12 @@ class InitCommand(Command):
         if self.no_dev:
             self.bench.config.install_dev_extra = False
             self.bench.config.write(self.bench.path)
-        self.bench.initialize(commit=self.commit, skip_frontend=self.skip_frontend, on_progress=self.report)
+        self.bench.initialize(
+            commit=self.commit,
+            skip_frontend=self.skip_frontend,
+            ephemeral_database=self.ci_database,
+            on_progress=self.report,
+        )
         self.report("\nBench initialised. Next steps:")
         self.report("  pilot new-site site1.example.com   # create your first site")
         self.report("  pilot start                        # start all processes")
