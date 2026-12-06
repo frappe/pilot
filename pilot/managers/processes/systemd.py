@@ -109,8 +109,9 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         from pilot.managers.database import PgBouncerManager
 
         database = self.bench.config.db_type
-        if database == "postgres" and self.bench.config.postgres.pgbouncer:
-            return PgBouncerManager(self.bench.config.postgres).unit_path.name
+        pgbouncer = PgBouncerManager(self.bench.config.postgres)
+        if database == "postgres" and pgbouncer.is_enabled:
+            return pgbouncer.unit_path.name
         if database not in {"mariadb", "postgres"} or getattr(self.bench.config, database).existing:
             return ""
         return f"pilot-{database}.service"

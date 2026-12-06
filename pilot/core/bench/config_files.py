@@ -141,19 +141,33 @@ class BenchConfigFiles:
         config["db_host"] = "127.0.0.1"
         config["db_port"] = mariadb.port
 
-    def set_postgres_site_addresses(self) -> None:
+    def set_postgres_site_addresses(self, previous_pgbouncer_port: int | None = None) -> None:
         """Point each site on Pilot's PostgreSQL at PgBouncer or at the server, as `postgres.pgbouncer` says.
-        A site set to any other address keeps it."""
-        from pilot.managers.database import PostgresManager
+        A site on PgBouncer's previous port moves too. A site set to any other address keeps it."""
+        from pilot.managers.database import PgBouncerManager, PostgresManager
 
         postgres = self.bench.config.postgres
         target = PostgresManager(postgres).site_address
         managed = {(postgres.host, postgres.port), ("127.0.0.1", postgres.pgbouncer_port)}
-        for site in self.bench.sites():
-            config = site.config_file.read()
-            address = (config.get("db_host"), int(config.get("db_port") or 0))
-            if address in managed and address != target:
-                site.config_file.set_values({"db_host": target[0], "db_port": target[1]})
+        if previous_pgbouncer_port:
+            managed.add(("127.0.0.1", previous_pgbouncer_port))
+        configs = {site.config.name: site.config_file for site in self.bench.sites()}
+        moving = {
+            name: file
+            for name, file in configs.items()
+            if _database_address(file.read()) in managed - {target}
+        }
+        pgbouncer = PgBouncerManager(postgres)
+        if pgbouncer.is_enabled:
+            refused = [
+                name for name, file in moving.items() if not _is_login_accepted(pgbouncer, file.read())
+            ]
+            if refused:
+                raise BenchError(
+                    f"PgBouncer refused the database login of {', '.join(refused)}; no site was moved."
+                )
+        for file in moving.values():
+            file.set_values({"db_host": target[0], "db_port": target[1]})
 
     def set_worker_queues(self, config: dict) -> None:
         """Frappe rejects a queue missing from `workers` and reads each queue's job timeout there.
@@ -174,6 +188,18 @@ class BenchConfigFiles:
             config["workers"] = entries
         else:
             config.pop("workers", None)
+
+
+def _database_address(config: dict) -> tuple[str | None, int]:
+    """The host and port a site config connects to."""
+    return config.get("db_host"), int(config.get("db_port") or 0)
+
+
+def _is_login_accepted(pgbouncer, config: dict) -> bool:
+    """Whether PgBouncer logs this site in to its database."""
+    return pgbouncer.is_login_accepted(
+        config.get("db_user") or config["db_name"], config["db_password"], config["db_name"]
+    )
 
 
 def _editable(config: dict) -> dict:

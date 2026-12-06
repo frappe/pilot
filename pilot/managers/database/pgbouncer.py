@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import os
+import re
 import socket
+import subprocess
 from pathlib import Path
 
 from pilot.config import PostgresConfig
 from pilot.exceptions import DatabaseError
+from pilot.internal.atomic_file import atomic_write_private_text
 from pilot.internal.command import run_command
-from pilot.internal.private_files import PrivateDirectory, PrivateFile
+from pilot.internal.private_files import PrivateDirectory
 from pilot.managers.database.base import UserOwnedDBManager
 from pilot.managers.platform import HostPlatform
 
@@ -43,6 +47,19 @@ class PgBouncerManager(UserOwnedDBManager):
         """The file with the password of the user that runs `auth_query`."""
         return self.state_dir / "userlist.txt"
 
+    @property
+    def is_enabled(self) -> bool:
+        """Whether sites should connect through PgBouncer: it is turned on and has been set up."""
+        return self.config.pgbouncer and self.is_provisioned()
+
+    @property
+    def listen_port(self) -> int | None:
+        """The port the written config listens on, or None before the first setup."""
+        if not self.config_path.exists():
+            return None
+        found = re.search(r"^listen_port = (\d+)$", self.config_path.read_text(), re.MULTILINE)
+        return int(found.group(1)) if found else None
+
     def is_installed(self) -> bool:
         """Whether PgBouncer is installed."""
         return bool(HostPlatform().get_executable_path("pgbouncer"))
@@ -55,6 +72,21 @@ class PgBouncerManager(UserOwnedDBManager):
         except OSError:
             return False
 
+    def is_login_accepted(self, user: str, password: str, database: str) -> bool:
+        """Whether PgBouncer logs this role in to its database, which runs `auth_query` and reaches the server."""
+        from pilot.managers.database.postgres import PostgresManager
+
+        psql = PostgresManager(self.config).client_binary("psql")
+        command = [psql, "-h", "127.0.0.1", "-p", str(self.config.pgbouncer_port), "-U", user, "-d", database]
+        environment = {**os.environ, "PGPASSWORD": password, "PGCONNECT_TIMEOUT": "5"}
+        try:
+            result = subprocess.run(
+                [*command, "-tAc", "SELECT 1"], env=environment, capture_output=True, timeout=10
+            )
+        except subprocess.TimeoutExpired:
+            return False
+        return result.returncode == 0
+
     def provision(self) -> None:
         """Write the config and unit, then start PgBouncer. A changed config restarts it."""
         if HostPlatform().is_macos:
@@ -62,6 +94,10 @@ class PgBouncerManager(UserOwnedDBManager):
         if not self.config.root_password:
             raise DatabaseError("PgBouncer needs postgres.root_password to look up site passwords.")
         self.install()
+        if self.listen_port != self.config.pgbouncer_port and self.is_reachable():
+            raise DatabaseError(
+                f"Port {self.config.pgbouncer_port} is in use. Set postgres.pgbouncer_port to a free port."
+            )
         PrivateDirectory(self.state_dir).create(parents=True)
         changed = self._write(self.auth_file_path, self.auth_file_text)
         changed = self._write(self.config_path, self.config_text) or changed
@@ -78,20 +114,26 @@ class PgBouncerManager(UserOwnedDBManager):
         """pgbouncer.ini: every database goes to the PostgreSQL server."""
         return (
             "[databases]\n"
-            f"* = host={self.config.host} port={self.config.port}\n\n"
+            f"* = host={self.server_host} port={self.config.port}\n\n"
             "[pgbouncer]\n"
             "listen_addr = 127.0.0.1\n"
             f"listen_port = {self.config.pgbouncer_port}\n"
             "unix_socket_dir =\n"
-            "auth_type = scram-sha-256\n"
+            "auth_type = md5\n"
             f"auth_file = {self.auth_file_path}\n"
             f"auth_user = {self.config.admin_user}\n"
-            "auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename = $1\n"
+            "auth_query = SELECT rolname, CASE WHEN rolvaliduntil < now() THEN NULL ELSE rolpassword END "
+            "FROM pg_catalog.pg_authid WHERE rolname = $1 AND rolcanlogin\n"
             "pool_mode = session\n"
             "max_client_conn = 1000\n"
             "default_pool_size = 20\n"
-            "server_idle_timeout = 60\n"
+            "server_idle_timeout = 10\n"
         )
+
+    @property
+    def server_host(self) -> str:
+        """Pilot's PostgreSQL listens on IPv4 only, and PgBouncer would also try `localhost`'s IPv6 address."""
+        return "127.0.0.1" if self.config.host == "localhost" else self.config.host
 
     @property
     def auth_file_text(self) -> str:
@@ -106,7 +148,7 @@ class PgBouncerManager(UserOwnedDBManager):
         return (
             "[Unit]\n"
             "Description=PgBouncer (pilot, user-owned)\n"
-            "After=pilot-postgres.service\n\n"
+            f"{self.postgres_dependency}\n"
             "[Service]\n"
             f"ExecStart={self.server_binary} {self.config_path}\n"
             "ExecReload=/bin/kill -HUP $MAINPID\n"
@@ -115,6 +157,13 @@ class PgBouncerManager(UserOwnedDBManager):
             "[Install]\n"
             "WantedBy=default.target\n"
         )
+
+    @property
+    def postgres_dependency(self) -> str:
+        """Pilot's own PostgreSQL starts first; an existing server is not a unit here."""
+        if self.config.existing:
+            return ""
+        return "Requires=pilot-postgres.service\nAfter=pilot-postgres.service\n"
 
     @property
     def server_binary(self) -> str:
@@ -127,5 +176,5 @@ class PgBouncerManager(UserOwnedDBManager):
         if path.exists() and path.read_text() == text:
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
-        PrivateFile(path).write_text(text)
+        atomic_write_private_text(path, text)
         return True

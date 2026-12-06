@@ -379,7 +379,7 @@ install_node() {
 # Services not enabled before this run. A rerun must leave alone the nginx that
 # `pilot setup production` enabled, or every production bench goes down.
 services_to_disable() {
-    for service in mariadb postgresql redis-server redis valkey nginx supervisor; do
+    for service in mariadb postgresql pgbouncer redis-server redis valkey nginx supervisor; do
         systemctl is-enabled "$service" >/dev/null 2>&1 || echo "$service"
     done
 }
@@ -453,11 +453,11 @@ system_packages_present() {
         macos)
             packages="mariadb@$MARIADB_VERSION postgresql@$POSTGRES_VERSION redis nginx certbot" ;;
         debian|ubuntu)
-            packages="mariadb-server mariadb-client libmariadb-dev postgresql postgresql-client libpq-dev pkg-config redis-server nginx certbot supervisor $(waf_packages)" ;;
+            packages="mariadb-server mariadb-client libmariadb-dev postgresql postgresql-client pgbouncer libpq-dev pkg-config redis-server nginx certbot supervisor $(waf_packages)" ;;
         fedora)
-            packages="mariadb-server mariadb mariadb-connector-c-devel postgresql-server postgresql libpq-devel pkgconf-pkg-config valkey nginx certbot supervisor $(waf_packages)" ;;
+            packages="mariadb-server mariadb mariadb-connector-c-devel postgresql-server postgresql pgbouncer libpq-devel pkgconf-pkg-config valkey nginx certbot supervisor $(waf_packages)" ;;
         arch)
-            packages="mariadb mariadb-clients mariadb-libs postgresql postgresql-libs pkgconf redis nginx certbot supervisor" ;;
+            packages="mariadb mariadb-clients mariadb-libs postgresql postgresql-libs pgbouncer pkgconf redis nginx certbot supervisor" ;;
         *)
             return 1 ;;
     esac
