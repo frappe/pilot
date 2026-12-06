@@ -148,6 +148,9 @@ class SystemdRenderer(ServiceRenderer):
             f"{post}"
             f"Restart={restart}\n"
             f"LimitNOFILE=65535\n"
+            # Above a user unit's default of 200, so out of memory the kernel kills a bench process,
+            # which restarts, before MariaDB.
+            f"OOMScoreAdjust=500\n"
             f"{stop}{kill_mode}{sandbox}"
             f"StandardOutput=append:{pd.log_file}\n"
             f"StandardError=append:{pd.log_file}.error.log\n"
