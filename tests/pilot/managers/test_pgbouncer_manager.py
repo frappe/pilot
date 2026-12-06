@@ -45,23 +45,27 @@ def _host(running: bool = False, port_in_use: bool = False, login: bool = True):
         patch.object(PgBouncerManager, "is_reachable", return_value=port_in_use),
         patch.object(PgBouncerManager, "is_running", return_value=running),
         patch.object(PgBouncerManager, "restart") as restart,
+        patch.object(PgBouncerManager, "_control") as control,
+        patch.object(PostgresManager, "max_connections", new_callable=PropertyMock, return_value=100),
         patch.object(PgBouncerManager, "enable_and_start") as start,
         patch.object(PgBouncerManager, "_wait_until_reachable"),
         patch.object(PgBouncerManager, "is_login_accepted", return_value=login),
         patch(f"{MODULE}.run_command"),
         patch("pilot.core.server.Server.bench_paths", new_callable=PropertyMock, return_value=[]),
     ):
-        yield restart, start
+        yield restart, start, control
 
 
-def _provision(manager: PgBouncerManager, running: bool = False, port_in_use: bool = False):
-    with _host(running, port_in_use) as (restart, start):
-        manager.provision()
-    return restart, start
+def _provision(
+    manager: PgBouncerManager, running: bool = False, port_in_use: bool = False, pool_size: int = 20
+):
+    with _host(running, port_in_use) as (restart, start, control):
+        manager.provision(pool_size)
+    return restart, start, control
 
 
 def test_config_sends_every_database_to_the_server_over_ipv4() -> None:
-    text = _manager(pgbouncer_port=6451).config_text
+    text = _manager(pgbouncer_port=6451).get_config_text(20)
 
     assert "* = host=127.0.0.1 port=5450\n" in text
     assert "listen_port = 6451\n" in text
@@ -72,7 +76,7 @@ def test_config_sends_every_database_to_the_server_over_ipv4() -> None:
 
 
 def test_config_shares_one_auth_pool_and_retries_logins_quickly() -> None:
-    text = _manager().config_text
+    text = _manager().get_config_text(20)
 
     assert "auth_dbname = postgres\n" in text
     assert "server_login_retry = 1\n" in text
@@ -80,11 +84,11 @@ def test_config_shares_one_auth_pool_and_retries_logins_quickly() -> None:
 
 def test_config_leaves_out_auth_dbname_before_pgbouncer_1_19() -> None:
     with patch.object(PgBouncerManager, "version", new_callable=PropertyMock, return_value=(1, 16, 1)):
-        assert "auth_dbname" not in _manager().config_text
+        assert "auth_dbname" not in _manager().get_config_text(20)
 
 
 def test_config_keeps_a_remote_host() -> None:
-    assert "* = host=db.example.com port=5450\n" in _manager(host="db.example.com").config_text
+    assert "* = host=db.example.com port=5450\n" in _manager(host="db.example.com").get_config_text(20)
 
 
 def test_auth_file_quotes_the_admin_password() -> None:
@@ -102,9 +106,9 @@ def test_unit_requires_only_pilots_own_postgres() -> None:
 def test_provision_writes_private_files_and_starts() -> None:
     manager = _manager()
 
-    restart, start = _provision(manager)
+    restart, start, _ = _provision(manager)
 
-    assert manager.config_path.read_text() == manager.config_text
+    assert manager.config_path.read_text() == manager.get_config_text(20)
     assert manager.auth_file_path.stat().st_mode & 0o777 == 0o600
     assert manager.listen_port == 6450
     restart.assert_not_called()
@@ -115,12 +119,29 @@ def test_provision_restarts_only_on_a_changed_config() -> None:
     manager = _manager()
     _provision(manager)
 
-    restart, _ = _provision(manager, running=True)
+    restart, _, _ = _provision(manager, running=True)
     restart.assert_not_called()
 
     manager.config.pgbouncer_port = 6460
-    restart, _ = _provision(manager, running=True)
+    restart, _, _ = _provision(manager, running=True)
     restart.assert_called_once()
+
+
+def test_a_new_pool_size_reloads_without_a_restart() -> None:
+    manager = _manager()
+    _provision(manager)
+
+    restart, _, control = _provision(manager, running=True, pool_size=8)
+
+    restart.assert_not_called()
+    control.assert_called_once_with("reload")
+    assert "default_pool_size = 8\n" in manager.config_path.read_text()
+
+
+@pytest.mark.parametrize(("sites", "pool_size"), [(0, 80), (1, 80), (10, 8), (40, 2), (100, 2)])
+def test_sites_share_the_connections_postgres_allows(sites: int, pool_size: int) -> None:
+    with patch.object(PostgresManager, "max_connections", new_callable=PropertyMock, return_value=100):
+        assert _manager().get_pool_size(sites) == pool_size
 
 
 def test_provision_refuses_a_port_another_service_holds() -> None:
@@ -133,7 +154,7 @@ def test_provision_refuses_macos() -> None:
         patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=True),
         pytest.raises(DatabaseError, match="Linux"),
     ):
-        _manager().provision()
+        _manager().provision(20)
 
 
 def test_provision_needs_the_admin_password() -> None:
@@ -143,7 +164,7 @@ def test_provision_needs_the_admin_password() -> None:
         patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=False),
         pytest.raises(DatabaseError, match="root_password"),
     ):
-        manager.provision()
+        manager.provision(20)
 
 
 def test_sites_use_pgbouncer_only_once_it_is_set_up() -> None:
@@ -226,3 +247,16 @@ def test_no_site_moves_when_pgbouncer_refuses_a_login(tmp_path: Path) -> None:
         BenchProduction(bench).setup_pgbouncer()
 
     assert _address(site) == ("localhost", 5450)
+
+
+def test_pools_shrink_when_a_site_is_added(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+    _site(bench, "a.local", "127.0.0.1", 6450)
+    _provision(_manager(), pool_size=80)
+    _site(bench, "b.local", "127.0.0.1", 6450)
+
+    with _host(running=True):
+        bench.resize_pgbouncer_pools()
+
+    assert "default_pool_size = 40\n" in PgBouncerManager(bench.config.postgres).config_path.read_text()
