@@ -343,7 +343,7 @@ database_packages
         tmp_path,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["postgresql", "postgresql-libs", "pkgconf", "redis"]
+    assert result.stdout.splitlines() == ["postgresql", "postgresql-libs", "pgbouncer", "pkgconf", "redis"]
 
 
 # --ci drops the database servers (init installs what the bench manages),
