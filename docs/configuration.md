@@ -285,6 +285,8 @@ On a host with less than 1 GB of memory, such as a 1 GB VM that shows 956 MB, Ma
 
 `mariadb.memory_share` is the share of host memory that Pilot's MariaDB may use, from 0.2 to 0.8 (default 0.5); the benches keep the rest. Settings, Database, Memory split changes it for every bench of the host and re-sizes the running server. Selecting a split clears manual service-limit overrides. When the new limits apply, Pilot saves them in both the main unit and its memory drop-in so they survive a reboot with unchanged RAM. A deferred shrink keeps the previous saved limits until it can apply safely. A larger buffer pool than the running server allows takes effect at the next MariaDB start.
 
+On Linux, Pilot sizes its PostgreSQL from host memory when it sets the server up: PostgreSQL gets half the host's RAM, `shared_buffers` takes half of that (128 MB to 8 GB), `effective_cache_size` is the whole half, and `max_connections` fills the rest at about 10 MB for each warm connection (100 to 300). An 8 GB host gets 2 GB of `shared_buffers` and 200 connections. Pilot writes these to `pilot-memory.conf` in PostgreSQL's config folder and includes it last from `postgresql.conf`, so it wins over earlier lines. An upgrade patch writes the file on existing hosts and restarts nothing; the settings apply at the next PostgreSQL restart. An `existing` server is not changed.
+
 The domain provider controls the edge route for each hostname. Its route policy gives Pilot the public scheme, origin scheme, and client IP source.
 
 Pilot configures PROXY protocol v2 when an HTTPS origin needs it. See [Per-domain TLS](#per-domain-tls).
