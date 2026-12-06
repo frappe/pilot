@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import PropertyMock, patch
 
@@ -8,7 +9,8 @@ import pytest
 
 from pilot.config import PostgresConfig
 from pilot.core.bench.config_files import BenchConfigFiles
-from pilot.exceptions import DatabaseError
+from pilot.core.bench.production import BenchProduction
+from pilot.exceptions import BenchError, DatabaseError
 from pilot.managers.database import PgBouncerManager, PostgresManager
 from pilot.managers.processes.systemd import SystemdProcessManager
 from tests.pilot.commands.test_commands import make_bench
@@ -16,68 +18,88 @@ from tests.pilot.commands.test_commands import make_bench
 MODULE = "pilot.managers.database.pgbouncer"
 
 
-def _manager(tmp_path: Path, **kwargs) -> PgBouncerManager:
-    config = PostgresConfig(port=5450, root_password="secret", pgbouncer=True, **kwargs)
-    manager = PgBouncerManager(config)
-    patch.object(
-        PgBouncerManager, "state_dir", new_callable=PropertyMock, return_value=tmp_path / "pgbouncer"
-    ).start()
-    patch.object(
-        PgBouncerManager, "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path / "units"
-    ).start()
-    return manager
-
-
 @pytest.fixture(autouse=True)
-def _stop_patches():
-    yield
-    patch.stopall()
+def pgbouncer_dirs(tmp_path: Path):
+    with (
+        patch.object(
+            PgBouncerManager, "state_dir", new_callable=PropertyMock, return_value=tmp_path / "pgbouncer"
+        ),
+        patch.object(
+            PgBouncerManager, "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path / "units"
+        ),
+    ):
+        yield
 
 
-def _provision(manager: PgBouncerManager, running: bool = False):
+def _manager(**kwargs) -> PgBouncerManager:
+    return PgBouncerManager(PostgresConfig(port=5450, root_password="secret", pgbouncer=True, **kwargs))
+
+
+@contextmanager
+def _host(running: bool = False, port_in_use: bool = False, login: bool = True):
+    """A Linux host where PgBouncer installs and starts without running it."""
     with (
         patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=False),
-        patch.object(manager, "install"),
-        patch.object(manager, "is_running", return_value=running),
-        patch.object(manager, "restart") as restart,
-        patch.object(manager, "enable_and_start") as start,
-        patch.object(manager, "_wait_until_reachable"),
+        patch.object(PgBouncerManager, "install"),
+        patch.object(PgBouncerManager, "is_reachable", return_value=port_in_use),
+        patch.object(PgBouncerManager, "is_running", return_value=running),
+        patch.object(PgBouncerManager, "restart") as restart,
+        patch.object(PgBouncerManager, "enable_and_start") as start,
+        patch.object(PgBouncerManager, "_wait_until_reachable"),
+        patch.object(PgBouncerManager, "is_login_accepted", return_value=login),
         patch(f"{MODULE}.run_command"),
+        patch("pilot.core.server.Server.bench_paths", new_callable=PropertyMock, return_value=[]),
     ):
+        yield restart, start
+
+
+def _provision(manager: PgBouncerManager, running: bool = False, port_in_use: bool = False):
+    with _host(running, port_in_use) as (restart, start):
         manager.provision()
     return restart, start
 
 
-def test_config_sends_every_database_to_the_server(tmp_path: Path) -> None:
-    text = _manager(tmp_path, pgbouncer_port=6451).config_text
+def test_config_sends_every_database_to_the_server_over_ipv4() -> None:
+    text = _manager(pgbouncer_port=6451).config_text
 
-    assert "* = host=localhost port=5450\n" in text
+    assert "* = host=127.0.0.1 port=5450\n" in text
     assert "listen_port = 6451\n" in text
     assert "pool_mode = session\n" in text
     assert "auth_user = postgres\n" in text
+    assert "FROM pg_catalog.pg_authid WHERE rolname = $1 AND rolcanlogin" in text
+    assert "WHEN rolvaliduntil < now() THEN NULL" in text
 
 
-def test_auth_file_quotes_the_admin_password(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
+def test_config_keeps_a_remote_host() -> None:
+    assert "* = host=db.example.com port=5450\n" in _manager(host="db.example.com").config_text
+
+
+def test_auth_file_quotes_the_admin_password() -> None:
+    manager = _manager()
     manager.config.root_password = 'pa"ss'
 
     assert manager.auth_file_text == '"postgres" "pa""ss"\n'
 
 
-def test_provision_writes_private_files_and_starts(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
+def test_unit_requires_only_pilots_own_postgres() -> None:
+    assert "Requires=pilot-postgres.service\n" in _manager().unit_text
+    assert "pilot-postgres" not in _manager(existing=True).unit_text
+
+
+def test_provision_writes_private_files_and_starts() -> None:
+    manager = _manager()
 
     restart, start = _provision(manager)
 
     assert manager.config_path.read_text() == manager.config_text
     assert manager.auth_file_path.stat().st_mode & 0o777 == 0o600
-    assert "After=pilot-postgres.service\n" in manager.unit_path.read_text()
+    assert manager.listen_port == 6450
     restart.assert_not_called()
     start.assert_called_once()
 
 
-def test_provision_restarts_only_on_a_changed_config(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
+def test_provision_restarts_only_on_a_changed_config() -> None:
+    manager = _manager()
     _provision(manager)
 
     restart, _ = _provision(manager, running=True)
@@ -88,16 +110,21 @@ def test_provision_restarts_only_on_a_changed_config(tmp_path: Path) -> None:
     restart.assert_called_once()
 
 
-def test_provision_refuses_macos(tmp_path: Path) -> None:
+def test_provision_refuses_a_port_another_service_holds() -> None:
+    with pytest.raises(DatabaseError, match="in use"):
+        _provision(_manager(), port_in_use=True)
+
+
+def test_provision_refuses_macos() -> None:
     with (
         patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=True),
         pytest.raises(DatabaseError, match="Linux"),
     ):
-        _manager(tmp_path).provision()
+        _manager().provision()
 
 
-def test_provision_needs_the_admin_password(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
+def test_provision_needs_the_admin_password() -> None:
+    manager = _manager()
     manager.config.root_password = ""
     with (
         patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=False),
@@ -106,25 +133,31 @@ def test_provision_needs_the_admin_password(tmp_path: Path) -> None:
         manager.provision()
 
 
-@pytest.mark.parametrize(("enabled", "address"), [(True, ("127.0.0.1", 6450)), (False, ("localhost", 5450))])
-def test_sites_use_pgbouncer_only_when_it_is_on(enabled: bool, address: tuple[str, int]) -> None:
-    manager = PostgresManager(PostgresConfig(port=5450, pgbouncer=enabled))
+def test_sites_use_pgbouncer_only_once_it_is_set_up() -> None:
+    manager = PostgresManager(PostgresConfig(port=5450, pgbouncer=True))
+    assert manager.site_address == ("localhost", 5450)
 
-    assert manager.site_address == address
+    _provision(_manager())
+    assert manager.site_address == ("127.0.0.1", 6450)
+
+    manager.config.pgbouncer = False
+    assert manager.site_address == ("localhost", 5450)
 
 
-def test_web_unit_waits_for_pgbouncer(tmp_path: Path) -> None:
+def test_web_unit_waits_for_pgbouncer_once_it_is_set_up(tmp_path: Path) -> None:
     bench = make_bench(tmp_path)
     bench.config.db_type = "postgres"
     bench.config.postgres.pgbouncer = True
+    assert SystemdProcessManager(bench).database_service == "pilot-postgres.service"
 
+    _provision(_manager())
     assert SystemdProcessManager(bench).database_service == "pilot-pgbouncer.service"
 
 
 def _site(bench, name: str, host: str, port: int) -> Path:
     path = bench.sites_path / name / "site_config.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"db_name": name, "db_host": host, "db_port": port}))
+    path.write_text(json.dumps({"db_name": name, "db_password": "pw", "db_host": host, "db_port": port}))
     return path
 
 
@@ -133,18 +166,50 @@ def _address(path: Path) -> tuple[str, int]:
     return config["db_host"], config["db_port"]
 
 
-def test_sites_move_between_the_server_and_pgbouncer(tmp_path: Path) -> None:
+def _postgres_bench(tmp_path: Path):
     bench = make_bench(tmp_path)
     bench.config.db_type = "postgres"
     bench.config.postgres.port = 5450
+    bench.config.postgres.root_password = "secret"
+    return bench
+
+
+def test_sites_move_between_the_server_and_pgbouncer(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
     managed = _site(bench, "a.local", "localhost", 5450)
     other = _site(bench, "b.local", "db.example.com", 5432)
+    _provision(_manager())
 
     bench.config.postgres.pgbouncer = True
-    BenchConfigFiles(bench).set_postgres_site_addresses()
+    with _host():
+        BenchConfigFiles(bench).set_postgres_site_addresses()
     assert _address(managed) == ("127.0.0.1", 6450)
     assert _address(other) == ("db.example.com", 5432)
 
     bench.config.postgres.pgbouncer = False
     BenchConfigFiles(bench).set_postgres_site_addresses()
     assert _address(managed) == ("localhost", 5450)
+
+
+def test_setup_moves_sites_off_the_previous_pgbouncer_port(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+    _provision(_manager())
+    site = _site(bench, "a.local", "127.0.0.1", 6450)
+
+    bench.config.postgres.pgbouncer_port = 6460
+    with _host():
+        BenchProduction(bench).setup_pgbouncer()
+
+    assert _address(site) == ("127.0.0.1", 6460)
+
+
+def test_no_site_moves_when_pgbouncer_refuses_a_login(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+    site = _site(bench, "a.local", "localhost", 5450)
+
+    with _host(login=False), pytest.raises(BenchError, match=r"a\.local"):
+        BenchProduction(bench).setup_pgbouncer()
+
+    assert _address(site) == ("localhost", 5450)
