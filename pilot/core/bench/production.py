@@ -97,6 +97,17 @@ class BenchProduction:
             name = self.bench.config.name
             raise BenchError(f"Bench '{name}' is running. Stop it with 'pilot -b {name} stop', then retry.")
 
+    def setup_pgbouncer(self) -> None:
+        """Start PgBouncer when `postgres.pgbouncer` is on, then point the sites at it or back at the server."""
+        if self.bench.config.db_type != "postgres":
+            return
+        from pilot.core.bench.config_files import BenchConfigFiles
+        from pilot.managers.database import PgBouncerManager
+
+        if self.bench.config.postgres.pgbouncer:
+            PgBouncerManager(self.bench.config.postgres).provision()
+        BenchConfigFiles(self.bench).set_postgres_site_addresses()
+
     def setup_nginx(self, on_progress: Callable[[str], None]) -> None:
         """Write, install and reload the nginx config."""
         from pilot.exceptions import ConfigError

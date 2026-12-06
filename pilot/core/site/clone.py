@@ -181,6 +181,10 @@ class SiteClone:
             from pilot.managers.database import MariaDBManager
 
             config["db_host"] = MariaDBManager(settings).site_host
+        else:
+            from pilot.managers.database import PostgresManager
+
+            config["db_host"], config["db_port"] = PostgresManager(settings).site_address
         return config
 
     def copy_files(self, site) -> None:

@@ -305,20 +305,20 @@ database_packages() {
                 # virtualenv compiles client libraries against the headers.
                 missing_packages mariadb-client libmariadb-dev postgresql-client libpq-dev pkg-config redis-server
             else
-                missing_packages mariadb-server mariadb-client libmariadb-dev postgresql postgresql-client libpq-dev pkg-config redis-server
+                missing_packages mariadb-server mariadb-client libmariadb-dev postgresql postgresql-client pgbouncer libpq-dev pkg-config redis-server
             fi ;;
         fedora)
             # Fedora 41+ ships valkey in place of redis (the alias the runtime resolves).
             if [ -n "$CI_MODE" ]; then
                 missing_packages mariadb mariadb-connector-c-devel postgresql libpq-devel pkgconf-pkg-config valkey
             else
-                missing_packages mariadb-server mariadb mariadb-connector-c-devel postgresql-server postgresql libpq-devel pkgconf-pkg-config valkey
+                missing_packages mariadb-server mariadb mariadb-connector-c-devel postgresql-server postgresql pgbouncer libpq-devel pkgconf-pkg-config valkey
             fi ;;
         arch)
             if [ -n "$CI_MODE" ]; then
                 missing_packages mariadb-clients mariadb-libs postgresql-libs pkgconf redis
             else
-                missing_packages mariadb mariadb-clients mariadb-libs postgresql postgresql-libs pkgconf redis
+                missing_packages mariadb mariadb-clients mariadb-libs postgresql postgresql-libs pgbouncer pkgconf redis
             fi ;;
     esac
 }

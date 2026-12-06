@@ -215,6 +215,8 @@ port = 5432
 admin_user = "postgres"
 root_password = ""
 existing = false
+pgbouncer = false
+pgbouncer_port = 6450
 
 [letsencrypt]
 email = "ops@example.com"
@@ -264,6 +266,8 @@ events = ["site_down", "task_failed"]
 [frappe_cloud]
 url = "https://cloud.frappe.io"
 ```
+
+`postgres.pgbouncer = true` puts a host-wide PgBouncer in session mode between the sites and PostgreSQL, on Linux only. PostgreSQL starts one process for each connection, and Frappe connects once for each request, so without a pool every request waits for a new server process with cold caches. PgBouncer keeps those connections open between requests. It runs as the `pilot-pgbouncer.service` user unit, listens on `127.0.0.1:<pgbouncer_port>`, and checks site passwords with `auth_query` as `postgres.admin_user`, so it needs `postgres.root_password`. `pilot init` and `pilot setup production` start it and point each site whose `db_host` and `db_port` are the server's address at PgBouncer. With the setting off, `pilot setup production` points those sites back at the server. Sites with any other address keep it.
 
 Shared tables are MariaDB, Postgres, Let's Encrypt, Central, the edge proxy, telemetry, resource limits, webhook endpoints, Frappe Cloud, and the admin JWKS issuer. A bench exposes these values through its own `BenchConfig`; the model merges shared values on read and writes them back to the common file.
 

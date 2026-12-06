@@ -55,6 +55,13 @@ class PostgresManager(UserOwnedDBManager):
         # we actually own so both the server and psql can use it.
         return self.state_dir / "run"
 
+    @property
+    def site_address(self) -> tuple[str, int]:
+        """Where sites connect: the local PgBouncer when `pgbouncer` is on, else the server."""
+        if self.config.pgbouncer:
+            return "127.0.0.1", self.config.pgbouncer_port
+        return self.config.host, self.config.port
+
     def is_installed(self) -> bool:
         """Whether PostgreSQL is installed."""
         return bool(

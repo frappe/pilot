@@ -141,6 +141,20 @@ class BenchConfigFiles:
         config["db_host"] = "127.0.0.1"
         config["db_port"] = mariadb.port
 
+    def set_postgres_site_addresses(self) -> None:
+        """Point each site on Pilot's PostgreSQL at PgBouncer or at the server, as `postgres.pgbouncer` says.
+        A site set to any other address keeps it."""
+        from pilot.managers.database import PostgresManager
+
+        postgres = self.bench.config.postgres
+        target = PostgresManager(postgres).site_address
+        managed = {(postgres.host, postgres.port), ("127.0.0.1", postgres.pgbouncer_port)}
+        for site in self.bench.sites():
+            config = site.config_file.read()
+            address = (config.get("db_host"), int(config.get("db_port") or 0))
+            if address in managed and address != target:
+                site.config_file.set_values({"db_host": target[0], "db_port": target[1]})
+
     def set_worker_queues(self, config: dict) -> None:
         """Frappe rejects a queue missing from `workers` and reads each queue's job timeout there.
         Queues no worker group lists are left alone."""

@@ -106,7 +106,11 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
     @property
     def database_service(self) -> str:
         """The managed database unit the web process needs, or empty when the database is external."""
+        from pilot.managers.database import PgBouncerManager
+
         database = self.bench.config.db_type
+        if database == "postgres" and self.bench.config.postgres.pgbouncer:
+            return PgBouncerManager(self.bench.config.postgres).unit_path.name
         if database not in {"mariadb", "postgres"} or getattr(self.bench.config, database).existing:
             return ""
         return f"pilot-{database}.service"
