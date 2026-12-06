@@ -1013,18 +1013,6 @@ class MariaDBManager(UserOwnedDBManager):
         except (pymysql.Error, OSError):
             return False
 
-    def _total_memory_mb(self) -> int:
-        """The host memory in MB."""
-        try:
-            pages = os.sysconf("SC_PHYS_PAGES")
-            page_size = os.sysconf("SC_PAGE_SIZE")
-        except (OSError, ValueError) as exc:
-            raise DatabaseError("Could not detect total system memory for MariaDB sizing.") from exc
-        total_memory_mb = pages * page_size // (1024 * 1024)
-        if total_memory_mb <= 0:
-            raise DatabaseError("Could not detect total system memory for MariaDB sizing.")
-        return total_memory_mb
-
     def _install_unit(
         self, sizing: MariaDBMemorySizing, *, preserve_swap_limit: bool = False, reload_manager: bool = True
     ) -> None:

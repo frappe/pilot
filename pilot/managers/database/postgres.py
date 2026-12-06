@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from pilot.config import PostgresConfig
+from pilot.core.postgres_memory import calculate_postgres_memory
 from pilot.exceptions import DatabaseError
 from pilot.internal.command import run_command
 from pilot.managers.database.base import UserOwnedDBManager
@@ -118,6 +119,7 @@ class PostgresManager(UserOwnedDBManager):
             # No --username: the bootstrap superuser is the bench OS user.
             run_command([self._server_binary("initdb"), "-D", str(self.data_dir)])
             self._move_generated_config_into_config_dir()
+            self.write_memory_sizing()
             self._install_unit()
         self.enable_and_start()
 
@@ -135,6 +137,22 @@ class PostgresManager(UserOwnedDBManager):
             + f"\nhba_file = '{self.config_dir / 'pg_hba.conf'}'\n"
             + f"ident_file = '{self.config_dir / 'pg_ident.conf'}'\n"
         )
+
+    @property
+    def memory_sizing_path(self) -> Path:
+        """The settings Pilot sizes from host memory."""
+        return self.config_dir / "pilot-memory.conf"
+
+    def write_memory_sizing(self) -> None:
+        """Size shared_buffers, effective_cache_size and max_connections from host memory, and include them
+        last in postgresql.conf so they win. PostgreSQL reads them at its next start."""
+        sizing = calculate_postgres_memory(self._total_memory_mb())
+        self.memory_sizing_path.write_text(sizing.config_text)
+        postgresql_conf = self.config_dir / "postgresql.conf"
+        include = f"include '{self.memory_sizing_path}'"
+        text = postgresql_conf.read_text()
+        if include not in text.splitlines():
+            postgresql_conf.write_text(f"{text.rstrip()}\n{include}\n")
 
     def _ensure_port_available(self) -> None:
         """Fail if an unowned process is already listening on the configured port."""
