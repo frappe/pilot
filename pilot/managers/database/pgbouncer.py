@@ -25,6 +25,8 @@ class PgBouncerManager(UserOwnedDBManager):
     _UNIT_NAME = "pilot-pgbouncer.service"
     _DISPLAY_NAME = "PgBouncer"
     _SYSTEM_PACKAGE = "pgbouncer"
+    RESERVED_CONNECTIONS = 20
+    MINIMUM_POOL_SIZE = 2
     config: PostgresConfig
 
     def __init__(self, config: PostgresConfig) -> None:
@@ -87,30 +89,47 @@ class PgBouncerManager(UserOwnedDBManager):
             return False
         return result.returncode == 0
 
-    def provision(self) -> None:
-        """Write the config and unit, then start PgBouncer. A changed config restarts it."""
+    def get_pool_size(self, site_count: int) -> int:
+        """Each site's share of the connections PostgreSQL allows, keeping some for admin work and backups.
+        Below the floor, many sites can again ask for more than the server allows."""
+        from pilot.managers.database.postgres import PostgresManager
+
+        budget = PostgresManager(self.config).max_connections - self.RESERVED_CONNECTIONS
+        return max(self.MINIMUM_POOL_SIZE, budget // max(site_count, 1))
+
+    def provision(self, pool_size: int) -> None:
+        """Write the config and unit, then start PgBouncer. A new port or unit restarts it; other changes reload it,
+        which keeps open connections."""
+        is_moving = self.listen_port != self.config.pgbouncer_port
+        self._ensure_it_can_run(is_moving)
+        self.install()
+        PrivateDirectory(self.state_dir).create(parents=True)
+        is_unit_changed = self._write(self.unit_path, self.unit_text)
+        is_config_changed = self._write(self.auth_file_path, self.auth_file_text)
+        is_config_changed = (
+            self._write(self.config_path, self.get_config_text(pool_size)) or is_config_changed
+        )
+        if is_unit_changed:
+            run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
+        if self.is_running() and (is_unit_changed or is_moving):
+            self.restart()
+        elif self.is_running() and is_config_changed:
+            self._control("reload")
+        self.enable_and_start()
+        self._wait_until_reachable()
+
+    def _ensure_it_can_run(self, is_moving: bool) -> None:
+        """Fail before writing anything when PgBouncer cannot run here."""
         if HostPlatform().is_macos:
             raise DatabaseError("PgBouncer runs only on Linux. Set postgres.pgbouncer to false.")
         if not self.config.root_password:
             raise DatabaseError("PgBouncer needs postgres.root_password to look up site passwords.")
-        self.install()
-        if self.listen_port != self.config.pgbouncer_port and self.is_reachable():
+        if is_moving and self.is_reachable():
             raise DatabaseError(
                 f"Port {self.config.pgbouncer_port} is in use. Set postgres.pgbouncer_port to a free port."
             )
-        PrivateDirectory(self.state_dir).create(parents=True)
-        changed = self._write(self.auth_file_path, self.auth_file_text)
-        changed = self._write(self.config_path, self.config_text) or changed
-        changed = self._write(self.unit_path, self.unit_text) or changed
-        if changed:
-            run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
-            if self.is_running():
-                self.restart()
-        self.enable_and_start()
-        self._wait_until_reachable()
 
-    @property
-    def config_text(self) -> str:
+    def get_config_text(self, pool_size: int) -> str:
         """pgbouncer.ini: every database goes to the PostgreSQL server."""
         return (
             "[databases]\n"
@@ -127,7 +146,7 @@ class PgBouncerManager(UserOwnedDBManager):
             f"{self.auth_database_line}"
             "pool_mode = session\n"
             "max_client_conn = 1000\n"
-            "default_pool_size = 20\n"
+            f"default_pool_size = {pool_size}\n"
             "server_idle_timeout = 10\n"
             "server_login_retry = 1\n"
         )
