@@ -368,6 +368,29 @@ def test_rebuild_preserves_open_tabs_and_retires_older_bundles(tmp_path: Path) -
     assert not (tmp_path / ".previous-bundles/building/assets/gameplan").exists()
 
 
+def test_declared_spa_chunks_survive_one_rebuild(tmp_path: Path) -> None:
+    builder = make_builder()
+    builder.bench.sites_path = tmp_path / "sites"
+    builder.bench.config.production.enabled = True
+    app = make_app(tmp_path / "apps/gameplan")
+    public = app.path / "gameplan/public"
+    chunks = public / "frontend/assets"
+    chunks.mkdir(parents=True)
+    (app.path / "pyproject.toml").write_text(
+        '[tool.bench.assets]\nbuild_dir = "./ui"\nout_dir = "../gameplan/public/frontend"\n'
+    )
+    names = {"AccountView-myH9uT5u.js", "index-C_7-Uw59.css"}
+    for name in names | {"sw.js", "index-C_7-Uw59.css.map"}:
+        (chunks / name).write_text(name)
+    snapshot = tmp_path / ".previous-bundles/assets/gameplan/frontend/assets"
+    with builder.keeping_previous_bundles(app):
+        shutil.rmtree(chunks)
+        assert {p.read_text() for p in snapshot.iterdir()} == names
+    assert {p.name for p in snapshot.iterdir()} == names
+    with builder.keeping_previous_bundles(app):
+        assert not snapshot.exists()
+
+
 @pytest.mark.parametrize("route", ["source", "prebuilt", "whole-bench"])
 def test_island_builds_keep_the_previous_entry_chunks_and_media(tmp_path: Path, route: str) -> None:
     builder = make_builder()
@@ -376,6 +399,7 @@ def test_island_builds_keep_the_previous_entry_chunks_and_media(tmp_path: Path, 
     builder.bench.apps_path = tmp_path / "apps"
     app = make_app(builder.bench.apps_path / "gameplan")
     frappe = make_app(builder.bench.apps_path / "frappe", "frappe")
+    builder.bench.app.return_value = frappe
     builder.bench.apps.return_value = [app, frappe]
     builder.page_island_script.parent.mkdir(parents=True)
     builder.page_island_script.touch()
@@ -487,6 +511,44 @@ def test_a_production_build_requires_a_working_nginx_fallback(tmp_path: Path) ->
         compile_assets.assert_not_called()
 
 
+def test_a_production_build_publishes_new_asset_locations_to_nginx(tmp_path: Path) -> None:
+    builder = make_builder()
+    builder.bench.sites_path = tmp_path / "sites"
+    builder.bench.config.production.enabled = True
+    app = make_app(tmp_path / "apps" / "helpdesk", "helpdesk")
+    app.has_source_changes = True
+    events = []
+
+    with (
+        patch.object(builder, "prepare_asset_fallback"),
+        patch.object(builder, "build_app_from_source", side_effect=lambda app: events.append("build")),
+        patch(
+            "pilot.managers.nginx.NginxManager.reload_for_asset_change",
+            side_effect=lambda: events.append("nginx"),
+        ),
+    ):
+        builder.build_assets_for_app(app)
+
+    assert events == ["build", "nginx"]
+
+
+def test_a_failed_build_leaves_nginx_alone(tmp_path: Path) -> None:
+    builder = make_builder()
+    builder.bench.sites_path = tmp_path / "sites"
+    builder.bench.config.production.enabled = True
+    app = make_app(tmp_path / "apps" / "helpdesk", "helpdesk")
+    app.has_source_changes = True
+
+    with (
+        patch.object(builder, "prepare_asset_fallback"),
+        patch.object(builder, "build_app_from_source", side_effect=BenchError("build failed")),
+        patch("pilot.managers.nginx.NginxManager.reload_for_asset_change") as reload_nginx,
+    ):
+        with pytest.raises(BenchError, match="build failed"):
+            builder.build_assets_for_app(app)
+        reload_nginx.assert_not_called()
+
+
 def test_retry_keeps_the_manifest_generations_island_dependencies(tmp_path: Path) -> None:
     builder = make_builder()
     builder.bench.sites_path = tmp_path / "sites"
@@ -558,13 +620,13 @@ def test_failed_build_keeps_priority_over_partial_live_file_until_retry(tmp_path
     snapshot = tmp_path / ".previous-bundles" / url.lstrip("/")
     with (
         pytest.raises(BenchError, match="interrupted"),
-        builder.keeping_previous_bundles("gameplan", app.path),
+        builder.keeping_previous_bundles(app),
     ):
         live.write_bytes(b"")
         raise BenchError("interrupted")
 
     assert priority.read_bytes() == b"complete"
-    with builder.keeping_previous_bundles("gameplan", app.path):
+    with builder.keeping_previous_bundles(app):
         assert priority.read_bytes() == snapshot.read_bytes() == b"complete"
         live.write_bytes(b"rebuilt")
     assert not priority.exists()
@@ -581,14 +643,14 @@ def test_second_build_can_publish_snapshots_without_directory_exchange(tmp_path:
     live = app.path / "gameplan/public/dist/js/desk.bundle.AAAAAAAA.js"
     live.parent.mkdir(parents=True)
     live.write_text("original")
-    with builder.keeping_previous_bundles("gameplan", app.path):
+    with builder.keeping_previous_bundles(app):
         live.write_text("next")
 
     with (
         patch(
             "pilot.managers.python_assets.exchange_paths", side_effect=OSError(errno.ENOTSUP, "unsupported")
         ),
-        builder.keeping_previous_bundles("gameplan", app.path),
+        builder.keeping_previous_bundles(app),
     ):
         fallback = tmp_path / ".previous-bundles/assets/gameplan/dist/js" / live.name
         assert fallback.read_text() == "next"

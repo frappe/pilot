@@ -39,12 +39,13 @@ def asset_build_dirs(app: App) -> list[str]:
     return [build_dir for build_dir in build_dirs if build_dir != "." and not build_dir.startswith("..")]
 
 
-def build_output_paths(app: App) -> list[str]:
+def build_output_paths(app: App, *, include_html: bool = True) -> list[str]:
     """Paths from `[tool.bench.assets]` that the asset build rewrites, relative to the app root."""
+    keys = ("out_dir", "index_html_path") if include_html else ("out_dir",)
     paths = []
     for spa in _asset_tables(app):
         build_dir = _build_dir(spa)
-        for key in ("out_dir", "index_html_path"):
+        for key in keys:
             if path := str(spa.get(key, "")):
                 # Vite-style "../" paths are relative to build_dir, others to the app root.
                 base = build_dir if path.startswith("../") else "."

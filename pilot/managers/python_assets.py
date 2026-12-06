@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.core.app.node_packages import NodePackages, get_app_packages
+from pilot.core.app.prebuilt_assets import build_output_paths
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.atomic_file import atomic_write_private_text, exchange_paths, exclusive_file_lock
 from pilot.internal.command import run_command
@@ -61,6 +62,7 @@ def read_json_object(path: Path) -> dict:
 
 
 class PythonAssetBuilder:
+    spa_chunk_re = re.compile(r"[-.][a-zA-Z0-9_-]{8}\.(?:js|css)$")
     bundle_re = re.compile(r"^(.+)\.bundle\.[A-Z0-9]{8}\.(js|css)$")
 
     def __init__(self, manager: "PythonEnvManager") -> None:
@@ -82,13 +84,16 @@ class PythonAssetBuilder:
         limit_mb = build_memory_limit_mb(self.bench.config.build.memory_limit_mb) if can_read_memory() else 0
         capped = bool(limit_mb) and can_cap_memory()
         command = argv[0]
+        swap_mb = 0
         if capped:
             swap_mb = build_swap_limit_mb()
             argv = memory_capped(argv, limit_mb, swap_mb)
         else:
             logging.warning("Memory control unavailable here, so this build runs uncapped.")
 
-        kwargs["env"] = self.get_build_env(kwargs.get("env") or {}, limit_mb)
+        # The scope lets the build swap past its RAM cap, so the heap may grow there too: on a
+        # small host a large frontend then finishes slowly instead of failing at the RAM cap.
+        kwargs["env"] = self.get_build_env(kwargs.get("env") or {}, limit_mb + swap_mb)
         try:
             run_command(argv, **kwargs)
         except CommandError as error:
@@ -119,11 +124,12 @@ class PythonAssetBuilder:
         with asset_build_lock(self.bench):
             self.prepare_asset_fallback()
             self.build_all_locked(self.bench.apps())
+            self.publish_asset_locations()
 
     def build_all_locked(self, apps: list["App"]) -> None:
         with contextlib.ExitStack() as stack:
             for app in apps:
-                stack.enter_context(self.keeping_previous_bundles(app.module_name, app.path))
+                stack.enter_context(self.keeping_previous_bundles(app))
             self.repair_local_asset_maps()
             for app in apps:
                 for packages in get_app_packages(app.path, self.frontend_dirs(app)):
@@ -144,18 +150,19 @@ class PythonAssetBuilder:
                 # The full rebuild already produced assets for every app.
                 self.build_all_locked(self.bench.apps())
                 yield False
-                return
-            frappe_in_batch = any(app.module_name == "frappe" for app in apps)
-            if apps and not frappe_in_batch and self.page_island_script.is_file() is True:
-                stack.enter_context(
-                    self.keeping_previous_bundles(
-                        "frappe", self.bench.apps_path / "frappe", islands_only=True
+            else:
+                frappe_in_batch = any(app.module_name == "frappe" for app in apps)
+                if apps and not frappe_in_batch and self.page_island_script.is_file() is True:
+                    stack.enter_context(
+                        self.keeping_previous_bundles(
+                            self.bench.app("frappe"), islands_only=True
+                        )
                     )
-                )
-            for app in apps:
-                stack.enter_context(self.keeping_previous_bundles(app.module_name, app.path))
-            self.repair_local_asset_maps()
-            yield True
+                for app in apps:
+                    stack.enter_context(self.keeping_previous_bundles(app))
+                self.repair_local_asset_maps()
+                yield True
+            self.publish_asset_locations()
 
     def build_assets_for_app(self, app: "App", force: bool = False, skip_frontend: bool = False) -> None:
         """Build one app's assets, from cache, release or source."""
@@ -204,6 +211,19 @@ class PythonAssetBuilder:
         if self.bench.config.production.enabled is True:
             NginxManager(self.bench).prepare_asset_fallback()
 
+    def publish_asset_locations(self) -> None:
+        """Give nginx a location for each new app or public link, which a sandboxed bench serves only by its location."""
+        from pilot.managers.nginx import NginxManager
+
+        if self.bench.config.production.enabled is not True:
+            return
+        try:
+            NginxManager(self.bench).reload_for_asset_change()
+        except CommandError as error:
+            logging.warning(
+                "Assets of bench '%s' are built, but nginx did not reload: %s", self.bench.config.name, error
+            )
+
     def repair_local_asset_maps(self) -> None:
         """Ensure Frappe's compiler can read the manifests it merges into."""
         for name in ASSET_MANIFEST_NAMES:
@@ -229,20 +249,31 @@ class PythonAssetBuilder:
 
     @contextlib.contextmanager
     def keeping_previous_bundles(
-        self, name: str, app_path: Path, *, islands_only: bool = False
+        self, app: "App", *, islands_only: bool = False
     ) -> Iterator[None]:
         """Keep one outgoing generation available to nginx, including while live files are replaced."""
         if self.bench.config.production.enabled is not True:
             yield
             return
 
-        public = (app_path / name / "public").resolve()
+        name = app.module_name
+        public = (app.path / name / "public").resolve()
         root = previous_bundles_root(self.bench)
         app_snapshot = root / "assets" / name
         scope = PAGE_ISLAND_PATH if islands_only else Path()
         snapshot = app_snapshot / scope
         building = root / "building" / "assets" / name / scope
         outgoing = self.get_outgoing_bundles(name, public, islands_only=islands_only)
+        if not islands_only:
+            for output in build_output_paths(app, include_html=False):
+                directory = app.path.resolve() / output
+                if not directory.is_relative_to(public) or directory.resolve() != directory:
+                    continue
+                outgoing.update(
+                    path.relative_to(public)
+                    for path in directory.rglob("*")
+                    if self.spa_chunk_re.search(path.name) and path.is_file()
+                )
         # A failed build can leave a live file truncated at the same hashed URL.
         # Keep the protected bytes until a successful retry publishes its output.
         outgoing.update(scope / path.relative_to(building) for path in building.rglob("*") if path.is_file())
