@@ -53,6 +53,7 @@ class ProductionSetup:
             # Free the old manager's ports before the new one binds them: systemd binds
             # the admin socket during setup, before the workload starts.
             self._migrate_from(old_pm, on_progress)
+            self.bench.setup_pgbouncer()
             pm = self.bench.config.production.process_manager
             if pm == "systemd":
                 self._setup_systemd()
