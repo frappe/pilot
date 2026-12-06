@@ -222,13 +222,14 @@ class WorkerRegistry:
         self._workers: dict[Path, TaskWorker] = {}
         self._lock = threading.Lock()
         self._signals_installed = False
+        self._draining = False
 
     def start(self, bench_root: Path) -> TaskWorker:
         """The bench's worker, started if it is not already running."""
         key = Path(bench_root).resolve()
         with self._lock:
             current = self._workers.get(key)
-            if current is not None and current.is_alive():
+            if current is not None and (current.is_alive() or self._draining):
                 return current
             worker = TaskWorker(key)
             self._workers[key] = worker
@@ -245,11 +246,15 @@ class WorkerRegistry:
             if worker.is_alive():
                 worker.wake()
                 return True
+            if self._draining:
+                # The process is leaving: a worker started now would be killed with a task half started.
+                return False
         return self.start(key).is_alive()
 
     def request_drain(self) -> None:
-        """Ask every worker to drain."""
+        """Ask every worker to drain. A wake no longer starts a worker again."""
         with self._lock:
+            self._draining = True
             workers = list(self._workers.values())
         for worker in workers:
             worker.request_drain()

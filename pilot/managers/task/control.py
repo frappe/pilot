@@ -22,7 +22,8 @@ class TaskWorkerControl:
         worker_module.task_workers.wake(self._bench_root)
 
     def wake(self) -> None:
-        """Wake this process's worker. Without one, start the Admin, which runs the worker."""
+        """Wake this process's worker. Without one, ask the process manager to run the process that
+        runs the bench's worker: the Pilot daemon under systemd."""
         if worker_module.task_workers.wake(self._bench_root):
             return
 
