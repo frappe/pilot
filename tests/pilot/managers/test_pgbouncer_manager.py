@@ -27,6 +27,7 @@ def pgbouncer_dirs(tmp_path: Path):
         patch.object(
             PgBouncerManager, "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path / "units"
         ),
+        patch.object(PgBouncerManager, "version", new_callable=PropertyMock, return_value=(1, 22, 0)),
     ):
         yield
 
@@ -68,6 +69,18 @@ def test_config_sends_every_database_to_the_server_over_ipv4() -> None:
     assert "auth_user = postgres\n" in text
     assert "FROM pg_catalog.pg_authid WHERE rolname = $1 AND rolcanlogin" in text
     assert "WHEN rolvaliduntil < now() THEN NULL" in text
+
+
+def test_config_shares_one_auth_pool_and_retries_logins_quickly() -> None:
+    text = _manager().config_text
+
+    assert "auth_dbname = postgres\n" in text
+    assert "server_login_retry = 1\n" in text
+
+
+def test_config_leaves_out_auth_dbname_before_pgbouncer_1_19() -> None:
+    with patch.object(PgBouncerManager, "version", new_callable=PropertyMock, return_value=(1, 16, 1)):
+        assert "auth_dbname" not in _manager().config_text
 
 
 def test_config_keeps_a_remote_host() -> None:
