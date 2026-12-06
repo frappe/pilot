@@ -124,11 +124,30 @@ class PgBouncerManager(UserOwnedDBManager):
             f"auth_user = {self.config.admin_user}\n"
             "auth_query = SELECT rolname, CASE WHEN rolvaliduntil < now() THEN NULL ELSE rolpassword END "
             "FROM pg_catalog.pg_authid WHERE rolname = $1 AND rolcanlogin\n"
+            f"{self.auth_database_line}"
             "pool_mode = session\n"
             "max_client_conn = 1000\n"
             "default_pool_size = 20\n"
             "server_idle_timeout = 10\n"
+            "server_login_retry = 1\n"
         )
+
+    @property
+    def auth_database_line(self) -> str:
+        """Run `auth_query` in one database, so the sites share one lookup pool. PgBouncer 1.19 added the option,
+        and an older one would refuse the config."""
+        if self.version < (1, 19):
+            return ""
+        return "auth_dbname = postgres\n"
+
+    @property
+    def version(self) -> tuple[int, ...]:
+        """The installed PgBouncer version, such as (1, 22, 0)."""
+        result = subprocess.run([self.server_binary, "--version"], capture_output=True, text=True, timeout=10)
+        found = re.search(r"PgBouncer (\d+)\.(\d+)(?:\.(\d+))?", result.stdout)
+        if not found:
+            raise DatabaseError(f"Could not read the PgBouncer version: {result.stdout or result.stderr}")
+        return tuple(int(part) for part in found.groups() if part is not None)
 
     @property
     def server_host(self) -> str:
