@@ -213,8 +213,6 @@ const isTracked = computed(() =>
 )
 
 const appRows = (step: 'validate' | 'update' | null) => {
-  const taskId = retained(linksOf('update').at(-1)?.task_id)
-
   return props.op.apps.map((app) => {
     const recorded = step ? app[`${step}_status`] : null
     const status = recorded && recorded !== 'pending' ? appStepStatus[recorded] : appsStatus.value
@@ -223,7 +221,7 @@ const appRows = (step: 'validate' | 'update' | null) => {
       id: `${step}-${app.name}`,
       label: titleMap.value[app.name] || app.name,
       status: settle(status),
-      taskId,
+      taskId: null,
       time: '',
       children: [],
       revision: step === 'validate' ? undefined : revisionOf(app),
