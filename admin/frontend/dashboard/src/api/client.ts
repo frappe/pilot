@@ -29,11 +29,29 @@ export const apiErrorMessage = (payload: unknown, fallback = 'Request failed.'):
   return fallback
 }
 
+// An error body from the API, with the details the server sent along.
+export class ApiError extends Error {
+  details: Record<string, unknown>
+
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(message)
+    this.details = details
+  }
+}
+
+const apiErrorDetails = (payload: unknown): Record<string, unknown> => {
+  const error = errorOf(payload)
+  if (typeof error !== 'object' || error === null || !('details' in error)) return {}
+  return typeof error.details === 'object' && error.details !== null
+    ? (error.details as Record<string, unknown>)
+    : {}
+}
+
 export const unwrap = async <T>(parsed: Promise<T>): Promise<T> => {
   const data = await parsed
   if (hasApiError(data)) {
     if (isSignedOut()) return new Promise<T>(() => {})
-    throw new Error(apiErrorMessage(data))
+    throw new ApiError(apiErrorMessage(data), apiErrorDetails(data))
   }
   return data
 }

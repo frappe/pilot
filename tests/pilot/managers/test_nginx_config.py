@@ -1293,6 +1293,27 @@ def test_admin_takes_backup_uploads_of_at_least_one_gigabyte_while_sites_keep_th
     assert "client_max_body_size 1024m;" not in config[: config.index("server_name admin.example.com;")]
 
 
+def test_site_requests_wait_as_long_as_the_web_worker_timeout(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path, _ADMIN_DATA)
+    renderer.bench.config.gunicorn.timeout = 600
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+    web = f"proxy_pass         http://bench-{renderer.bench.config.name};"
+    admin = f"proxy_pass         http://127.0.0.1:{renderer.bench.config.admin.internal_port};"
+
+    assert config.count(f"{web}\n        proxy_read_timeout 600;") == 2
+    assert f"{web}\n        proxy_read_timeout 120;" not in config
+    assert f"{admin}\n        proxy_read_timeout 120;" in config
+
+
+def test_a_short_web_worker_timeout_keeps_the_default_proxy_wait(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path)
+    renderer.bench.config.gunicorn.timeout = 30
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+
+    assert "proxy_read_timeout 120;" in config
+    assert "proxy_read_timeout 30;" not in config
+
+
 def test_a_larger_site_limit_also_applies_to_the_admin(tmp_path: Path) -> None:
     renderer = _renderer(tmp_path, _ADMIN_DATA)
     renderer.bench.config.nginx.client_max_body_size = "2g"
@@ -1745,3 +1766,39 @@ def test_nginx_reloads_only_when_an_apps_assets_are_missing(tmp_path: Path, is_c
         manager.reload_for_asset_change()
 
     assert reload.call_count == reloads
+
+
+def test_nginx_loads_the_first_asset_fallback_even_if_the_config_was_already_written(tmp_path: Path) -> None:
+    manager = NginxManager(_make_bench(tmp_path, _SANDBOXED_DATA))
+    _app_folder(manager._renderer)
+    manager.include_path.parent.mkdir(parents=True)
+    manager.include_path.write_text(
+        manager._renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+    )
+
+    with (
+        patch.object(manager, "is_installed", return_value=True),
+        patch.object(manager, "apply_config") as apply,
+    ):
+        manager.prepare_asset_fallback()
+        manager.prepare_asset_fallback()
+
+    apply.assert_called_once()
+
+
+def test_nginx_skips_asset_reload_for_an_admin_only_vhost(tmp_path: Path) -> None:
+    manager = NginxManager(_make_bench(tmp_path, _SANDBOXED_DATA))
+    _app_folder(manager._renderer)
+    manager.include_path.parent.mkdir(parents=True)
+    manager.include_path.write_text("server { location /assets/ { proxy_pass http://localhost; } }")
+
+    with (
+        patch.object(manager, "is_installed", return_value=True),
+        patch.object(manager, "apply_config") as apply,
+        patch.object(manager, "reload_for_site_change") as reload,
+    ):
+        manager.prepare_asset_fallback()
+        manager.reload_for_asset_change()
+
+    apply.assert_not_called()
+    reload.assert_not_called()

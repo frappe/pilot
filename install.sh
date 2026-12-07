@@ -355,8 +355,8 @@ install_node() {
         if [ "$NODE_VERSION" -ge 24 ] 2>/dev/null; then
             return 0
         fi
-        echo "❌ Error: Pilot needs Node.js 24 or later, but found $(node -v)."
-        echo "Please install Node.js 24 or later and retry."
+        echo "❌ Error: Pilot needs Node.js 24 or later, but found $(node -v) at $(command -v node)."
+        echo "Install Node.js 24 or later, or put it first on PATH, and retry."
         exit 1
     fi
     # An unknown distro only gets Node when apt is there to install it.
@@ -406,7 +406,11 @@ install_system_packages() {
     # useradd). A non-root install may skip it only when the complete host stack
     # is already present, such as the second pass after root provisioning.
     if ! is_root; then
-        system_packages_present && return 0
+        if system_packages_present; then
+            # Node is present, so this only rejects one older than 24.
+            install_node
+            return 0
+        fi
         if ! command -v sudo >/dev/null 2>&1; then
             echo "sudo is not installed and you are not root, so base packages cannot"
             echo "be installed. Re-run this installer as root first, then as the bench user:"
@@ -698,14 +702,22 @@ mkdir -p "$dir"
 exec 9>"$dir/build-swap.lock"
 flock 9
 active() { grep -q "^$swapfile " /proc/swaps; }
-count=$(cat "$dir/build-swap.count" 2>/dev/null || echo 0)
-active || count=0
+# Running builds, counted per boot: the file is not in fstab, so a reboot ends them all.
+boot=$(cat /proc/sys/kernel/random/boot_id)
+{ read -r saved_boot count < "$dir/build-swap.count"; } 2>/dev/null || true
+[ "${saved_boot:-}" = "$boot" ] || count=0
+count=${count:-0}
 case "${1:-}" in
 on)
-    echo $((count + 1)) > "$dir/build-swap.count"
-    [ "$count" -eq 0 ] || exit 0
-    [ "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)" -eq 0 ] || exit 0
-    if [ "$(df -Pm "$dir" | awk 'NR == 2 {print $4}')" -lt $((size_mb + 1024)) ]; then
+    echo "$boot $((count + 1))" > "$dir/build-swap.count"
+    # A failed `on` gets no `off` from its build, so it must not stay counted.
+    trap '[ $? -eq 0 ] || echo "$boot $count" > "$dir/build-swap.count"' EXIT
+    ! active || exit 0
+    # A host's own small swap is mostly in use by its services; a large build needs more.
+    [ "$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)" -lt $((size_mb * 1024)) ] || exit 0
+    free_disk_mb=$(df -Pm "$dir" | awk 'NR == 2 {print $4}')
+    if [ $((free_disk_mb - 1024)) -lt "$size_mb" ]; then size_mb=$((free_disk_mb - 1024)); fi
+    if [ "$size_mb" -lt 512 ]; then
         echo "Not enough free disk for the build swap file." >&2
         exit 0
     fi
@@ -716,7 +728,7 @@ on)
     ;;
 off)
     if [ "$count" -gt 0 ]; then count=$((count - 1)); fi
-    echo "$count" > "$dir/build-swap.count"
+    echo "$boot $count" > "$dir/build-swap.count"
     if [ "$count" -eq 0 ] && active; then swapoff "$swapfile"; fi
     if [ "$count" -eq 0 ]; then rm -f "$swapfile"; fi
     ;;
@@ -969,7 +981,7 @@ install_for_user() {
 }
 
 # ── run ───────────────────────────────────────────────────────────────────────
-require_supported_release
+require_supported_release /etc/os-release
 install_system_packages
 
 if is_root; then

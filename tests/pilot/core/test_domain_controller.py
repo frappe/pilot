@@ -101,6 +101,22 @@ def test_generate_dns_records_validates_locally_before_provider(tmp_path: Path, 
     assert not log.exists()
 
 
+def test_check_new_site_name_asks_for_records_before_the_site_exists(tmp_path: Path, monkeypatch) -> None:
+    log = _install_provider(tmp_path, monkeypatch)
+
+    DomainRouteProvider(_make_bench(tmp_path)).check_new_site_name("Shop.Example.com")
+
+    assert _calls(log) == ["generate-dns-records shop.example.com shop.example.com"]
+
+
+def test_check_new_site_name_raises_when_the_provider_declines(tmp_path: Path, monkeypatch) -> None:
+    _install_provider(tmp_path, monkeypatch)
+    monkeypatch.setenv("PROVIDER_FAIL", "generate-dns-records")
+
+    with pytest.raises(DomainConflictError, match="generate-dns-records declined"):
+        DomainRouteProvider(_make_bench(tmp_path)).check_new_site_name("shop.example.com")
+
+
 def test_register_passes_domain_only_and_persists(tmp_path: Path, monkeypatch) -> None:
     log = _install_provider(tmp_path, monkeypatch)
     bench = _make_bench(tmp_path)

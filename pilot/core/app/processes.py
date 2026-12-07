@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import sys
 import tomllib
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from pilot.core.app.sandbox import CONTROL_CHARACTER_PATTERN, AppSandbox, SandboxPaths
@@ -75,6 +76,7 @@ class AppProcesses:
             raise self._error(f"process '{name}' must be a table.")
 
         argv, working_dir = self._get_command(name, declaration)
+        socket_path = self._get_socket_path(name, declaration)
 
         restart_on_failure = declaration.get("restart_on_failure", True)
         if not isinstance(restart_on_failure, bool):
@@ -105,7 +107,19 @@ class AppProcesses:
             post_run=self._get_argv(name, "post_run", declaration, working_dir),
             read_paths=list(paths.read),
             write_paths=list(paths.write),
+            listen_address=socket_path,
+            starts_on_connect=socket_path is not None,
         )
+
+    def _get_socket_path(self, name: str, declaration: dict) -> str | None:
+        """The unix socket a process is started on, as an absolute path in the bench."""
+        if "socket" not in declaration:
+            return None
+        value = self._get_string(name, "socket", declaration["socket"])
+        relative = PurePosixPath(value)
+        if not value or relative.is_absolute() or ".." in relative.parts:
+            raise self._error(f"process '{name}' socket must be a path inside the bench, such as run/app.sock.")
+        return str(self.app.bench.path / relative)
 
     def get_sandbox_paths(self) -> SandboxPaths:
         """Paths the app's `[tool.pilot.sandbox]` keeps for every workload unit."""
