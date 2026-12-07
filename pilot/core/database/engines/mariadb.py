@@ -33,11 +33,13 @@ from pilot.core.database.engines.helpers import (
 )
 from pilot.core.database.engines.mariadb_performance import MariaDBPerformanceReport
 from pilot.core.database.slow_log import SlowLogFile, SlowQueryReport
-from pilot.core.database.slow_queries import slow_row_key
+from pilot.core.database.slow_queries import CURSOR_TEXT_LENGTH, QUERY_TEXT_LENGTH, slow_row_key
 from pilot.exceptions import DatabaseConnectError, DatabaseError
 
 # The monitor collects every minute, so a short tail holds everything new.
 SLOW_LOG_COLLECT_BYTES = 2 * 1024 * 1024
+# The largest long_query_time MariaDB and MySQL accept, so the collector's own scan is not logged as slow.
+UNLOGGED_QUERY_SECONDS = 31536000
 
 
 class MariaDB(Database):
@@ -230,23 +232,25 @@ class MariaDB(Database):
         that too, so `(start_time, sql_text, thread_id)` is as unique a
         composite key as this table can give us. Row-constructor comparison
         keyset-pages past ties in a stable order, so every row is eventually
-        reached exactly once."""
+        reached exactly once. The key uses a prefix of sql_text, so a huge
+        logged query is not sent back in the next scan."""
+        select = (
+            f"SELECT db, LEFT(sql_text, {QUERY_TEXT_LENGTH}) AS sql_text, query_time, start_time, thread_id "
+            "FROM mysql.slow_log "
+        )
+        order = f"ORDER BY start_time ASC, LEFT(sql_text, {CURSOR_TEXT_LENGTH}) ASC, thread_id ASC LIMIT %s"
         conn = self._connect()
         try:
             with conn.cursor() as cursor:
+                cursor.execute("SET SESSION long_query_time = %s", (UNLOGGED_QUERY_SECONDS,))
                 if since:
                     cursor.execute(
-                        "SELECT db, sql_text, query_time, start_time, thread_id FROM mysql.slow_log "
-                        "WHERE (start_time, sql_text, thread_id) > (%s, %s, %s) "
-                        "ORDER BY start_time ASC, sql_text ASC, thread_id ASC LIMIT %s",
+                        f"{select}WHERE (start_time, LEFT(sql_text, {CURSOR_TEXT_LENGTH}), thread_id) > (%s, %s, %s) "
+                        f"{order}",
                         (since[0], since[1], since[2], int(limit)),
                     )
                 else:
-                    cursor.execute(
-                        "SELECT db, sql_text, query_time, start_time, thread_id FROM mysql.slow_log "
-                        "ORDER BY start_time ASC, sql_text ASC, thread_id ASC LIMIT %s",
-                        (int(limit),),
-                    )
+                    cursor.execute(f"{select}{order}", (int(limit),))
                 return list(cursor.fetchall())
         finally:
             conn.close()

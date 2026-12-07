@@ -1,4 +1,4 @@
-"""MariaDB.scan_slow_queries: (start_time, sql_text, thread_id) is a
+"""MariaDB.scan_slow_queries: (start_time, sql_text prefix, thread_id) is a
 deterministic composite cursor, so pagination past a group of rows tied on
 timestamp (and even sql_text, across dbs/connections) is stable across scans
 instead of depending on undefined tie ordering."""
@@ -31,7 +31,26 @@ def test_first_scan_has_no_since_clause() -> None:
 
     query = cursor.execute.call_args[0][0]
     assert "WHERE" not in query
-    assert "ORDER BY start_time ASC, sql_text ASC, thread_id ASC" in query
+    assert "ORDER BY start_time ASC, LEFT(sql_text, 255) ASC, thread_id ASC" in query
+
+
+def test_scan_session_is_not_logged_as_slow() -> None:
+    conn, cursor = _mock_connection([])
+    with patch.object(MariaDB, "_connect", return_value=conn):
+        _mariadb().scan_slow_queries()
+
+    first_query, first_params = cursor.execute.call_args_list[0][0]
+    assert first_query == "SET SESSION long_query_time = %s"
+    assert first_params == (31536000,)
+
+
+def test_scan_reads_only_a_prefix_of_sql_text() -> None:
+    conn, cursor = _mock_connection([])
+    with patch.object(MariaDB, "_connect", return_value=conn):
+        _mariadb().scan_slow_queries(since=("2026-01-01T00:00:00", "SELECT 1", 4))
+
+    query = cursor.execute.call_args[0][0]
+    assert "SELECT db, LEFT(sql_text, 4096) AS sql_text," in query
 
 
 def test_rescan_uses_composite_keyset_cursor() -> None:
@@ -43,7 +62,7 @@ def test_rescan_uses_composite_keyset_cursor() -> None:
         rows = _mariadb().scan_slow_queries(since=("2026-01-01T00:00:00", "SELECT 1", 4))
 
     query, params = cursor.execute.call_args[0]
-    assert "(start_time, sql_text, thread_id) > (%s, %s, %s)" in query
-    assert "ORDER BY start_time ASC, sql_text ASC, thread_id ASC" in query
+    assert "(start_time, LEFT(sql_text, 255), thread_id) > (%s, %s, %s)" in query
+    assert "ORDER BY start_time ASC, LEFT(sql_text, 255) ASC, thread_id ASC" in query
     assert params == ("2026-01-01T00:00:00", "SELECT 1", 4, 5000)
     assert [r["sql_text"] for r in rows] == ["SELECT 2", "SELECT 3"]
