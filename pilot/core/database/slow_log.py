@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from pilot.core.database.slow_queries import normalize
+from pilot.core.database.slow_queries import SlowLogPosition, normalize
 
 TAIL_BYTES = 8 * 1024 * 1024
 
@@ -66,6 +67,31 @@ class SlowLogFile:
             text = log.read().decode("utf-8", errors="replace")
         return parse_slow_log(text)
 
+    def get_new_entries(
+        self, position: SlowLogPosition | None, limit_bytes: int
+    ) -> tuple[list[SlowLogEntry], SlowLogPosition]:
+        """Whole entries after `position`, at most `limit_bytes` each call, and where to read next.
+
+        Without a position it reads the tail. A new inode (rotation) or a shorter file (truncation) restarts at 0.
+        """
+        with self.path.open("rb") as log:
+            status = os.fstat(log.fileno())
+            if position is None:
+                start = max(0, status.st_size - limit_bytes)
+            elif position.inode != status.st_ino or position.offset > status.st_size:
+                start = 0
+            else:
+                start = position.offset
+            log.seek(start)
+            chunk = log.read(limit_bytes)
+
+        length = get_complete_length(chunk)
+        # An entry longer than the limit never completes in one read, so keep its start and skip the rest.
+        if length == 0 and len(chunk) == limit_bytes:
+            length = len(chunk)
+        entries = parse_slow_log(chunk[:length].decode("utf-8", errors="replace"))
+        return entries, SlowLogPosition(status.st_ino, start + length)
+
     def get_top_queries(self, database: str = "", limit: int = 100) -> list[SlowQuery]:
         """Entries grouped by normalized query, longest total duration first."""
         groups: dict[tuple[str, str], SlowQuery] = {}
@@ -82,6 +108,17 @@ class SlowLogFile:
         for group in ranked:
             group.duration_seconds = round(group.duration_seconds, 3)
         return ranked[:limit]
+
+
+def get_complete_length(chunk: bytes) -> int:
+    """The bytes up to the end of the last whole entry. The server may still be writing the rest."""
+    length = len(chunk)
+    for line in reversed(chunk.splitlines(keepends=True)):
+        # A query line ends the entry; "use" and "SET timestamp" come before it.
+        if line.endswith(b";\n") and not line.startswith((b"SET timestamp=", b"use ")):
+            return length
+        length -= len(line)
+    return 0
 
 
 def parse_slow_log(text: str) -> list[SlowLogEntry]:

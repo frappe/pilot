@@ -33,10 +33,15 @@ from pilot.core.database.engines.helpers import (
 )
 from pilot.core.database.engines.mariadb_performance import MariaDBPerformanceReport
 from pilot.core.database.slow_log import SlowLogFile, SlowQueryReport
-from pilot.core.database.slow_queries import CURSOR_TEXT_LENGTH, QUERY_TEXT_LENGTH, slow_row_key
+from pilot.core.database.slow_queries import (
+    CURSOR_TEXT_LENGTH,
+    QUERY_TEXT_LENGTH,
+    SlowLogPosition,
+    slow_row_key,
+)
 from pilot.exceptions import DatabaseConnectError, DatabaseError
 
-# The monitor collects every minute, so a short tail holds everything new.
+# The most of the slow log file one collect reads; a larger backlog is read over the next collects.
 SLOW_LOG_COLLECT_BYTES = 2 * 1024 * 1024
 # The largest long_query_time and min_examined_row_limit MariaDB and MySQL accept. Both are needed:
 # log_queries_not_using_indexes logs a scan of an unindexed table whatever its time.
@@ -217,13 +222,22 @@ class MariaDB(Database):
         queries = SlowLogFile(path).get_top_queries(database, limit)
         return SlowQueryReport(str(path), enabled, long_query_time, queries)
 
-    def get_new_slow_queries(self, since: tuple[str, str, int] | None) -> list[dict]:
-        """Slow log rows after `since`, from the log file when the server writes one, else mysql.slow_log."""
+    def get_new_slow_queries(
+        self, since: tuple[str, str, int] | None, position: SlowLogPosition | None = None
+    ) -> tuple[list[dict], SlowLogPosition | None]:
+        """New slow log rows and the file position to read from next.
+
+        The log file is read from `position` when the server writes one, else mysql.slow_log after `since`.
+        Without a position only the file tail is read, and rows up to `since` are dropped.
+        """
         path = self.get_slow_log_path()
         if path is None:
-            return self.scan_slow_queries(since=since)
-        rows = [entry.to_row() for entry in SlowLogFile(path).get_entries(SLOW_LOG_COLLECT_BYTES)]
-        return [row for row in rows if since is None or slow_row_key(row) > since]
+            return self.scan_slow_queries(since=since), None
+        entries, next_position = SlowLogFile(path).get_new_entries(position, SLOW_LOG_COLLECT_BYTES)
+        rows = [entry.to_row() for entry in entries]
+        if position is None:
+            rows = [row for row in rows if since is None or slow_row_key(row) > since]
+        return rows, next_position
 
     def get_slow_log_path(self) -> Path | None:
         """The slow log file, or None when it is not written to a file here."""

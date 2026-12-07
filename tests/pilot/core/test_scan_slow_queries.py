@@ -5,9 +5,11 @@ instead of depending on undefined tie ordering."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from pilot.core.database.engines import MariaDB
+from pilot.core.database.slow_queries import slow_row_key
 
 
 def _mariadb() -> MariaDB:
@@ -77,3 +79,52 @@ def test_rescan_uses_composite_keyset_cursor() -> None:
     assert "ORDER BY start_time ASC, LEFT(sql_text, 255) ASC, thread_id ASC" in query
     assert params == ("2026-01-01T00:00:00", "SELECT 1", 4, 5000)
     assert [r["sql_text"] for r in rows] == ["SELECT 2", "SELECT 3"]
+
+
+def _write_entry(path: Path, thread_id: int, query: str) -> None:
+    with path.open("a") as log:
+        log.write(
+            f"# User@Host: one[one] @ localhost []\n# Thread_id: {thread_id}  Schema: site_one  QC_hit: No\n"
+            "# Query_time: 2.0  Lock_time: 0.0  Rows_sent: 1  Rows_examined: 40\n"
+            f"SET timestamp=1794489601;\n{query};\n"
+        )
+
+
+def test_log_file_is_read_from_the_saved_position_without_the_watermark(tmp_path: Path) -> None:
+    """Entries in one second are not in text order, so after the first read only the offset decides what is new."""
+    path = tmp_path / "slow.log"
+    _write_entry(path, 1, "SELECT z")
+
+    with patch.object(MariaDB, "get_slow_log_path", return_value=path):
+        rows, position = _mariadb().get_new_slow_queries(since=None)
+        assert [row["sql_text"] for row in rows] == ["SELECT z;"]
+
+        _write_entry(path, 2, "SELECT a")
+        rows, next_position = _mariadb().get_new_slow_queries(since=slow_row_key(rows[0]), position=position)
+
+    assert [row["sql_text"] for row in rows] == ["SELECT a;"]
+    assert next_position.offset == path.stat().st_size
+
+
+def test_log_file_without_a_position_drops_rows_up_to_the_watermark(tmp_path: Path) -> None:
+    path = tmp_path / "slow.log"
+    _write_entry(path, 1, "SELECT a")
+    _write_entry(path, 2, "SELECT b")
+
+    with patch.object(MariaDB, "get_slow_log_path", return_value=path):
+        first, _ = _mariadb().get_new_slow_queries(since=None)
+        rows, _ = _mariadb().get_new_slow_queries(since=slow_row_key(first[0]))
+
+    assert [row["sql_text"] for row in rows] == ["SELECT b;"]
+
+
+def test_table_log_has_no_file_position() -> None:
+    conn, _ = _mock_connection([{"sql_text": "SELECT 1"}])
+    with (
+        patch.object(MariaDB, "get_slow_log_path", return_value=None),
+        patch.object(MariaDB, "_connect", return_value=conn),
+    ):
+        rows, position = _mariadb().get_new_slow_queries(since=None)
+
+    assert position is None
+    assert rows == [{"sql_text": "SELECT 1"}]

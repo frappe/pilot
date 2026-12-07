@@ -13,6 +13,7 @@ from pilot.core.database.slow_queries import (
     CURSOR_TEXT_LENGTH,
     MAX_RECORDS,
     QUERY_TEXT_LENGTH,
+    SlowLogPosition,
     SlowQueryLog,
     normalize,
     slow_row_key,
@@ -228,3 +229,21 @@ def test_cursor_reaches_rows_that_share_a_long_prefix(tmp_path: Path) -> None:
     records = log.records()
     assert len(records) == 4
     assert len({r["fp"] for r in records}) == 4
+
+
+def test_file_position_is_saved_with_the_records(tmp_path: Path) -> None:
+    path = tmp_path / "slow.json"
+    SlowQueryLog(path).append([_row("SELECT 1", 1.0)], SlowLogPosition(inode=7, offset=120))
+
+    assert SlowQueryLog(path).position == SlowLogPosition(inode=7, offset=120)
+
+    SlowQueryLog(path).append([], SlowLogPosition(inode=7, offset=300))
+    assert SlowQueryLog(path).position == SlowLogPosition(inode=7, offset=300)
+    assert len(SlowQueryLog(path).records()) == 1
+
+
+def test_old_file_without_a_position_has_none(tmp_path: Path) -> None:
+    path = tmp_path / "slow.json"
+    path.write_text(json.dumps({"watermark": None, "records": []}))
+
+    assert SlowQueryLog(path).position is None

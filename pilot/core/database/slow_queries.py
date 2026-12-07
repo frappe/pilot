@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -64,6 +65,14 @@ def fingerprint(db: str, raw_text: str, query_time: float, thread_id: object) ->
 MAX_RECORDS = 20000
 
 
+@dataclass
+class SlowLogPosition:
+    """Where the collector stopped reading the slow log file, so rotation and truncation can be seen."""
+
+    inode: int
+    offset: int
+
+
 class SlowQueryLog:
     """A single bounded JSON file of individual slow-query occurrences (one
     entry per `mysql.slow_log` row), so time-windowed views can bucket real
@@ -88,12 +97,18 @@ class SlowQueryLog:
             return None
         return (watermark["time"], watermark["sql_text"][:CURSOR_TEXT_LENGTH], watermark["thread_id"])
 
+    @property
+    def position(self) -> SlowLogPosition | None:
+        """Where the collector stopped reading the slow log file."""
+        position = self._data.get("position")
+        return SlowLogPosition(**position) if position else None
+
     def records(self) -> list[dict]:
         """The saved slow query records."""
         return self._data.get("records", [])
 
-    def append(self, rows: list[dict]) -> None:
-        """Add new rows, skipping ones already saved."""
+    def append(self, rows: list[dict], position: SlowLogPosition | None = None) -> None:
+        """Add new rows, skipping ones already saved, and save the file position."""
         data = self._data
         existing = data.get("records", [])
         # Defense-in-depth: two rows can share the exact keyset cursor value
@@ -122,13 +137,14 @@ class SlowQueryLog:
                 "query_time": seconds,
                 "fp": fp,
             })
-        if not new_records and watermark == data.get("watermark"):
+        saved_position = asdict(position) if position else None
+        if not new_records and watermark == data.get("watermark") and saved_position == data.get("position"):
             return
         records = existing + new_records
         records.sort(key=lambda r: r["time"])
         for record in records:
             record["query"] = record["query"][:QUERY_TEXT_LENGTH]
-        self._data = {"watermark": watermark, "records": records[-MAX_RECORDS:]}
+        self._data = {"watermark": watermark, "position": saved_position, "records": records[-MAX_RECORDS:]}
         atomic_write_private_text(self.path, json.dumps(self._data))
 
     @cached_property
