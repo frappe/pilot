@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from pilot.config import SiteConfig
@@ -15,6 +16,10 @@ if TYPE_CHECKING:
     from pilot.config import RoutePolicy
     from pilot.core.bench import Bench
     from pilot.core.site import Site
+
+
+MIN_OVERLAP_CPUS = 2
+OVERLAP_SITE_RESERVE_MB = 1536
 
 
 class SiteProvisioner:
@@ -67,11 +72,24 @@ class SiteProvisioner:
             self.bench,
         )
         on_progress(f"Creating site '{self.name}'...")
-        site.create(db_type=self.db_type)
-        self.write_storage_credentials(site)
-        self.write_email_sender_name(site)
-        self.write_route_policy(site)
-        self.finish(site, on_progress)
+        executor, asset_build = self.start_overlapped_asset_build(on_progress)
+        wait_on_shutdown = True
+        try:
+            site.create(db_type=self.db_type)
+            self.write_storage_credentials(site)
+            self.write_email_sender_name(site)
+            self.write_route_policy(site)
+            self.finish(site, on_progress, asset_build=asset_build)
+        except Exception as error:
+            if asset_build is not None:
+                self.attach_asset_build_error(asset_build, error)
+            raise
+        except BaseException:
+            wait_on_shutdown = False
+            raise
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=wait_on_shutdown, cancel_futures=True)
         if origin_tls:
             self.obtain_cert(site, on_progress)
         if schedule_backups:
@@ -79,14 +97,55 @@ class SiteProvisioner:
         on_progress(f"\nSite '{self.name}' created successfully.")
         return site
 
-    def finish(self, site: "Site", on_progress: Callable[[str], None]) -> None:
+    @staticmethod
+    def attach_asset_build_error(asset_build: Future[None], error: Exception) -> None:
+        """Wait for an overlapped asset build and note its failure when distinct from the primary error."""
+        try:
+            asset_build.result()
+        except Exception as build_error:
+            if build_error is not error:
+                error.add_note(f"Overlapped asset build also failed: {build_error}")
+
+    @staticmethod
+    def can_overlap_asset_build() -> bool:
+        """Whether this host has enough CPUs and free memory to overlap asset builds with site creation."""
+        from pilot.core.build_memory import BUILD_SWAP_BELOW_MB, available_memory_mb, can_read_memory
+        from pilot.managers.platform import HostPlatform
+
+        if HostPlatform().available_cpu_count < MIN_OVERLAP_CPUS:
+            return False
+        return can_read_memory() and available_memory_mb() >= BUILD_SWAP_BELOW_MB + OVERLAP_SITE_RESERVE_MB
+
+    def start_overlapped_asset_build(
+        self, on_progress: Callable[[str], None]
+    ) -> tuple[ThreadPoolExecutor | None, Future[None] | None]:
+        """Start building missing app assets in the background when safe and needed."""
+        if self.skip_assets or not self.can_overlap_asset_build():
+            return None, None
+        missing = self.missing_asset_apps()
+        if not missing:
+            return None, None
+        on_progress("Building missing assets in parallel...")
+        executor = ThreadPoolExecutor(max_workers=1)
+        return executor, executor.submit(self.build_missing_assets, missing)
+
+    def finish(
+        self,
+        site: "Site",
+        on_progress: Callable[[str], None],
+        *,
+        asset_build: Future[None] | None = None,
+    ) -> None:
         """The steps after the site is created, from installing its apps on."""
         self.install_apps(site, on_progress)
         self.write_pilot_communication_config(site)
         self.bench.write_common_site_config()
         site.enable_scheduler()
         if not self.skip_assets:
-            self.build_missing_assets()
+            if asset_build is not None:
+                asset_build.result()
+            else:
+                self.build_missing_assets()
         self.add_to_hosts(site)
         self.reload_nginx()
 
@@ -154,17 +213,25 @@ class SiteProvisioner:
         config["pilot_auth_token"] = Session(self.bench).issue_pilot_token(site.config.name)
         PrivateFile(config_path).write_text(json.dumps(config, indent=1))
 
-    def build_missing_assets(self) -> None:
+    def missing_asset_apps(self) -> list:
+        """Installed bench apps whose built asset directory is missing."""
+        assets_dir = self.bench.sites_path / "assets"
+        return [
+            app
+            for app in self.bench.apps()
+            if self.bench.is_app_installed(app.config.name) and not (assets_dir / app.config.name).exists()
+        ]
+
+    def build_missing_assets(self, apps: list | None = None) -> None:
         """Build the assets of apps that have none."""
         from pilot.managers.environment import PythonEnvManager
 
+        targets = self.missing_asset_apps() if apps is None else apps
+        if not targets:
+            return
         manager = PythonEnvManager(self.bench)
-        assets_dir = self.bench.sites_path / "assets"
-        for app in self.bench.apps():
-            if not self.bench.is_app_installed(app.config.name):
-                continue
-            if not (assets_dir / app.config.name).exists():
-                manager.build_assets_for_app(app)
+        for app in targets:
+            manager.build_assets_for_app(app)
 
     def add_to_hosts(self, site: "Site") -> None:
         """Add the site to /etc/hosts in development."""
