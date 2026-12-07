@@ -33,11 +33,26 @@ from pilot.core.database.engines.helpers import (
 )
 from pilot.core.database.engines.mariadb_performance import MariaDBPerformanceReport
 from pilot.core.database.slow_log import SlowLogFile, SlowQueryReport
-from pilot.core.database.slow_queries import slow_row_key
+from pilot.core.database.slow_queries import (
+    CURSOR_TEXT_LENGTH,
+    QUERY_TEXT_LENGTH,
+    SlowLogPosition,
+    slow_row_key,
+)
 from pilot.exceptions import DatabaseConnectError, DatabaseError
 
-# The monitor collects every minute, so a short tail holds everything new.
+# The most of the slow log file one collect reads; a larger backlog is read over the next collects.
 SLOW_LOG_COLLECT_BYTES = 2 * 1024 * 1024
+# The largest long_query_time and min_examined_row_limit MariaDB and MySQL accept. Both are needed:
+# log_queries_not_using_indexes logs a scan of an unindexed table whatever its time.
+UNLOGGED_QUERY_SECONDS = 31536000
+UNLOGGED_EXAMINED_ROWS = 4294967295
+PERFORMANCE_SCHEMA_ADVICE = (
+    "Performance Schema is off, so only queries slower than long_query_time are seen. "
+    "Set performance_schema = ON and restart MariaDB to see the total time of every query pattern, "
+    "including fast queries that run very often. "
+    "The default statement instruments and digest consumer are enough; it uses about 200 to 500 MB of memory."
+)
 
 
 class MariaDB(Database):
@@ -98,6 +113,16 @@ class MariaDB(Database):
             )
         except pymysql.err.OperationalError as exc:
             raise DatabaseConnectError(f"Could not connect to MariaDB: {exc}") from exc
+
+    def _connect_unlogged(self):
+        """A new connection whose statements the slow log skips."""
+        connection = self._connect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SET SESSION long_query_time = %s, min_examined_row_limit = %s",
+                (UNLOGGED_QUERY_SECONDS, UNLOGGED_EXAMINED_ROWS),
+            )
+        return connection
 
     def quote_identifier(self, name: str) -> str:
         """The name quoted as an identifier."""
@@ -193,23 +218,41 @@ class MariaDB(Database):
         return self.get_global_variables().get("slow_query_log") == "ON"
 
     def get_slow_queries(self, database: str = "", limit: int = 100) -> SlowQueryReport:
-        """Slow log entries grouped by normalized query, read from the slow log file."""
+        """Slow log file entries grouped by normalized query, and the slow queries running now."""
         variables = self.get_global_variables()
-        enabled = variables.get("slow_query_log") == "ON"
         long_query_time = float(variables.get("long_query_time") or 0)
+        performance_schema_enabled = variables.get("performance_schema") == "ON"
         path = self.get_slow_log_path()
-        if path is None:
-            return SlowQueryReport(log_path=None, enabled=enabled, long_query_time=long_query_time)
-        queries = SlowLogFile(path).get_top_queries(database, limit)
-        return SlowQueryReport(str(path), enabled, long_query_time, queries)
+        return SlowQueryReport(
+            log_path=str(path) if path else None,
+            enabled=variables.get("slow_query_log") == "ON",
+            long_query_time=long_query_time,
+            queries=SlowLogFile(path).get_top_queries(database, limit) if path else [],
+            running=[
+                process
+                for process in self.get_process_list(database)
+                if process.command == "Query" and (process.duration_seconds or 0) > long_query_time
+            ],
+            performance_schema_enabled=performance_schema_enabled,
+            performance_schema_advice="" if performance_schema_enabled else PERFORMANCE_SCHEMA_ADVICE,
+        )
 
-    def get_new_slow_queries(self, since: tuple[str, str, int] | None) -> list[dict]:
-        """Slow log rows after `since`, from the log file when the server writes one, else mysql.slow_log."""
+    def get_new_slow_queries(
+        self, since: tuple[str, str, int] | None, position: SlowLogPosition | None = None
+    ) -> tuple[list[dict], SlowLogPosition | None]:
+        """New slow log rows and the file position to read from next.
+
+        The log file is read from `position` when the server writes one, else mysql.slow_log after `since`.
+        Without a position only the file tail is read, and rows up to `since` are dropped.
+        """
         path = self.get_slow_log_path()
         if path is None:
-            return self.scan_slow_queries(since=since)
-        rows = [entry.to_row() for entry in SlowLogFile(path).get_entries(SLOW_LOG_COLLECT_BYTES)]
-        return [row for row in rows if since is None or slow_row_key(row) > since]
+            return self.scan_slow_queries(since=since), None
+        entries, next_position = SlowLogFile(path).get_new_entries(position, SLOW_LOG_COLLECT_BYTES)
+        rows = [entry.to_row() for entry in entries]
+        if position is None:
+            rows = [row for row in rows if since is None or slow_row_key(row) > since]
+        return rows, next_position
 
     def get_slow_log_path(self) -> Path | None:
         """The slow log file, or None when it is not written to a file here."""
@@ -230,23 +273,24 @@ class MariaDB(Database):
         that too, so `(start_time, sql_text, thread_id)` is as unique a
         composite key as this table can give us. Row-constructor comparison
         keyset-pages past ties in a stable order, so every row is eventually
-        reached exactly once."""
-        conn = self._connect()
+        reached exactly once. The key uses a prefix of sql_text, so a huge
+        logged query is not sent back in the next scan."""
+        select = (
+            f"SELECT db, LEFT(sql_text, {QUERY_TEXT_LENGTH}) AS sql_text, query_time, start_time, thread_id "
+            "FROM mysql.slow_log "
+        )
+        order = f"ORDER BY start_time ASC, LEFT(sql_text, {CURSOR_TEXT_LENGTH}) ASC, thread_id ASC LIMIT %s"
+        conn = self._connect_unlogged()
         try:
             with conn.cursor() as cursor:
                 if since:
                     cursor.execute(
-                        "SELECT db, sql_text, query_time, start_time, thread_id FROM mysql.slow_log "
-                        "WHERE (start_time, sql_text, thread_id) > (%s, %s, %s) "
-                        "ORDER BY start_time ASC, sql_text ASC, thread_id ASC LIMIT %s",
+                        f"{select}WHERE (start_time, LEFT(sql_text, {CURSOR_TEXT_LENGTH}), thread_id) > (%s, %s, %s) "
+                        f"{order}",
                         (since[0], since[1], since[2], int(limit)),
                     )
                 else:
-                    cursor.execute(
-                        "SELECT db, sql_text, query_time, start_time, thread_id FROM mysql.slow_log "
-                        "ORDER BY start_time ASC, sql_text ASC, thread_id ASC LIMIT %s",
-                        (int(limit),),
-                    )
+                    cursor.execute(f"{select}{order}", (int(limit),))
                 return list(cursor.fetchall())
         finally:
             conn.close()
@@ -406,23 +450,23 @@ class MariaDB(Database):
         self, database: str = "", limit: int = 20, offset: int = 0
     ) -> PerformanceSection:
         """The queries that use the most time."""
-        return MariaDBPerformanceReport(self._connect, database).get_time_consuming_queries(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_time_consuming_queries(limit, offset)
 
     def get_full_table_scan_queries(
         self, database: str = "", limit: int = 20, offset: int = 0
     ) -> PerformanceSection:
         """The queries that scan full tables."""
-        return MariaDBPerformanceReport(self._connect, database).get_full_table_scan_queries(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_full_table_scan_queries(limit, offset)
 
     def get_unused_indexes(self, database: str = "", limit: int = 20, offset: int = 0) -> PerformanceSection:
         """The indexes no query uses."""
-        return MariaDBPerformanceReport(self._connect, database).get_unused_indexes(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_unused_indexes(limit, offset)
 
     def get_redundant_indexes(
         self, database: str = "", limit: int = 20, offset: int = 0
     ) -> PerformanceSection:
         """The indexes another index covers."""
-        return MariaDBPerformanceReport(self._connect, database).get_redundant_indexes(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_redundant_indexes(limit, offset)
 
     @property
     def is_performance_schema_enabled(self) -> bool:
