@@ -8,7 +8,9 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from pilot.core.database.base import DatabaseProcess
 from pilot.core.database.engines import MariaDB
+from pilot.core.database.slow_log import SlowQueryReport
 from pilot.core.database.slow_queries import slow_row_key
 
 
@@ -128,3 +130,36 @@ def test_table_log_has_no_file_position() -> None:
 
     assert position is None
     assert rows == [{"sql_text": "SELECT 1"}]
+
+
+def _process(process_id: int, command: str, seconds: float) -> DatabaseProcess:
+    return DatabaseProcess(process_id, "one", "localhost", "site_one", command, None, seconds, "SELECT 1")
+
+
+def _slow_report(performance_schema: str, processes: list[DatabaseProcess]) -> SlowQueryReport:
+    variables = {"slow_query_log": "ON", "long_query_time": "2.000000", "performance_schema": performance_schema}
+    with (
+        patch.object(MariaDB, "get_global_variables", return_value=variables),
+        patch.object(MariaDB, "get_slow_log_path", return_value=None),
+        patch.object(MariaDB, "get_process_list", return_value=processes) as process_list,
+    ):
+        report = _mariadb().get_slow_queries("site_one")
+    process_list.assert_called_once_with("site_one")
+    return report
+
+
+def test_slow_report_lists_queries_running_longer_than_long_query_time() -> None:
+    report = _slow_report("ON", [_process(1, "Query", 5), _process(2, "Query", 2), _process(3, "Sleep", 90)])
+
+    assert [process.id for process in report.running] == [1]
+
+
+def test_slow_report_advises_turning_on_performance_schema_only_when_it_is_off() -> None:
+    off = _slow_report("OFF", [])
+    on = _slow_report("ON", [])
+
+    assert (off.performance_schema_enabled, on.performance_schema_enabled) == (False, True)
+    assert "performance_schema = ON" in off.performance_schema_advice
+    assert on.performance_schema_advice == ""
+    assert off.log_path is None
+    assert off.queries == []

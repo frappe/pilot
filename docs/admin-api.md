@@ -219,6 +219,10 @@ The first three sections come from MariaDB's Performance Schema, so they are emp
 
 `?site=<name>` narrows every section to that site's schema; without it the report covers every user schema on the server, system schemas excluded. Only MariaDB implements it - other engines raise, and the route answers 422.
 
+### Slow Query Report
+
+`GET /database/slow-queries` groups the entries of the slow log file by normalized query. It also returns `running`, the statements that run longer than `long_query_time` now, because the slow log records a statement only when it ends. When `performance_schema_enabled` is `false`, `performance_schema_advice` tells the operator to set `performance_schema = ON` and restart MariaDB, so the performance report can show fast queries that run very often. Pilot never restarts MariaDB for this; the Performance Schema quick action does it on request.
+
 ### Live Metrics
 
 `GET /metrics` returns the host's current CPU, load, memory, and root disk readings from `psutil`, plus network and disk I/O rates measured as the delta since the previous call. The Analytics live view polls it every 10 seconds for its top bar and live charts, so it must stay cheap: no `du`, no database queries, nothing that can fail on file permissions. Directory and database sizes belong to `GET /storage` and `GET /sites/storage`.

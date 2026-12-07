@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from pilot.core.database.base import DatabaseProcess
 from pilot.core.database.slow_queries import SlowLogPosition, normalize
 
 TAIL_BYTES = 8 * 1024 * 1024
@@ -47,12 +48,16 @@ class SlowQuery:
 
 @dataclass
 class SlowQueryReport:
-    """`log_path` is None when the server keeps no slow log file this host can read."""
+    """`log_path` is None when the server keeps no slow log file this host can read.
+    `running` lists statements over `long_query_time` now; the log shows them only when they end."""
 
     log_path: str | None
     enabled: bool
     long_query_time: float
     queries: list[SlowQuery] = field(default_factory=list)
+    running: list[DatabaseProcess] = field(default_factory=list)
+    performance_schema_enabled: bool = False
+    performance_schema_advice: str = ""
 
 
 class SlowLogFile:

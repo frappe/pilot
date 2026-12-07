@@ -47,6 +47,12 @@ SLOW_LOG_COLLECT_BYTES = 2 * 1024 * 1024
 # log_queries_not_using_indexes logs a scan of an unindexed table whatever its time.
 UNLOGGED_QUERY_SECONDS = 31536000
 UNLOGGED_EXAMINED_ROWS = 4294967295
+PERFORMANCE_SCHEMA_ADVICE = (
+    "Performance Schema is off, so only queries slower than long_query_time are seen. "
+    "Set performance_schema = ON and restart MariaDB to see the total time of every query pattern, "
+    "including fast queries that run very often. "
+    "The default statement instruments and digest consumer are enough; it uses about 200 to 500 MB of memory."
+)
 
 
 class MariaDB(Database):
@@ -212,15 +218,24 @@ class MariaDB(Database):
         return self.get_global_variables().get("slow_query_log") == "ON"
 
     def get_slow_queries(self, database: str = "", limit: int = 100) -> SlowQueryReport:
-        """Slow log entries grouped by normalized query, read from the slow log file."""
+        """Slow log file entries grouped by normalized query, and the slow queries running now."""
         variables = self.get_global_variables()
-        enabled = variables.get("slow_query_log") == "ON"
         long_query_time = float(variables.get("long_query_time") or 0)
+        performance_schema_enabled = variables.get("performance_schema") == "ON"
         path = self.get_slow_log_path()
-        if path is None:
-            return SlowQueryReport(log_path=None, enabled=enabled, long_query_time=long_query_time)
-        queries = SlowLogFile(path).get_top_queries(database, limit)
-        return SlowQueryReport(str(path), enabled, long_query_time, queries)
+        return SlowQueryReport(
+            log_path=str(path) if path else None,
+            enabled=variables.get("slow_query_log") == "ON",
+            long_query_time=long_query_time,
+            queries=SlowLogFile(path).get_top_queries(database, limit) if path else [],
+            running=[
+                process
+                for process in self.get_process_list(database)
+                if process.command == "Query" and (process.duration_seconds or 0) > long_query_time
+            ],
+            performance_schema_enabled=performance_schema_enabled,
+            performance_schema_advice="" if performance_schema_enabled else PERFORMANCE_SCHEMA_ADVICE,
+        )
 
     def get_new_slow_queries(
         self, since: tuple[str, str, int] | None, position: SlowLogPosition | None = None
