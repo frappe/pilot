@@ -35,13 +35,24 @@ def test_first_scan_has_no_since_clause() -> None:
 
 
 def test_scan_session_is_not_logged_as_slow() -> None:
+    """log_queries_not_using_indexes logs a scan of the unindexed slow_log table
+    whatever long_query_time is, so the row limit must be raised too."""
     conn, cursor = _mock_connection([])
     with patch.object(MariaDB, "_connect", return_value=conn):
         _mariadb().scan_slow_queries()
 
     first_query, first_params = cursor.execute.call_args_list[0][0]
-    assert first_query == "SET SESSION long_query_time = %s"
-    assert first_params == (31536000,)
+    assert first_query == "SET SESSION long_query_time = %s, min_examined_row_limit = %s"
+    assert first_params == (31536000, 4294967295)
+
+
+def test_performance_report_reads_are_not_logged_as_slow() -> None:
+    conn, cursor = _mock_connection([])
+    with patch.object(MariaDB, "_connect", return_value=conn):
+        _mariadb().get_time_consuming_queries()
+
+    first_query = cursor.execute.call_args_list[0][0][0]
+    assert first_query.startswith("SET SESSION long_query_time")
 
 
 def test_scan_reads_only_a_prefix_of_sql_text() -> None:

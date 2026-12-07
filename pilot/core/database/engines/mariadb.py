@@ -38,8 +38,10 @@ from pilot.exceptions import DatabaseConnectError, DatabaseError
 
 # The monitor collects every minute, so a short tail holds everything new.
 SLOW_LOG_COLLECT_BYTES = 2 * 1024 * 1024
-# The largest long_query_time MariaDB and MySQL accept, so the collector's own scan is not logged as slow.
+# The largest long_query_time and min_examined_row_limit MariaDB and MySQL accept. Both are needed:
+# log_queries_not_using_indexes logs a scan of an unindexed table whatever its time.
 UNLOGGED_QUERY_SECONDS = 31536000
+UNLOGGED_EXAMINED_ROWS = 4294967295
 
 
 class MariaDB(Database):
@@ -100,6 +102,16 @@ class MariaDB(Database):
             )
         except pymysql.err.OperationalError as exc:
             raise DatabaseConnectError(f"Could not connect to MariaDB: {exc}") from exc
+
+    def _connect_unlogged(self):
+        """A new connection whose statements the slow log skips."""
+        connection = self._connect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SET SESSION long_query_time = %s, min_examined_row_limit = %s",
+                (UNLOGGED_QUERY_SECONDS, UNLOGGED_EXAMINED_ROWS),
+            )
+        return connection
 
     def quote_identifier(self, name: str) -> str:
         """The name quoted as an identifier."""
@@ -239,10 +251,9 @@ class MariaDB(Database):
             "FROM mysql.slow_log "
         )
         order = f"ORDER BY start_time ASC, LEFT(sql_text, {CURSOR_TEXT_LENGTH}) ASC, thread_id ASC LIMIT %s"
-        conn = self._connect()
+        conn = self._connect_unlogged()
         try:
             with conn.cursor() as cursor:
-                cursor.execute("SET SESSION long_query_time = %s", (UNLOGGED_QUERY_SECONDS,))
                 if since:
                     cursor.execute(
                         f"{select}WHERE (start_time, LEFT(sql_text, {CURSOR_TEXT_LENGTH}), thread_id) > (%s, %s, %s) "
@@ -410,23 +421,23 @@ class MariaDB(Database):
         self, database: str = "", limit: int = 20, offset: int = 0
     ) -> PerformanceSection:
         """The queries that use the most time."""
-        return MariaDBPerformanceReport(self._connect, database).get_time_consuming_queries(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_time_consuming_queries(limit, offset)
 
     def get_full_table_scan_queries(
         self, database: str = "", limit: int = 20, offset: int = 0
     ) -> PerformanceSection:
         """The queries that scan full tables."""
-        return MariaDBPerformanceReport(self._connect, database).get_full_table_scan_queries(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_full_table_scan_queries(limit, offset)
 
     def get_unused_indexes(self, database: str = "", limit: int = 20, offset: int = 0) -> PerformanceSection:
         """The indexes no query uses."""
-        return MariaDBPerformanceReport(self._connect, database).get_unused_indexes(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_unused_indexes(limit, offset)
 
     def get_redundant_indexes(
         self, database: str = "", limit: int = 20, offset: int = 0
     ) -> PerformanceSection:
         """The indexes another index covers."""
-        return MariaDBPerformanceReport(self._connect, database).get_redundant_indexes(limit, offset)
+        return MariaDBPerformanceReport(self._connect_unlogged, database).get_redundant_indexes(limit, offset)
 
     @property
     def is_performance_schema_enabled(self) -> bool:
