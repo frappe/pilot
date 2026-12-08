@@ -672,47 +672,66 @@ def test_a_delivered_alert_whose_local_write_failed_is_still_recorded(tmp_path: 
     assert [item.title for item in monitor.bench.notifications.list(10)] == ["Resource limit breached"]
 
 
-def test_run_every_keeps_running_after_a_failed_tick(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_every_keeps_running_after_a_failed_tick() -> None:
+    import threading
+
     from pilot.core.server import monitoring
 
     ticks: list[str] = []
+    stop = threading.Event()
 
     def job() -> None:
         ticks.append("tick")
         if len(ticks) == 1:
             raise RuntimeError("one bad tick")
-        raise KeyboardInterrupt
+        stop.set()
 
-    monkeypatch.setattr(monitoring.time, "sleep", lambda seconds: None)
-    with pytest.raises(KeyboardInterrupt):
-        monitoring.run_every(10.0, job)
+    monitoring.run_every(0.0, job, stop)
 
     assert ticks == ["tick", "tick"]
 
 
-def test_main_pings_sites_on_their_own_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_monitor_loops_stop_when_the_event_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from pilot.core.server import monitoring
+
+    ticked = threading.Event()
+    for name in ("collect_metrics", "update_site_rollups", "send_telemetry"):
+        monkeypatch.setattr(monitoring, name, ticked.set)
+    monkeypatch.setattr(monitoring.uptime_monitoring.UptimeRunner, "run", lambda self: None)
+    stop = threading.Event()
+
+    threads = monitoring.start_monitor_threads(stop)
+    assert ticked.wait(timeout=5)
+    stop.set()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert [thread.name for thread in threads] == ["metrics", "uptime", "rollups", "telemetry"]
+    assert not any(thread.is_alive() for thread in threads)
+
+
+def test_the_monitor_pings_sites_on_their_own_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
     from pilot.core.server import monitoring
     from pilot.core.site import uptime_monitoring
 
     loops: list[tuple[str, float, object]] = []
-    started = {name: threading.Event() for name in ("uptime", "rollups", "telemetry")}
 
-    def record_loop(interval: float, job: object) -> None:
+    def record_loop(interval: float, job: object, stop: threading.Event) -> None:
         loops.append((threading.current_thread().name, interval, job))
-        if threading.current_thread().name in started:
-            started[threading.current_thread().name].set()
 
     monkeypatch.setattr(monitoring, "run_every", record_loop)
 
-    monitoring.main()
+    for thread in monitoring.start_monitor_threads(threading.Event()):
+        thread.join()
 
-    assert all(event.wait(timeout=5) for event in started.values())
     *loops, (name, interval, uptime) = sorted(loops, key=lambda loop: loop[0])
     assert (name, interval) == ("uptime", monitoring.UPTIME_INTERVAL)
     assert loops == [
-        ("MainThread", monitoring.METRICS_INTERVAL, monitoring.collect_metrics),
+        ("metrics", monitoring.METRICS_INTERVAL, monitoring.collect_metrics),
         ("rollups", monitoring.ROLLUP_INTERVAL, monitoring.update_site_rollups),
         ("telemetry", monitoring.TELEMETRY_INTERVAL, monitoring.send_telemetry),
     ]

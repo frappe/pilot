@@ -10,6 +10,13 @@ def monitor_log_dir() -> Path:
     return Server().root / "system" / "logs"
 
 
+def monitor_lock_path() -> Path:
+    """The lock that the one Pilot daemon running the host's monitor holds."""
+    from pilot.core.server import Server
+
+    return Server().root / "system" / "monitor.lock"
+
+
 def system_log_path() -> Path:
     """The system metrics log."""
     return monitor_log_dir() / "system-stats.log"

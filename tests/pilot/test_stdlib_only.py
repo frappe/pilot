@@ -24,6 +24,8 @@ ADMIN_VENV_IMPORTS = {
     "pilot/core/database/engines/postgres.py": {"psycopg2"},
     "pilot/managers/database/mariadb.py": {"pymysql"},
     "pilot/core/server/daemon/web.py": {"a2wsgi", "uvicorn"},
+    # Imports psutil through pilot.core.server.monitoring.
+    "pilot/core/server/daemon/monitor.py": set(),
 }
 # Scripts that pilot runs with the bench's Python and never imports.
 BENCH_PYTHON_IMPORTS = {
