@@ -123,7 +123,7 @@ A vhost that receives TLS through PROXY protocol v2 uses its local `$scheme` ins
 
 ## Admin Domain
 
-The Admin backend runs behind nginx in production. The public Admin port and the internal Gunicorn port come from `[admin]`.
+The Admin backend runs behind nginx in production. The public Admin port and the internal Admin port come from `[admin]`. The bench's [Pilot daemon](#the-pilot-daemon) serves the Admin on the internal port.
 
 When using Central or another upstream proxy, keep the local Admin service private and set TLS according to where HTTPS terminates.
 
@@ -184,9 +184,29 @@ To set a fixed cap instead, add `memory_limit_mb` under `[build]` in `bench.toml
 
 Node.js builds get a heap of 75% of the cap through `NODE_OPTIONS=--max-old-space-size`. A `--max-old-space-size` that you set in `NODE_OPTIONS` takes priority.
 
+## The Pilot Daemon
+
+Each bench with a managed Admin runs one long-running Pilot process, its daemon: `python -m pilot.core.server.daemon --bench-root <bench>`. With systemd it is the unit `<bench>-admin.service`. With supervisor it is the bench's `admin` program. It does these jobs:
+
+- It serves the bench's Admin on `127.0.0.1:<admin.internal_port>`. The Flask app runs on uvicorn through a2wsgi, on 4 threads.
+- It runs the bench's task worker. A task is a child process, and the unit sets `KillMode=process`, so a running task outlives a restart and the next process's worker takes it over.
+- It can run the host monitor, see [Monitoring](#monitoring).
+
+With systemd, the socket unit `<bench>-admin.socket` holds the Admin port, so requests wait in its queue while the daemon restarts instead of getting a 502. The service starts at boot and has `Restart=always`. `pilot stop` stops the workload and the daemon, so the bench runs no task until `pilot start`.
+
+The daemon is always on. To give memory back it starts itself again in place, with the same PID and the same open socket, after 5000 requests or when 600 seconds passed without a request after at least one. It never does so while a request or a task is active. On a stop it finishes the requests still running before it leaves, within the process manager's stop timeout. A second stop signal makes it exit at once.
+
+An Admin that fails to load keeps its port and answers 503. A later request loads it again, at most once every 10 seconds, so a repaired bench serves again without a daemon restart. Each failed load writes its traceback to the log.
+
+Its log goes to `<bench>/logs/admin.log`, and the output of a crash goes to `<bench>/logs/admin.log.error.log`. It writes no access log, because a request's query string can hold a one-time sign-in token. Check it with `systemctl --user status <bench>-admin.service`. A Pilot upgrade restarts every bench's daemon to load the new code.
+
+The upgrade patch `run_admin_as_pilot_daemon` moves a host from the gunicorn Admin and the `pilot-monitor.service` unit to the daemon. It checks that the Admin environment can import the daemon before it changes a unit. It then removes the monitor unit, writes each systemd bench's Admin unit again, and fails unless that service runs. A supervisor bench gets its supervisord config again, so its `admin` program runs the new command.
+
 ## Monitoring
 
-`pilot setup production` installs `pilot-monitor.service`, one user service for the host. It collects host, database and bench metrics every 10 seconds, and it pings every production site every 15 seconds on a separate thread, so a slow metrics tick does not delay the pings. Its output goes to `system/logs/monitor.log` and `system/logs/monitor.error.log`. The service runs for the life of the host, so a Pilot upgrade restarts it to load the new code. Check it with `systemctl --user status pilot-monitor.service`.
+The host has one monitor. It collects host, database and bench metrics every 10 seconds, and it pings every production site every 15 seconds on a separate thread, so a slow metrics tick does not delay the pings.
+
+The monitor runs inside a bench's [Pilot daemon](#the-pilot-daemon) and is not a unit of its own. Each daemon on a Linux host tries to take an exclusive lock on `system/monitor.lock`, and the one that holds the lock runs the monitor. When that daemon stops, the kernel releases the lock, and another bench's daemon takes it within 30 seconds. A host where no bench daemon runs has no monitor, for example a host whose only bench is stopped with `pilot stop`. The monitor's errors go to the log of the daemon that runs it.
 
 ## Operational Notes
 
