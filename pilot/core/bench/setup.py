@@ -161,14 +161,12 @@ class ProductionSetup:
             SystemdProcessManager(self.bench).remove_units()
 
     def _setup_monitoring(self) -> None:
-        """Install the monitoring, storage and uptime timers."""
+        """Prepare the monitor and uptime logs, and install the storage timer."""
         from pilot.core.server.monitoring_config import MonitorConfigurator
         from pilot.core.site.storage.systemd import SiteStorageConfigurator
         from pilot.core.site.uptime_monitoring_config import UptimeMonitorConfigurator
 
-        monitor = MonitorConfigurator(self.bench)
-        monitor.install()
-        monitor.setup()
+        MonitorConfigurator(self.bench).setup()
 
         UptimeMonitorConfigurator(self.bench).setup()
 
