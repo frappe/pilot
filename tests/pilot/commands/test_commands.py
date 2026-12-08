@@ -825,13 +825,17 @@ def test_requirements_installs_js_for_app_with_package_json(tmp_path: Path) -> N
         assert mock_rc.call_args[0][0] == ["yarn", "install"]
 
 
-def test_upgrade_command_performs_upgrade() -> None:
+def test_upgrade_command_upgrades_then_restarts_every_admin() -> None:
     from pilot.commands.admin.upgrade import UpgradeCommand
 
-    with patch("pilot.updater.perform_upgrade") as mock_upgrade:
+    calls: list[str] = []
+    with (
+        patch("pilot.updater.perform_upgrade", side_effect=lambda on_progress: calls.append("upgrade")),
+        patch("pilot.updater.restart_admins_with_new_code", side_effect=lambda: calls.append("restart")),
+    ):
         UpgradeCommand().run()
 
-    mock_upgrade.assert_called_once()
+    assert calls == ["upgrade", "restart"]
 
 
 def test_bench_update_apps_raises_on_command_error(tmp_path: Path) -> None:

@@ -1,21 +1,14 @@
 from __future__ import annotations
 
 import io
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from pilot import updater
-from pilot.core.server.monitoring_config import MonitorConfigurator
-
-
-@pytest.fixture(autouse=True)
-def _keep_the_host_monitor_running(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    restarts: list[str] = []
-    monkeypatch.setattr(MonitorConfigurator, "restart", lambda self: restarts.append("restart monitor"))
-    return restarts
-
+from pilot.exceptions import BenchError
 
 FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -103,10 +96,8 @@ def test_perform_upgrade_routes_to_release_when_not_dev() -> None:
     dev.assert_not_called()
 
 
-def test_perform_upgrade_runs_patches_in_order_then_restarts_the_monitor(
-    _keep_the_host_monitor_running: list[str],
-) -> None:
-    calls = _keep_the_host_monitor_running
+def test_perform_upgrade_runs_patches_around_the_upgrade() -> None:
+    calls: list[str] = []
     with (
         patch.object(updater.pilot, "is_dev_build", True),
         patch.object(updater, "_upgrade_dev", side_effect=lambda _on_progress: calls.append("upgrade")),
@@ -117,7 +108,23 @@ def test_perform_upgrade_runs_patches_in_order_then_restarts_the_monitor(
     ):
         updater.perform_upgrade()
 
-    assert calls == ["pre_update", "upgrade", "post_update", "restart monitor"]
+    assert calls == ["pre_update", "upgrade", "post_update"]
+
+
+def test_every_admin_restart_is_tried_and_the_failed_benches_are_named(tmp_path: Path) -> None:
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "bench.toml").write_text("")
+    failure = subprocess.CalledProcessError(1, ["python"])
+
+    with (
+        patch("pilot.core.server.Server.benches_dir", tmp_path),
+        patch.object(updater.subprocess, "run", side_effect=[failure, None, failure]) as run,
+        pytest.raises(BenchError, match="Could not restart the admin of: a, c"),
+    ):
+        updater.restart_admins_with_new_code()
+
+    assert [call.args[0][-1] for call in run.call_args_list] == [str(tmp_path / name) for name in "abc"]
 
 
 def test_perform_upgrade_skips_post_update_patches_when_upgrade_fails() -> None:

@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pilot.exceptions import BenchError
 from pilot.managers.processes.local import ProcessManager
 from pilot.managers.processes.systemd import SystemdProcessManager
 from pilot.tasks.update_cli import UpdateCliTask
@@ -45,21 +43,6 @@ def test_run_upgrades_then_restarts_every_bench_admin_in_a_new_process(tmp_path:
         ["-P", "-m", "pilot.updater", str(first)],
         ["-P", "-m", "pilot.updater", str(second)],
     ]
-
-
-def test_one_failed_admin_restart_does_not_skip_the_others(tmp_path: Path) -> None:
-    first, _ = _benches(tmp_path, "a", "b")
-    task = UpdateCliTask(bench=MagicMock(path=first), bench_root=first)
-    failure = subprocess.CalledProcessError(1, ["python"])
-
-    with (
-        patch("pilot.core.server.Server.benches_dir", tmp_path),
-        patch("pilot.updater.subprocess.run", side_effect=[failure, None]) as run,
-        pytest.raises(BenchError, match="Could not restart the admin of: a"),
-    ):
-        task.restart_admins()
-
-    assert run.call_count == 2
 
 
 def test_restart_admin_restarts_a_managed_admin(tmp_path: Path) -> None:
