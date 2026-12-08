@@ -23,6 +23,7 @@ ADMIN_VENV_IMPORTS = {
     "pilot/core/database/engines/mariadb.py": {"pymysql"},
     "pilot/core/database/engines/postgres.py": {"psycopg2"},
     "pilot/managers/database/mariadb.py": {"pymysql"},
+    "pilot/core/server/daemon/web.py": {"a2wsgi", "uvicorn"},
 }
 # Scripts that pilot runs with the bench's Python and never imports.
 BENCH_PYTHON_IMPORTS = {
@@ -48,8 +49,11 @@ def imported_packages(tree: ast.AST) -> set[str]:
 
 
 def admin_modules_used_by_pilot() -> set[str]:
+    """Admin modules the CLI imports. Modules that run only in the admin venv may import any."""
     modules = set()
     for path in pilot_sources():
+        if path.relative_to(ROOT).as_posix() in NON_CLI_IMPORTS:
+            continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("admin."):
                 modules.add(node.module)
