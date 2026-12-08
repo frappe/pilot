@@ -11,7 +11,6 @@ import pytest
 from pilot.config import AppConfig, BenchConfig, MariaDBConfig, RedisConfig, WorkerConfig, WorkerGroup
 from pilot.core.bench import Bench
 from pilot.exceptions import CommandError, ConfigError
-from pilot.managers.processes.systemd import SystemdProcessManager
 from pilot.managers.redis import RedisManager
 
 
@@ -595,18 +594,27 @@ def test_systemd_admin_socket_listens_on_internal_port(tmp_path: Path) -> None:
     assert "PartOf=" not in socket_unit
 
 
-def test_systemd_admin_service_runs_gunicorn_with_idle_timeout(tmp_path: Path) -> None:
+def test_systemd_admin_unit_runs_the_bench_daemon_and_always_restarts(tmp_path: Path) -> None:
+    from pilot.core.server import Server
+    from pilot.managers.processes.definitions import ProcessDefinitionBuilder
+
     mgr = _make_systemd_manager(tmp_path)
-    service = mgr._admin_service_text()
-    assert "admin.backend.wsgi:application" in service
-    # The value must outlive an image builder's pre-snapshot window, so assert the
-    # constant reaches the unit rather than pinning a number here.
-    assert f'Environment="BENCH_ADMIN_IDLE_TIMEOUT={SystemdProcessManager.admin_idle_timeout}"' in service
-    assert SystemdProcessManager.admin_idle_timeout >= 600
+    mgr.systemd_conf_dir.mkdir(parents=True, exist_ok=True)
+    admin = ProcessDefinitionBuilder(mgr.bench, tmp_path / "env" / "bin" / "python", False).admin_definition()
+    with (
+        patch("pilot.managers.processes.systemd.AdminEnvManager"),
+        patch.object(mgr, "_prod_process_definitions", return_value=[admin]),
+    ):
+        mgr.write_config()
+
+    service = (mgr.systemd_conf_dir / "test-bench-admin.service").read_text()
+    assert f"-m pilot.core.server.daemon --bench-root {mgr.bench.path}\n" in service
+    assert f"WorkingDirectory={Server().root}\n" in service
+    assert "BENCH_ADMIN" not in service
     assert "Requires=test-bench-admin.socket" in service
     assert "After=test-bench-admin.socket" in service
-    # Re-activation is via the socket, not a systemd restart loop.
-    assert "Restart=no" in service
+    assert "Restart=always\nRestartSec=2s\n" in service
+    # Tasks run as the daemon's children and must outlive it.
     assert "KillMode=process" in service
     # Not PartOf the target - stopping the workload must not stop the admin.
     assert "PartOf=" not in service
@@ -639,7 +647,6 @@ def test_systemd_generate_config_writes_admin_socket(tmp_path: Path) -> None:
         mgr.write_config()
     assert (mgr.systemd_conf_dir / "test-bench-admin.socket").exists()
     assert (mgr.systemd_conf_dir / "test-bench-admin.service").exists()
-    assert (mgr.bench.config_path / "admin-gunicorn.conf.py").exists()
 
 
 def test_systemd_is_running_true_when_systemctl_exits_zero(tmp_path: Path) -> None:
@@ -912,11 +919,11 @@ def _admin_activation(tmp_path: Path, monkeypatch, socket_active: bool, service_
     return [call[2:] for call in calls if call[2] != "is-active"]
 
 
-def test_start_leaves_a_listening_unchanged_admin_alone(tmp_path: Path, monkeypatch) -> None:
+def test_start_keeps_a_listening_unchanged_admin_socket(tmp_path: Path, monkeypatch) -> None:
     """Restarting the socket drops queued requests, which nginx turns into 502s."""
     calls = _admin_activation(tmp_path, monkeypatch, socket_active=True, service_changed=False, socket_changed=False)
 
-    assert calls == []
+    assert calls == [["start", "test-bench-admin.service"]]
 
 
 def test_a_changed_admin_service_restarts_behind_its_socket(tmp_path: Path, monkeypatch) -> None:
@@ -930,6 +937,19 @@ def test_an_idle_admin_socket_is_activated(tmp_path: Path, monkeypatch) -> None:
     calls = _admin_activation(tmp_path, monkeypatch, socket_active=False, service_changed=False, socket_changed=False)
 
     assert ["restart", "test-bench-admin.socket"] in calls
+
+
+@pytest.mark.parametrize(
+    ("socket_active", "service_changed", "socket_changed"),
+    [(True, True, False), (True, False, True), (False, False, False)],
+)
+def test_activating_the_admin_leaves_its_service_running(
+    tmp_path: Path, monkeypatch, socket_active: bool, service_changed: bool, socket_changed: bool
+) -> None:
+    """The Admin runs the bench's task worker, so it must not wait for a first connection."""
+    calls = _admin_activation(tmp_path, monkeypatch, socket_active, service_changed, socket_changed)
+
+    assert calls[-1] == ["start", "test-bench-admin.service"]
 
 
 def test_enable_admin_at_boot_enables_the_admin_service(tmp_path: Path, monkeypatch) -> None:

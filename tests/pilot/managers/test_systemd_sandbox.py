@@ -336,7 +336,7 @@ def test_control_files_are_read_only_or_hidden_from_workloads() -> None:
     properties = SystemdRenderer.get_sandbox_properties(BENCH, BENCHES)
 
     read_only = next(line for line in properties if line.startswith("BindReadOnlyPaths="))
-    for name in ("services", "nginx", "admin-gunicorn.conf.py", "gunicorn.conf.py"):
+    for name in ("services", "nginx", "gunicorn.conf.py"):
         assert f"-{BENCH}/config/{name}" in read_only
     assert f"-{BENCH}/sites/common_site_config.json" in read_only
     writable = next(line for line in properties if line.startswith("ReadWritePaths="))

@@ -219,7 +219,7 @@ class ProcessManager:
         pass
 
     def wake_admin(self) -> None:
-        """Start an Admin that stopped on idle. Only a socket-activated Admin stops."""
+        """Do nothing; pilot start and supervisord already run the Admin with the bench."""
 
     def is_admin_running(self) -> bool:
         """Whether the Admin port is open."""

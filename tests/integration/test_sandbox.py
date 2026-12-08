@@ -166,7 +166,7 @@ def run_sandboxed(sandboxed: Path):
         "systemd-run --user --pipe true",
         "touch {bench}/config/services/escape.service",
         "echo x >> {bench}/config/services/*-web.service",
-        "echo x >> {bench}/config/admin-gunicorn.conf.py",
+        "echo x >> {bench}/config/gunicorn.conf.py",
         "mkdir {bench}/config/nginx/planted",
         "mkdir {bench}/config/letsencrypt/planted",
         "cat {bench}/bench.toml",
