@@ -10,13 +10,13 @@ interface Item extends AppTask {
   name: string
   title: string
   logoUrl: string
-  verb: 'install' | 'uninstall'
+  verb: 'install' | 'uninstall' | 'update'
 }
 
 interface Props {
   items: Item[]
   /** Pilot's page for a task, or empty when the user can't open the server. */
-  getTaskUrl: (taskId: string) => string
+  getTaskUrl: (item: Item) => string
 }
 
 const props = defineProps<Props>()
@@ -55,7 +55,7 @@ watch(
         :task-id="item.taskId"
         :task="item.task"
         :is-unreachable="item.isUnreachable"
-        :log-url="getTaskUrl(item.taskId)"
+        :log-url="getTaskUrl(item)"
         :waiting-for="runningTask?.title"
         @retry="emit('retry', item)"
         @dismiss="emit('dismiss', item.name)"
