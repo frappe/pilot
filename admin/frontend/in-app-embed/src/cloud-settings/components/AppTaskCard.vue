@@ -11,11 +11,11 @@ const __ = useTranslation()
 interface Props {
   title: string
   logoUrl?: string
-  verb: 'install' | 'uninstall'
+  verb: 'install' | 'uninstall' | 'update'
   taskId: string
   task?: TaskStatus
   isUnreachable?: boolean
-  /** Pilot's page for this task. Empty when the user can't open the server, such as on a trial. */
+  /** Pilot's page for this task, or its updates page for an update. Empty when the user can't open the server, such as on a trial. */
   logUrl?: string
   /** The app whose install runs ahead of this one, if any. */
   waitingFor?: string
@@ -33,7 +33,7 @@ onBeforeUnmount(() => clearInterval(timer))
 const isFailed = computed(() => ['failed', 'killed'].includes(props.task?.status || ''))
 const isQueued = computed(() => !isFailed.value && !props.task?.started_at)
 const steps = computed(() => props.task?.steps || [])
-const currentStep = computed(() => steps.value.findLast((step) => step.status !== 'done'))
+const currentStep = computed(() => steps.value.find((step) => step.status === 'running' || step.status === 'failed'))
 
 const elapsed = computed(() => {
   const started = Date.parse(props.task?.started_at || '')
@@ -45,13 +45,24 @@ const elapsed = computed(() => {
 
 const headline = computed(() => {
   const title = [props.title]
-  if (props.verb === 'uninstall') {
-    if (isFailed.value) return __("Couldn't uninstall {0}", title)
-    return isQueued.value ? __('Waiting to uninstall {0}', title) : __('Uninstalling {0}', title)
+  const [failed, queued, running] = {
+    install: [__("Couldn't install {0}", title), __('Waiting to install {0}', title), __('Installing {0}', title)],
+    uninstall: [__("Couldn't uninstall {0}", title), __('Waiting to uninstall {0}', title), __('Uninstalling {0}', title)],
+    update: [__("Couldn't update {0}", title), __('Waiting to update {0}', title), __('Updating {0}', title)],
+  }[props.verb]
+
+  if (isFailed.value) return failed
+  return isQueued.value ? queued : running
+})
+
+const maintenanceNote = computed(() => {
+  if (isFailed.value) return ''
+  if (props.verb === 'update') return __('Your site is read-only until the update finishes.')
+  if (['install-app', 'uninstall-app'].includes(props.task?.command || '')) {
+    return __('Your site is in maintenance mode until this finishes.')
   }
 
-  if (isFailed.value) return __("Couldn't install {0}", title)
-  return isQueued.value ? __('Waiting to install {0}', title) : __('Installing {0}', title)
+  return ''
 })
 
 const subline = computed(() => {
@@ -62,7 +73,12 @@ const subline = computed(() => {
   return steps.value.length ? __('Finishing') : __('Starting')
 })
 
-const stepIcon = { done: 'lucide-circle-check text-ink-green-5', running: 'lucide-loader-circle animate-spin text-ink-gray-6', failed: 'lucide-circle-x text-ink-red-5' }
+const stepIcon = {
+  pending: 'lucide-circle text-ink-gray-4',
+  done: 'lucide-circle-check text-ink-green-5',
+  running: 'lucide-loader-circle animate-spin text-ink-gray-6',
+  failed: 'lucide-circle-x text-ink-red-5',
+}
 
 const copyDetails = async () => {
   try {
@@ -88,7 +104,12 @@ const copyDetails = async () => {
     </div>
 
     <ol v-if="steps.length" class="mt-4 space-y-2">
-      <li v-for="step in steps" :key="step.key" class="text-sm text-ink-gray-8">
+      <li
+        v-for="step in steps"
+        :key="step.key"
+        class="text-sm"
+        :class="step.status === 'pending' ? 'text-ink-gray-5' : 'text-ink-gray-8'"
+      >
         <div class="flex items-center gap-2">
           <span :class="[stepIcon[step.status], 'size-4 shrink-0']" aria-hidden="true" />
           {{ step.label }}
@@ -114,12 +135,9 @@ const copyDetails = async () => {
       :description="__('It keeps running on the server. We keep trying to reach it.')"
     />
 
-    <p
-      v-if="['install-app', 'uninstall-app'].includes(task?.command || '') && !isFailed"
-      class="mt-4 flex items-start gap-2 text-p-sm text-ink-gray-6"
-    >
+    <p v-if="maintenanceNote" class="mt-4 flex items-start gap-2 text-p-sm text-ink-gray-6">
       <span class="lucide-wrench mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      {{ __("Your site is in maintenance mode until this finishes. You can close Cloud Settings. It keeps running.") }}
+      {{ maintenanceNote }}
     </p>
 
     <template v-if="isFailed">
@@ -128,14 +146,22 @@ const copyDetails = async () => {
       </p>
 
       <div class="mt-4 flex flex-wrap gap-2">
-        <Button variant="solid" icon-left="lucide-rotate-cw" :label="__('Try again')" @click="emit('retry')" />
+        <!-- A failed update waits on Pilot's updates page for a retry or a restore, so a new one would only conflict. -->
+        <Button v-if="verb !== 'update'" variant="solid" icon-left="lucide-rotate-cw" :label="__('Try again')" @click="emit('retry')" />
         <Button
           v-if="logUrl"
+          :variant="verb === 'update' ? 'solid' : 'subtle'"
           icon-right="lucide-arrow-up-right"
           :label="__('Open in Pilot')"
           @click="openExternal(logUrl)"
         />
-        <Button v-else icon-left="lucide-copy" :label="__('Copy details for support')" @click="copyDetails" />
+        <Button
+          v-else
+          :variant="verb === 'update' ? 'solid' : 'subtle'"
+          icon-left="lucide-copy"
+          :label="__('Copy details for support')"
+          @click="copyDetails"
+        />
         <Button class="ml-auto" variant="ghost" :label="__('Dismiss')" @click="emit('dismiss')" />
       </div>
     </template>
