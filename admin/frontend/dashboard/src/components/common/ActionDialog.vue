@@ -75,7 +75,7 @@ const emit = defineEmits(['confirm'])
             size="xl"
           />
 
-          <div class="flex min-w-0 flex-col gap-1">
+          <div class="flex min-w-0 flex-col">
             <p
               class="truncate text-base-medium text-ink-gray-8"
               :class="{ 'font-mono': subject.mono }"

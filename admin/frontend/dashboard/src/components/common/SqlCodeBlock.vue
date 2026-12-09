@@ -5,9 +5,10 @@ import CodeBlock from '@/components/common/CodeBlock.vue'
 
 interface Props {
   code: string
+  copyable?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { copyable: true })
 
 const keywords = new Set(
   `SELECT FROM WHERE AND OR NOT IN IS NULL AS ON JOIN LEFT RIGHT INNER OUTER GROUP BY ORDER HAVING
@@ -31,7 +32,7 @@ const parts = computed(() =>
 </script>
 
 <template>
-  <CodeBlock :code="code">
+  <CodeBlock :code="code" :copyable="copyable">
     <span v-for="(part, index) in parts" :key="index" :class="part.tone">{{ part.text }}</span>
   </CodeBlock>
 </template>

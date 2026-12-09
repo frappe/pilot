@@ -181,19 +181,10 @@ const binlogRows = computed(() =>
   })),
 )
 
-const killDetails = computed(() => {
-  const process = killTarget.value
-  if (!process) return []
-  // A blocker picked from the Locks tab carries only its id and query.
-  return [
-    { label: 'User', value: process.user },
-    { label: 'Database', value: process.database },
-    { label: 'State', value: process.command },
-    {
-      label: 'Running for',
-      value: process.duration_seconds === null ? null : formatSeconds(process.duration_seconds),
-    },
-  ].filter((detail) => detail.value)
+const killDuration = computed(() => {
+  const seconds = killTarget.value?.duration_seconds
+
+  return seconds === null || seconds === undefined ? '' : formatSeconds(seconds)
 })
 
 const killQuery = computed(() => formatSql(killTarget.value?.query || ''))
@@ -207,15 +198,12 @@ const pendingSize = computed(() =>
 
 // Deletion is always a contiguous run from the oldest file, so the range says
 // everything a list of names would - and stays readable at hundreds of files.
-const purgeDetails = computed(() => {
+const purgeRange = computed(() => {
   const files = pendingFiles.value
-  if (!files.length) return []
-  const kept = binlogs.value[pendingIndex.value + 1]
-  return [
-    { label: 'Oldest deleted', value: files[0].name },
-    { label: 'Newest deleted', value: files[files.length - 1].name },
-    { label: 'Kept from', value: kept ? kept.name : '—' },
-  ]
+
+  if (files.length < 2) return files[0]?.name ?? ''
+
+  return `${files[0].name} to .${files[files.length - 1].name.split('.').pop()}`
 })
 
 const lockColumnsBadge = computed(() =>
@@ -761,60 +749,72 @@ onMounted(load)
   </template>
 
   <Dialog v-model="showKillDialog" title="Kill database process" size="sm">
-    <p class="text-ink-gray-7 text-p-base">
-      Close connection <strong>{{ killTarget?.id }}</strong> and roll back whatever it is running?
-      Any bench sharing this server may own it.
-    </p>
+    <div class="flex flex-col gap-3">
+      <div class="flex items-center gap-3">
+        <span class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
+          <span class="lucide-plug-zap size-4 text-ink-gray-5" aria-hidden="true" />
+        </span>
 
-    <dl class="flex flex-col gap-2 mt-4 text-base">
-      <div
-        v-for="item in killDetails"
-        :key="item.label"
-        class="flex justify-between items-baseline gap-4"
-      >
-        <dt class="text-ink-gray-5 shrink-0">{{ item.label }}</dt>
-        <dd class="font-medium text-ink-gray-8 truncate">{{ item.value }}</dd>
+        <div class="flex min-w-0 flex-1 flex-col">
+          <span class="truncate text-base-medium text-ink-gray-8">
+            Connection {{ killTarget?.id }}
+          </span>
+
+          <span v-if="killTarget?.database" class="truncate font-mono text-xs text-ink-gray-5">
+            {{ killTarget.database }}
+          </span>
+
+          <span v-else class="truncate text-sm text-ink-gray-5">Lock blocker</span>
+        </div>
+
+        <span v-if="killDuration" class="shrink-0 text-sm tabular-nums text-ink-gray-7">
+          {{ killDuration }}
+        </span>
       </div>
-    </dl>
 
-    <p v-if="killQuery" class="mt-4 mb-1.5 text-ink-gray-5 text-sm">Query</p>
+      <p class="text-p-sm text-ink-gray-6">Rolls back its open transaction.</p>
 
-    <SqlCodeBlock v-if="killQuery" :code="killQuery" />
+      <SqlCodeBlock v-if="killQuery" :code="killQuery" />
 
-    <ErrorMessage v-if="killError" :message="killError" class="mt-4" />
+      <ErrorMessage v-if="killError" :message="killError" />
+    </div>
 
     <template #actions>
       <div class="flex justify-end gap-2">
-        <Button @click="showKillDialog = false">Cancel</Button>
+        <Button variant="subtle" @click="showKillDialog = false">Cancel</Button>
         <Button variant="solid" theme="red" :loading="killing" @click="kill">Kill process</Button>
       </div>
     </template>
   </Dialog>
 
   <Dialog v-model="showPurgeDialog" title="Delete binary logs" size="sm">
-    <p class="text-ink-gray-7 text-p-base">
-      Permanently delete
-      <strong>{{ pendingFiles.length }} file{{ pendingFiles.length === 1 ? '' : 's' }}</strong>,
-      freeing {{ pendingSize }}? Binary logs are shared by every bench on this server and are used
-      for point-in-time recovery and replication.
-    </p>
+    <div class="flex flex-col gap-3">
+      <div class="flex items-center gap-3">
+        <span class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
+          <span class="lucide-trash-2 size-4 text-ink-gray-5" aria-hidden="true" />
+        </span>
 
-    <dl class="space-y-1.5 bg-surface-gray-1 mt-3 p-3 rounded-6 text-xs">
-      <div
-        v-for="item in purgeDetails"
-        :key="item.label"
-        class="flex justify-between items-baseline gap-4"
-      >
-        <dt class="text-ink-gray-5 shrink-0">{{ item.label }}</dt>
-        <dd class="font-mono font-medium text-ink-gray-8 truncate">{{ item.value }}</dd>
+        <div class="flex min-w-0 flex-1 flex-col">
+          <span class="truncate text-base-medium text-ink-gray-8">
+            {{ pendingFiles.length }}
+            file{{ pendingFiles.length === 1 ? '' : 's' }}
+          </span>
+          <span class="truncate font-mono text-xs text-ink-gray-5">{{ purgeRange }}</span>
+        </div>
+
+        <span class="shrink-0 text-sm tabular-nums text-ink-gray-7">{{ pendingSize }}</span>
       </div>
-    </dl>
 
-    <ErrorMessage v-if="purgeError" :message="purgeError" class="mt-3" />
+      <p class="text-p-sm text-ink-gray-6">
+        Shared by every bench and used for point-in-time recovery and replication.
+      </p>
+
+      <ErrorMessage v-if="purgeError" :message="purgeError" />
+    </div>
 
     <template #actions>
       <div class="flex justify-end gap-2">
-        <Button variant="ghost" @click="showPurgeDialog = false">Cancel</Button>
+        <Button variant="subtle" @click="showPurgeDialog = false">Cancel</Button>
         <Button variant="solid" theme="red" :loading="purging" @click="purge">Delete</Button>
       </div>
     </template>
