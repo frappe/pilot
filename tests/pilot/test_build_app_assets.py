@@ -232,3 +232,67 @@ def test_script_checks_out_required_apps_next_to_the_app(tmp_path: Path, environ
     )
 
     assert read_calls(environment)[-1] == "whatsapp develop, telephony main"
+
+
+def make_releases(path: Path, tags: list[str]) -> None:
+    """A commit and a tag on it for each of `tags`, in a repository that exists."""
+    for tag in tags:
+        subprocess.run(
+            ["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", tag],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(path), "tag", tag], check=True)
+
+
+def make_app_with_integrations(tmp_path: Path, integrations: str) -> tuple[Path, Path]:
+    """A helpdesk checkout that declares `integrations`, and the GitHub it builds against."""
+    github = tmp_path / "github"
+    write_package(github / "frappe" / "frappe")
+    (github / "frappe" / "frappe" / "yarn.lock").write_text("")
+    make_repository(github / "frappe" / "frappe", ["develop"])
+    make_repository(github / "frappe" / "whatsapp", ["develop"])
+    # A tag that is no version, and releases out of version order.
+    make_releases(github / "frappe" / "whatsapp", ["v1.6.1", "v1.10.0", "v1.9.0", "v2.0.0", "assets-develop"])
+    app = tmp_path / "helpdesk"
+    (app / "helpdesk").mkdir(parents=True)
+    (app / "helpdesk" / "hooks.py").write_text("")
+    (app / "pyproject.toml").write_text(f"[tool.bench.frappe-integrations]\n{integrations}\n")
+    make_repository(app, ["develop"])
+    return app, github
+
+
+def test_script_checks_out_an_integration_at_its_newest_release_in_range(
+    tmp_path: Path, environment: dict[str, str]
+) -> None:
+    app, github = make_app_with_integrations(tmp_path, 'whatsapp = ">=1.7.0, <2.0.0"')
+    write_executable(
+        tmp_path / "bin" / "yarn",
+        YARN_STUB + 'echo "whatsapp $(git -C ../whatsapp describe --tags --exact-match)" >> "$LOG"\n',
+    )
+
+    subprocess.run(
+        ["bash", str(SCRIPT), str(app), "develop", str(tmp_path / "out")],
+        env={**environment, "PILOT_GITHUB_URL": str(github)},
+        check=True,
+        capture_output=True,
+    )
+
+    assert read_calls(environment)[-1] == "whatsapp v1.10.0"
+
+
+def test_script_stops_when_no_release_of_an_integration_is_in_range(
+    tmp_path: Path, environment: dict[str, str]
+) -> None:
+    app, github = make_app_with_integrations(tmp_path, 'whatsapp = ">=3.0.0"')
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(app), "develop", str(tmp_path / "out")],
+        env={**environment, "PILOT_GITHUB_URL": str(github)},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "no release of" in result.stderr
+    assert "is in the range >=3.0.0" in result.stderr
+    assert not list((tmp_path / "out").glob("*.tar.gz"))

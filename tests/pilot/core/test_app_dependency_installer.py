@@ -194,6 +194,21 @@ def test_marketplace_dependencies_stay_when_the_checkout_declares_none(tmp_path:
     assert AppDependencyInstaller(bench, app).get_declared_dependencies() is None
 
 
+def test_an_integration_is_not_a_dependency_to_install(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path)
+    bench.create_directories()
+    app = make_app(bench, "helpdesk")
+    (bench.apps_path / "helpdesk").mkdir(parents=True)
+    (bench.apps_path / "helpdesk" / "pyproject.toml").write_text(
+        '[project]\nname = "helpdesk"\n\n[tool.bench.frappe-dependencies]\nfrappe = ">=16.0.0-dev"\n\n'
+        '[tool.bench.frappe-integrations]\nwhatsapp = ">=1.7.0,<2.0.0"\n'
+    )
+    installer = AppDependencyInstaller(bench, app)
+
+    assert installer.get_declared_dependencies() == {}
+    assert "whatsapp" not in installer._missing_required_apps()
+
+
 def test_a_malformed_dependency_table_fails_instead_of_using_the_marketplace(tmp_path: Path) -> None:
     bench = make_bench(tmp_path)
     bench.create_directories()

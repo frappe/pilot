@@ -538,6 +538,57 @@ def test_frappe_compatibility_ignores_an_app_that_is_not_installed(tmp_path: Pat
     FrappeCompatibilityCheck().run(app)
 
 
+def _make_app_integrating_whatsapp(bench_root: Path, integrations: str) -> App:
+    _make_frappe_at(bench_root, "16.5.0")
+    return _make_app(
+        bench_root,
+        "myapp",
+        '[project]\nname = "myapp"\n\n[tool.bench.frappe-dependencies]\nfrappe = ">=16.0.0,<17.0.0"\n\n'
+        + integrations,
+        {"myapp/hooks.py": "app_name = 'myapp'\n"},
+    )
+
+
+def _make_whatsapp_at(bench_root: Path, version: str) -> None:
+    package = bench_root / "apps" / "whatsapp" / "whatsapp"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(f'__version__ = "{version}"\n')
+
+
+def test_frappe_compatibility_ignores_an_integration_the_bench_does_not_have(tmp_path: Path) -> None:
+    """An integration is optional, so nothing installs it and nothing asks for it."""
+    app = _make_app_integrating_whatsapp(tmp_path, '[tool.bench.frappe-integrations]\nwhatsapp = ">=1.7.0,<2.0.0"\n')
+
+    FrappeCompatibilityCheck().run(app)
+    assert ImportCheck.get_declared_dependencies(app) == []
+
+
+def test_frappe_compatibility_holds_an_installed_integration_to_its_range(tmp_path: Path) -> None:
+    app = _make_app_integrating_whatsapp(tmp_path, '[tool.bench.frappe-integrations]\nwhatsapp = ">=1.7.0,<2.0.0"\n')
+    _make_whatsapp_at(tmp_path, "1.6.1")
+
+    with pytest.raises(AppValidationError, match=r"needs whatsapp >=1\.7\.0,<2\.0\.0, but 1\.6\.1 is installed"):
+        FrappeCompatibilityCheck().run(app)
+
+    (tmp_path / "apps" / "whatsapp" / "whatsapp" / "__init__.py").write_text('__version__ = "1.8.2"\n')
+    FrappeCompatibilityCheck().run(app)
+
+
+def test_frappe_compatibility_rejects_an_unreadable_integration_range(tmp_path: Path) -> None:
+    app = _make_app_integrating_whatsapp(tmp_path, '[tool.bench.frappe-integrations]\nwhatsapp = ">=1.7.0 <2.0.0"\n')
+
+    with pytest.raises(AppValidationError, match=r"'whatsapp' in pyproject.toml's \[tool\.bench\.frappe-integrations\]"):
+        FrappeCompatibilityCheck().run(app)
+
+
+def test_frappe_compatibility_rejects_an_integrations_table_that_is_not_a_table(tmp_path: Path) -> None:
+    """No other check reads this table, so a list here would otherwise pass unseen."""
+    app = _make_app_integrating_whatsapp(tmp_path, '[tool.bench]\nfrappe-integrations = ["whatsapp"]\n')
+
+    with pytest.raises(AppValidationError, match=r"invalid \[tool\.bench\.frappe-integrations\]"):
+        FrappeCompatibilityCheck().run(app)
+
+
 def test_fixtures_pass_when_every_file_parses(tmp_path: Path) -> None:
     app = _make_app(
         tmp_path,

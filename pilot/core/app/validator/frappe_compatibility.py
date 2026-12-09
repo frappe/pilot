@@ -5,7 +5,7 @@ import typing
 
 from pilot._vendor.packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pilot._vendor.packaging.version import InvalidVersion, Version
-from pilot.core.app.validator.base import get_bench_python, module_path, read_pyproject
+from pilot.core.app.validator.base import bench_table, get_bench_python, module_path
 from pilot.core.app.validator.utils.bench_runner import run_in_bench
 from pilot.exceptions import AppValidationError, BenchError
 
@@ -22,7 +22,12 @@ class FrappeCompatibilityCheck:
     which is what catches a new revision that needs a newer frappe than the
     bench runs. An app that declares nothing is left alone, so an app older
     than the rule still updates.
+
+    `[tool.bench.frappe-integrations]` names apps the app works with but does
+    not require. Pilot never installs them; one the bench has must be in range.
     """
+
+    version_tables = ("frappe-dependencies", "frappe-integrations")
 
     version_ast_script = """
 import ast, json, sys
@@ -51,15 +56,12 @@ print(json.dumps({"version": version}))
 """
 
     def run(self, app: "App") -> None:
-        """Raise when the app does not support the bench's Frappe version."""
-        declared = (read_pyproject(app) or {}).get("tool", {}).get("bench", {}).get("frappe-dependencies", {})
-        if not isinstance(declared, dict):
-            return  # DependencyDeclarationsCheck reports a malformed table on install
-
+        """Raise when an app on the bench is outside the versions the app declares."""
         problems = [
             problem
-            for name, specifier in declared.items()
-            if (problem := self._mismatch(app, name, str(specifier)))
+            for table in self.version_tables
+            for name, specifier in self.get_declared_versions(app, table).items()
+            if (problem := self._mismatch(app, table, name, str(specifier)))
         ]
         if problems:
             raise AppValidationError(
@@ -69,11 +71,26 @@ print(json.dumps({"version": version}))
                 "supports what is installed."
             )
 
-    def _mismatch(self, app: "App", name: str, specifier: str) -> str | None:
+    @staticmethod
+    def get_declared_versions(app: "App", table: str) -> dict:
+        """One `[tool.bench]` version table as {app: version specifier}."""
+        declared = bench_table(app).get(table, {})
+        if isinstance(declared, dict):
+            return declared
+        if table == "frappe-dependencies":
+            return {}  # DependencyDeclarationsCheck reports a malformed table on install
+        raise AppValidationError(
+            f"'{app.config.name}' has an invalid [tool.bench.{table}] in pyproject.toml: "
+            f"expected a table of versions, got {type(declared).__name__}.\n"
+            'Use one entry per app, e.g. whatsapp = ">=1.7.0,<2.0.0"'
+        )
+
+    def _mismatch(self, app: "App", table: str, name: str, specifier: str) -> str | None:
         """Why the installed `name` falls outside `specifier`, or None if it fits.
 
         None also means there is nothing to compare: the app isn't installed - the
-        dependency installer reports that - or it states no readable version.
+        dependency installer reports a required one, and an integration is
+        optional - or it states no readable version.
         """
         try:
             # Without prereleases the bench's own dev build matches nothing.
@@ -83,7 +100,7 @@ print(json.dumps({"version": version}))
             # covers [project], and DependencyDeclarationsCheck is install-only.
             raise AppValidationError(
                 f"'{app.config.name}' declares an unreadable version for '{name}' in "
-                f"pyproject.toml's [tool.bench.frappe-dependencies]: {specifier!r} ({exc}).\n"
+                f"pyproject.toml's [tool.bench.{table}]: {specifier!r} ({exc}).\n"
                 'Use comma-separated PEP 440 ranges, e.g. frappe = ">=16.0.0,<17.0.0"'
             ) from exc
 

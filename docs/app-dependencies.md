@@ -26,6 +26,17 @@ fits the bench without one.
 Prefer ranges over exact pins. `markdown==3.8.2` says no other app on the bench may ever need a
 different version - which is a claim about other people's apps, not just your own.
 
+## Apps an app works with but does not require
+
+```toml
+[tool.bench.frappe-integrations]
+whatsapp = ">=1.7.0,<2.0.0"
+```
+
+An entry here means: never install this app for me, but where the bench has it, it must be in this range. Pilot does not install these apps, and a bench without them passes every check. The [Frappe compatibility](#frappe-compatibility) check compares the range with the version of an app the bench has, the same way it does for `[tool.bench.frappe-dependencies]`.
+
+The [prebuilt assets](prebuilt-assets.md) build also reads the table, so an app whose frontend is built with an optional app's source declares it here.
+
 ## What Pilot checks, and when
 
 Every check runs on every path - `get-app`, `update`/migration, and `switch-branch`. A revision can
@@ -45,6 +56,8 @@ another app pinned without complaint.
 
 `[tool.bench.frappe-dependencies]` is compared against the versions actually installed. An app that
 declares nothing is skipped, so a legacy app still updates.
+
+`[tool.bench.frappe-integrations]` is compared the same way, for the apps the bench has. An app in that table that the bench does not have is skipped.
 
 Version comparison follows PEP 440, which excludes pre-releases from an exclusive upper bound: a
 bench running frappe `develop` reports `17.0.0-dev`, and that does **not** satisfy `<17.0.0`. An app

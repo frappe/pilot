@@ -14,6 +14,13 @@ Apps that publish nothing continue to work. Pilot builds their assets on the ser
 
 The archive holds `<app>/public/dist`, each declared SPA, and the files the build writes that git ignores under `<app>/public` and `<app>/www`, such as a generated CSS file. Its manifest also holds the app's entries of `assets.json` and `assets-rtl.json`, and Pilot merges them in place of the app's old entries. The framework app `frappe` uses the same workflow. Its archive also holds the Studio editor, the islands that desk draws, such as charts, and the page islands of Frappe's own pages. A bench where no other app has Frappe UI pages uses the page islands as they are; otherwise Pilot builds every app's page islands after the download. An app that exports Studio apps (`studio/<name>/`) also publishes their build, `<app>/public/app_builds`. Frappe builds them in Python, so for such an app the workflow also installs Frappe's Python package, without `mysqlclient`. When an archive does not hold them, Pilot builds them after the download with Frappe's Studio editor. Before a server build of such an app, Pilot installs the JS dependencies of the editor, which a prebuilt Frappe does not have. An app that has no `package.json` and no `*.bundle.*` files publishes an empty archive, so that benches do not build it.
 
+The build checks out two kinds of other apps beside the app, because a frontend can import from a sibling checkout:
+
+- Each app in the `required_apps` of `hooks.py`, at the Frappe branch when the app has that branch, and at its default branch otherwise.
+- Each app in `[tool.bench.frappe-integrations]` of `pyproject.toml`, at its newest release tag in the declared range. The build stops when no release is in the range. See [App Dependencies](app-dependencies.md#apps-an-app-works-with-but-does-not-require).
+
+A bare app name is a repository of the `frappe` organization.
+
 The release `assets-<branch>` is a pre-release that holds files only. It is not a version release of the app. Do not edit it.
 
 ## Set Up an App
@@ -172,4 +179,5 @@ It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps also
 ## Limits
 
 - Only public GitHub repositories are supported.
+- The archive holds the frontend as built with the newest release of each integration at build time. A bench with an older release in the range can show parts that its version of the integration does not have.
 - Pilot looks up the release by the branch that is checked out. An app on a detached HEAD is built on the server.

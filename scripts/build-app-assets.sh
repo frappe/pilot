@@ -96,6 +96,56 @@ for slug in $required_output; do
     echo "==> Checking out required app $slug"
     git clone --quiet --depth 1 "${branch_args[@]}" "$github_url/$slug" "$bench/apps/${slug##*/}"
 done
+pilot_root=$(dirname "$(dirname "$(realpath "$0")")")
+# [tool.bench.frappe-integrations] as "<app> <version range>" per line: apps the app works with
+# but does not require. A bare name is a frappe/ repository.
+integration_apps() {
+    python3 - "$app_dir/pyproject.toml" <<'EOF'
+import sys
+import tomllib
+
+try:
+    with open(sys.argv[1], "rb") as f:
+        table = tomllib.load(f).get("tool", {}).get("bench", {}).get("frappe-integrations", {})
+except FileNotFoundError:
+    table = {}
+for name, specifier in table.items():
+    print(name, str(specifier).replace(" ", ""))
+EOF
+}
+# The newest release tag of repository $1 whose version is in range $2.
+newest_release() {
+    git ls-remote --tags --refs "$1" | PYTHONPATH="$pilot_root" python3 -c '
+import sys
+
+from pilot._vendor.packaging.specifiers import SpecifierSet
+from pilot._vendor.packaging.version import InvalidVersion, Version
+
+tags = {}
+for line in sys.stdin:
+    tag = line.strip().rpartition("refs/tags/")[2]
+    try:
+        tags[Version(tag)] = tag
+    except InvalidVersion:
+        continue
+in_range = list(SpecifierSet(sys.argv[2]).filter(tags))
+if not in_range:
+    sys.exit(f"error: no release of {sys.argv[1]} is in the range {sys.argv[2]}")
+print(tags[max(in_range)])
+' "$1" "$2"
+}
+# A substitution, so a malformed pyproject.toml stops the build.
+integration_output=$(integration_apps)
+# The frontend is built with each integration, and a site shows it where the app is installed.
+while read -r name range; do
+    # A required app is already checked out.
+    if [ -z "$name" ] || [ -d "$bench/apps/$name" ]; then
+        continue
+    fi
+    tag=$(newest_release "$github_url/frappe/$name" "$range")
+    echo "==> Checking out integration frappe/$name at $tag"
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" "$github_url/frappe/$name" "$bench/apps/$name"
+done <<< "$integration_output"
 # A copy, not a symlink: frappe-ui finds the app by walking up the real path to apps/.
 cp -a "$app_dir" "$bench/apps/$app"
 app_dir="$bench/apps/$app"
@@ -108,7 +158,6 @@ done
 echo '{"webserver_port": 8000, "socketio_port": 9000}' > "$bench/sites/common_site_config.json"
 
 # App build scripts such as `pnpm --filter frontend build` need the pnpm installed into ~/.local/bin.
-pilot_root=$(dirname "$(dirname "$(realpath "$0")")")
 export PATH="$PATH:$HOME/.local/bin"
 install_js_dependencies() {
     PYTHONPATH="$pilot_root" python3 -m pilot.core.app.node_packages "$@"
