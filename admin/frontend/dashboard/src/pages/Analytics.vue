@@ -127,7 +127,7 @@ const isServerScope = computed(() => view.value !== 'site')
 // site has none of its own, so it has to land on System.
 const targetOptions = computed(() => [
   { label: 'Server', value: 'server', icon: 'lucide-server' },
-  ...sites.value.map((site) => ({ label: site.name, value: site.name, icon: 'lucide-pilot-site' })),
+  ...sites.value.map((site) => ({ label: site.name, value: site.name, icon: 'lucide-globe' })),
 ])
 const target = computed({
   get: () => (view.value === 'site' ? activeSite.value : 'server'),
@@ -725,7 +725,7 @@ onUnmounted(() => clearTimeout(statsTimer))
       <SiteInsights v-if="activeSite" :site-name="activeSite" :window="historyWindow" />
       <EmptyState
         v-else-if="!sitesLoading"
-        icon="lucide-pilot-site"
+        icon="lucide-globe"
         title="No sites on this bench yet"
         description="Create a site to start collecting metrics for it."
       />

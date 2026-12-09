@@ -41,7 +41,7 @@ export const useSearchIndex = () => {
       groups.Sites = {
         items: sites.value.map((site) => ({
           name: site.name,
-          icon: 'lucide-pilot-site',
+          icon: 'lucide-globe',
           route: `/sites/${encodeURIComponent(site.name)}`,
         })),
       }

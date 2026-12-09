@@ -139,7 +139,7 @@ onMounted(load)
         side="bottom"
         class="flex-1 md:flex-none md:w-48"
       >
-        <template #prefix><span class="size-4 text-ink-gray-5 lucide-pilot-site" /></template>
+        <template #prefix><span class="size-4 text-ink-gray-5 lucide-globe" /></template>
       </Select>
 
       <Select v-model="sortBy" :options="sortOptions" side="bottom" class="w-36">

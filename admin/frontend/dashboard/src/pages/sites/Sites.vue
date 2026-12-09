@@ -375,7 +375,7 @@ onMounted(() => {
     <EmptyState
       v-else
       class="mt-4"
-      icon="lucide-pilot-site"
+      icon="lucide-globe"
       :title="isFiltered ? 'No matching sites' : 'No sites yet'"
       :description="
         isFiltered
