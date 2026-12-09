@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, Dialog, ErrorMessage, Spinner, Textarea, toast } from 'frappe-ui'
+import { Button, Spinner, Textarea, toast } from 'frappe-ui'
 import { computed, onMounted, ref } from 'vue'
 import { apiErrorMessage } from '@/api/client'
 import { sshKeysApi } from '@/api/sshKeys'
@@ -149,24 +149,23 @@ onMounted(load)
     </Table>
   </div>
 
-  <Dialog v-model="showAdd" title="Add SSH key" size="md">
+  <ActionDialog
+    v-model:open="showAdd"
+    title="Add SSH key"
+    :error="error"
+    confirm-label="Add key"
+    :loading="adding"
+    :disabled="!newKey.trim()"
+    @confirm="add"
+  >
     <Textarea
+      v-model="newKey"
       label="Public key"
       required
-      v-model="newKey"
       :rows="3"
       placeholder="ssh-ed25519 AAAA… user@host"
     />
-    <ErrorMessage v-if="error" :message="error" class="mt-2" />
-    <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button variant="ghost" @click="showAdd = false">Cancel</Button>
-        <Button variant="solid" :loading="adding" :disabled="!newKey.trim()" @click="add">
-          Add key
-        </Button>
-      </div>
-    </template>
-  </Dialog>
+  </ActionDialog>
 
   <ActionDialog
     v-model:open="showRemove"

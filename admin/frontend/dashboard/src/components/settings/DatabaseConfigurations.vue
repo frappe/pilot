@@ -2,7 +2,6 @@
 import {
   Alert,
   Button,
-  Dialog,
   ErrorMessage,
   Spinner,
   Switch,
@@ -14,6 +13,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { databaseApi } from '@/api/database'
+import ActionDialog from '@/components/common/ActionDialog.vue'
 import Scrollbar from '@/components/common/Scrollbar.vue'
 import type { DatabaseConfigurationSnapshot, DatabaseVariable } from '@/types/database'
 import { errorMessage } from '@/utils/error'
@@ -94,10 +94,37 @@ const editorOpen = computed({
   },
 })
 const editor = computed(() => editing.value?.edit || null)
-const inputLabel = computed(() => {
-  if (!editor.value) return 'Value'
-  return editor.value.unit ? `Value (${editor.value.unit})` : 'Value'
+const unitSuffix = computed(
+  () =>
+    ({ percent: '%', seconds: 's', milliseconds: 'ms' })[editor.value?.unit ?? ''] ??
+    editor.value?.unit,
+)
+
+const rangeHint = computed(() => {
+  if (!editor.value || editor.value.value_type !== 'integer') return ''
+
+  const { recommended, min, max, unit } = editor.value
+  const parts = []
+
+  if (Number.isInteger(recommended))
+    parts.push(`Recommended ${formatConstraint(recommended, unit)}`)
+  if (Number.isInteger(min) && Number.isInteger(max)) {
+    parts.push(`allowed ${formatConstraint(min, unit)} to ${formatConstraint(max, unit)}`)
+  }
+
+  return parts.length ? `${parts.join(', ')}.` : ''
 })
+
+const subject = computed(() =>
+  editing.value
+    ? {
+        label: editing.value.name,
+        description: `${formatValue(editing.value)} now`,
+        icon: 'lucide-database',
+        mono: true,
+      }
+    : null,
+)
 const validationError = computed(() => {
   if (!editor.value) return ''
   if (editor.value.value_type === 'boolean') {
@@ -119,9 +146,8 @@ const validationError = computed(() => {
 const unchanged = computed(() => editor.value !== null && draftValue.value === editor.value.value)
 const restartWarning = computed(() => {
   if (!editor.value) return ''
-  if (editor.value.action === 'performance_schema') {
-    return 'MariaDB will restart to apply this change.'
-  }
+  if (editor.value.action === 'performance_schema') return 'Needed to apply this change.'
+
   const dynamicMax = editor.value.dynamic_max
 
   if (
@@ -131,9 +157,20 @@ const restartWarning = computed(() => {
     typeof draftValue.value === 'number' &&
     draftValue.value > dynamicMax
   ) {
-    return `MariaDB will restart because this value is above its current live Buffer Pool ceiling of ${formatConstraint(dynamicMax, editor.value.unit)}.`
+    return `This is above its ${formatConstraint(dynamicMax, editor.value.unit)} live ceiling.`
   }
-  return editor.value.requires_restart ? 'MariaDB will restart to apply this change.' : ''
+  return editor.value.requires_restart ? 'Needed to apply this change.' : ''
+})
+
+const warning = computed(() => {
+  if (isSnapshotIsolation.value) {
+    return {
+      title: 'Writes can roll back.',
+      message: 'Concurrent updates and deletes may fail. Applies to new connections only.',
+    }
+  }
+
+  return restartWarning.value ? { title: 'Restarts MariaDB.', message: restartWarning.value } : null
 })
 
 const formatValue = (variable: DatabaseVariable) => {
@@ -303,69 +340,43 @@ onMounted(load)
     </template>
   </div>
 
-  <Dialog
-    v-model="editorOpen"
-    :title="editing ? `Update ${editing.name}` : 'Update database configuration'"
+  <ActionDialog
+    v-model:open="editorOpen"
+    title="Update variable"
     size="sm"
+    :subject="subject"
+    :warning="warning"
+    :error="saveError"
+    :confirm-label="restartWarning ? 'Update and restart' : 'Update'"
+    :loading="saving"
+    :disabled="Boolean(validationError) || unchanged"
+    @confirm="save"
   >
-    <div v-if="editing && editor" class="space-y-4">
-      <Alert
-        v-if="isSnapshotIsolation"
-        theme="amber"
-        title="Warning"
-        description="Enabling snapshot isolation can cause concurrent updates and deletes to fail and roll back transactions. Disabling it removes this write-conflict protection. The global change applies to new database connections; existing connections retain their session setting."
+    <template v-if="editing && editor">
+      <Switch
+        v-if="editor.value_type === 'boolean'"
+        label="Enabled"
+        :model-value="Boolean(draftValue)"
+        @update:model-value="(value) => (draftValue = value)"
       />
-      <div v-if="editor.value_type === 'boolean'" class="flex items-center justify-between gap-4">
-        <p class="text-base-medium text-ink-gray-8">Enabled</p>
-        <Switch
-          class="[&_[data-slot='label']]:sr-only [&>div]:!gap-x-0 [&>div]:!py-0"
-          :label="editing.name"
-          :model-value="Boolean(draftValue)"
-          @update:model-value="(value) => (draftValue = value)"
-        />
-      </div>
 
       <TextInput
         v-else
         v-model.number="draftNumber"
         type="number"
-        :label="inputLabel"
+        label="New value"
         required
+        :description="rangeHint"
+        :error="validationError"
         :min="editor.min"
         :max="editor.max"
         :step="editor.step || 1"
         autocomplete="off"
-      />
-
-      <div v-if="editor.value_type === 'integer'" class="text-ink-gray-6 text-sm">
-        <p v-if="Number.isInteger(editor.recommended)">
-          Recommended: {{ formatConstraint(editor.recommended, editor.unit) }}
-        </p>
-
-        <p v-if="Number.isInteger(editor.min) && Number.isInteger(editor.max)">
-          Allowed: {{ formatConstraint(editor.min, editor.unit) }} to
-          {{ formatConstraint(editor.max, editor.unit) }}
-        </p>
-      </div>
-
-      <p v-if="restartWarning" class="text-ink-orange-6 text-sm">
-        {{ restartWarning }}
-      </p>
-
-      <ErrorMessage v-if="validationError" :message="validationError" />
-      <ErrorMessage v-if="saveError" :message="saveError" />
-
-      <div class="flex justify-end gap-2">
-        <Button variant="ghost" :disabled="saving" @click="editorOpen = false"> Cancel </Button>
-        <Button
-          variant="solid"
-          :loading="saving"
-          :disabled="Boolean(validationError) || unchanged"
-          @click="save"
-        >
-          {{ restartWarning ? 'Update and restart' : 'Update' }}
-        </Button>
-      </div>
-    </div>
-  </Dialog>
+      >
+        <template v-if="unitSuffix" #suffix>
+          <span class="text-sm text-ink-gray-5">{{ unitSuffix }}</span>
+        </template>
+      </TextInput>
+    </template>
+  </ActionDialog>
 </template>

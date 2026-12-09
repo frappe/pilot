@@ -227,30 +227,21 @@ const confirmDrop = async () => {
 
   <ActionDialog
     v-model:open="showRename"
-    title="Rename Site"
+    title="Rename site"
     :error="renameError"
     confirm-label="Rename"
     :loading="renaming"
     :disabled="!newName.trim() || newName.trim() === siteName"
     @confirm="confirmRename"
   >
-    <p class="text-ink-gray-6 text-p-sm">
-      The site will be offline for a moment while it is renamed.
-    </p>
+    <TextInput
+      v-model="newName"
+      label="New name"
+      description="The site goes offline for a moment while it renames."
+      placeholder="prod.example.com"
+    />
 
-    <div>
-      <TextInput v-model="newName" placeholder="prod.example.com" class="w-full">
-        <template #label>
-          <span class="text-base">New name</span>
-        </template>
-      </TextInput>
-
-      <Checkbox
-        v-model="keepOldHostname"
-        class="mt-3"
-        :label="`Keep ${siteName} working as well`"
-      />
-    </div>
+    <Checkbox v-model="keepOldHostname" :label="`Keep ${siteName} working as well`" />
   </ActionDialog>
 
   <ActionDialog
