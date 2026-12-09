@@ -3,6 +3,7 @@ import { Badge, Button, Checkbox, Dialog, KeyboardShortcut } from 'frappe-ui'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { apiErrorMessage } from '@/api/client'
 import { sitesApi } from '@/api/sites'
+import CodeBlock from '@/components/common/CodeBlock.vue'
 import ConsoleHistory from '@/components/console/ConsoleHistory.vue'
 import PythonCodeEditor from '@/components/console/PythonCodeEditor.vue'
 import ResizableEditor from '@/components/console/ResizableEditor.vue'
@@ -277,9 +278,7 @@ onBeforeUnmount(stopScript)
       Changes this script makes will be saved to the database.
     </p>
 
-    <pre
-      class="bg-surface-gray-1 mt-3 p-3 border rounded-4 border-outline-gray-2 max-h-40 overflow-auto font-mono text-ink-gray-8 text-sm leading-relaxed whitespace-pre-wrap break-words"
-    >{{ code }}</pre>
+    <CodeBlock class="mt-3" :code="code" />
     <template #actions>
       <div class="flex justify-end gap-2">
         <Button variant="outline" @click="showConfirm = false">Cancel</Button>

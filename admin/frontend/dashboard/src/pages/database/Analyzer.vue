@@ -16,6 +16,7 @@ import {
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import CodeBlock from '@/components/common/CodeBlock.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Table from '@/components/common/Table.vue'
 import DatabasePanel from '@/components/database/DatabasePanel.vue'
@@ -777,10 +778,7 @@ onMounted(load)
 
     <p v-if="killQuery" class="mt-4 mb-1.5 text-ink-gray-5 text-sm">Query</p>
 
-    <pre
-      v-if="killQuery"
-      class="bg-surface-gray-2 p-3 rounded-4 max-h-40 overflow-auto font-mono text-ink-gray-8 text-sm leading-relaxed whitespace-pre-wrap break-words"
-    >{{ killQuery }}</pre>
+    <CodeBlock v-if="killQuery" :code="killQuery" />
 
     <ErrorMessage v-if="killError" :message="killError" class="mt-4" />
 

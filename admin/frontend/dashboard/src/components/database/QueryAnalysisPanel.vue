@@ -2,6 +2,7 @@
 import { Button, Dialog, ErrorMessage, TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 
+import CodeBlock from '@/components/common/CodeBlock.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Table from '@/components/common/Table.vue'
 import DatabasePanel from '@/components/database/DatabasePanel.vue'
@@ -12,6 +13,7 @@ import { databaseApi } from '@/api/database'
 import { formatCount, formatMilliseconds } from '@/utils/format'
 import type { PerformanceSection, SlowQueryReport } from '@/types/database'
 import { errorMessage } from '@/utils/error'
+import { formatSql } from '@/utils/sql'
 
 interface Props {
   active?: boolean
@@ -231,9 +233,6 @@ const openQuery = ref('')
     size="2xl"
     @update:model-value="openQuery = ''"
   >
-    <pre
-      class="bg-surface-gray-2 p-3 border rounded-6 border-outline-gray-1 text-ink-gray-7 text-base whitespace-pre-wrap"
-      >{{ openQuery }}</pre
-    >
+    <CodeBlock :code="formatSql(openQuery)" />
   </Dialog>
 </template>

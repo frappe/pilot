@@ -2,6 +2,7 @@
 import { Badge, DateTimePicker, Dialog, ErrorMessage } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 
+import CodeBlock from '@/components/common/CodeBlock.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Table from '@/components/common/Table.vue'
 import DatabasePanel from '@/components/database/DatabasePanel.vue'
@@ -10,6 +11,7 @@ import { apiErrorMessage, hasApiError } from '@/api/client'
 import { databaseApi } from '@/api/database'
 import type { Deadlock, DeadlockReport, DeadlockTransaction } from '@/types/database'
 import { errorMessage } from '@/utils/error'
+import { formatSql } from '@/utils/sql'
 
 interface Props {
   active?: boolean
@@ -185,9 +187,7 @@ watch(
           <template v-if="item.index">({{ item.index }})</template>
         </p>
 
-        <pre
-          class="bg-surface-gray-2 p-3 border rounded-6 border-outline-gray-1 text-ink-gray-7 text-base whitespace-pre-wrap"
-        >{{ item.query || '—' }}</pre>
+        <CodeBlock :code="formatSql(item.query || '—')" />
       </div>
     </div>
   </Dialog>
