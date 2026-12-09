@@ -2,8 +2,8 @@
 import { Badge, DateTimePicker, Dialog, ErrorMessage } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 
-import CodeBlock from '@/components/common/CodeBlock.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import SqlCodeBlock from '@/components/common/SqlCodeBlock.vue'
 import Table from '@/components/common/Table.vue'
 import DatabasePanel from '@/components/database/DatabasePanel.vue'
 
@@ -187,7 +187,7 @@ watch(
           <template v-if="item.index">({{ item.index }})</template>
         </p>
 
-        <CodeBlock :code="formatSql(item.query || '—')" />
+        <SqlCodeBlock :code="formatSql(item.query || '—')" />
       </div>
     </div>
   </Dialog>

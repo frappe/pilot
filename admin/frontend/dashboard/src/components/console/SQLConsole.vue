@@ -5,7 +5,7 @@ import { Alert, Button, Checkbox, Dialog, KeyboardShortcut, Select, TabButtons }
 import ResizableEditor from '@/components/console/ResizableEditor.vue'
 import SQLCodeEditor from '@/components/database/SQLCodeEditor.vue'
 import SQLSchemaDialog from '@/components/database/SQLSchemaDialog.vue'
-import CodeBlock from '@/components/common/CodeBlock.vue'
+import SqlCodeBlock from '@/components/common/SqlCodeBlock.vue'
 import Table from '@/components/common/Table.vue'
 
 import { apiErrorMessage, hasApiError } from '@/api/client'
@@ -361,7 +361,7 @@ watch(perPage, () => {
             View SQL Query
           </summary>
 
-          <CodeBlock class="mt-3" :code="currentResult.query" />
+          <SqlCodeBlock class="mt-3" :code="currentResult.query" />
         </details>
       </template>
     </section>
@@ -372,7 +372,7 @@ watch(perPage, () => {
   <Dialog v-model="showConfirm" title="Run in Read/Write mode">
     <p class="text-ink-gray-7 text-p-base">Changes this query makes will be saved to the database.</p>
 
-    <CodeBlock class="mt-3" :code="pendingQuery" />
+    <SqlCodeBlock class="mt-3" :code="pendingQuery" />
     <template #actions>
       <div class="flex justify-end gap-2">
         <Button variant="outline" @click="showConfirm = false">Cancel</Button>

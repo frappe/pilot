@@ -12,7 +12,7 @@ defineProps<Props>()
   <div class="relative">
     <pre
       class="bg-surface-gray-2 p-3 pr-10 rounded-5 max-h-80 overflow-auto font-mono text-ink-gray-8 text-p-sm break-words whitespace-pre-wrap"
-    >{{ code }}</pre>
+    ><slot>{{ code }}</slot></pre>
 
     <CopyBtn
       :text="code"

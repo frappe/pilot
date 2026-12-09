@@ -16,8 +16,8 @@ import {
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import CodeBlock from '@/components/common/CodeBlock.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import SqlCodeBlock from '@/components/common/SqlCodeBlock.vue'
 import Table from '@/components/common/Table.vue'
 import DatabasePanel from '@/components/database/DatabasePanel.vue'
 import DeadlocksPanel from '@/components/database/DeadlocksPanel.vue'
@@ -38,6 +38,7 @@ import type {
 } from '@/types/database'
 import { errorMessage } from '@/utils/error'
 import { formatBytes } from '@/utils/format'
+import { formatSql } from '@/utils/sql'
 import { relativeTime } from '@/utils/time'
 
 const AUTO_REFRESH_INTERVAL_MS = 2000
@@ -195,7 +196,7 @@ const killDetails = computed(() => {
   ].filter((detail) => detail.value)
 })
 
-const killQuery = computed(() => killTarget.value?.query || '')
+const killQuery = computed(() => formatSql(killTarget.value?.query || ''))
 
 const pendingFiles = computed(() =>
   pendingIndex.value < 0 ? [] : binlogs.value.slice(0, pendingIndex.value + 1),
@@ -778,7 +779,7 @@ onMounted(load)
 
     <p v-if="killQuery" class="mt-4 mb-1.5 text-ink-gray-5 text-sm">Query</p>
 
-    <CodeBlock v-if="killQuery" :code="killQuery" />
+    <SqlCodeBlock v-if="killQuery" :code="killQuery" />
 
     <ErrorMessage v-if="killError" :message="killError" class="mt-4" />
 

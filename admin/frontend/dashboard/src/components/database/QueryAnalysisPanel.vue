@@ -2,8 +2,8 @@
 import { Button, Dialog, ErrorMessage, TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 
-import CodeBlock from '@/components/common/CodeBlock.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import SqlCodeBlock from '@/components/common/SqlCodeBlock.vue'
 import Table from '@/components/common/Table.vue'
 import DatabasePanel from '@/components/database/DatabasePanel.vue'
 import PerformanceSchemaNotice from '@/components/database/PerformanceSchemaNotice.vue'
@@ -233,6 +233,6 @@ const openQuery = ref('')
     size="2xl"
     @update:model-value="openQuery = ''"
   >
-    <CodeBlock :code="formatSql(openQuery)" />
+    <SqlCodeBlock :code="formatSql(openQuery)" />
   </Dialog>
 </template>
