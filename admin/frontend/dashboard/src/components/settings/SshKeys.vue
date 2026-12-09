@@ -3,6 +3,7 @@ import { Button, Dialog, ErrorMessage, Spinner, Textarea, toast } from 'frappe-u
 import { computed, onMounted, ref } from 'vue'
 import { apiErrorMessage } from '@/api/client'
 import { sshKeysApi } from '@/api/sshKeys'
+import ActionDialog from '@/components/common/ActionDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Table from '@/components/common/Table.vue'
 import SettingsIllustration from '@/components/settings/SettingsIllustration.vue'
@@ -167,23 +168,26 @@ onMounted(load)
     </template>
   </Dialog>
 
-  <Dialog v-model="showRemove" title="Remove SSH key" size="md">
-    <p v-if="isLastKey" class="text-ink-gray-7 text-p-base">
-      This is the last authorized key. It can't be removed, or you'd lose SSH access to this server.
+  <ActionDialog
+    v-model:open="showRemove"
+    title="Remove SSH key"
+    :subject="{
+      label: removing?.label,
+      description: removing?.fingerprint,
+      icon: 'lucide-key-round',
+    }"
+    confirm-label="Remove SSH key"
+    confirm-theme="red"
+    :loading="removingBusy"
+    :hide-actions="isLastKey"
+    @confirm="confirmRemove"
+  >
+    <p v-if="isLastKey" class="text-p-base text-ink-gray-6">
+      It's the last authorized key, and removing it ends SSH access.
     </p>
 
-    <p v-else class="text-ink-gray-7 text-p-base">
-      Remove <span class="font-semibold text-ink-gray-8 break-all">{{ removing?.label }}</span>?
+    <p v-else class="text-p-base text-ink-gray-6">
       Whoever holds the matching private key loses SSH access.
     </p>
-
-    <template #actions>
-      <div v-if="!isLastKey" class="flex justify-end gap-2">
-        <Button variant="ghost" @click="showRemove = false">Cancel</Button>
-        <Button variant="solid" theme="red" :loading="removingBusy" @click="confirmRemove"
-          >Remove</Button
-        >
-      </div>
-    </template>
-  </Dialog>
+  </ActionDialog>
 </template>

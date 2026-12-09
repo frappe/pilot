@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Button, Dialog, ErrorMessage, Spinner, Switch, toast } from 'frappe-ui'
+import { Button, ErrorMessage, Spinner, Switch, toast } from 'frappe-ui'
 import { onMounted, ref } from 'vue'
 import { benchesApi } from '@/api/benches'
 import { apiErrorMessage, hasApiError } from '@/api/client'
 import { settingsApi } from '@/api/settings'
+import ActionDialog from '@/components/common/ActionDialog.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import CommonSiteConfig from '@/components/settings/CommonSiteConfig.vue'
 import BackgroundWorkers from '@/components/settings/workers/BackgroundWorkers.vue'
@@ -200,25 +201,19 @@ onMounted(async () => {
     </div>
   </template>
 
-  <Dialog
-    :model-value="restartOpen"
+  <ActionDialog
+    v-model:open="restartOpen"
     title="Restart bench"
-    size="sm"
-    @update:model-value="(open: boolean) => !restarting && (restartOpen = open)"
+    :subject="{
+      label: session.benchName,
+      description: 'Web, workers, scheduler and realtime',
+      icon: 'lucide-rotate-cw',
+    }"
+    :error="restartError"
+    confirm-label="Restart bench"
+    :loading="restarting"
+    @confirm="restartBench"
   >
-    <p class="text-ink-gray-7 text-p-base">
-      Web, workers, scheduler and realtime restart. Sites stop for a few seconds, and running
-      background jobs stop.
-    </p>
-
-    <ErrorMessage v-if="restartError" :message="restartError" class="mt-3" />
-
-    <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button variant="ghost" :disabled="restarting" @click="restartOpen = false">Cancel</Button>
-
-        <Button variant="solid" :loading="restarting" @click="restartBench">Restart bench</Button>
-      </div>
-    </template>
-  </Dialog>
+    <p class="text-p-base text-ink-gray-6">Sites stop for a few seconds and running jobs stop.</p>
+  </ActionDialog>
 </template>
