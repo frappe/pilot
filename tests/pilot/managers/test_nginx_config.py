@@ -1004,6 +1004,20 @@ def test_a_serving_alias_serves_static_files(tmp_path: Path) -> None:
     assert "return 301" not in alias_block
 
 
+def test_a_serving_alias_compresses_json_and_assets(tmp_path: Path) -> None:
+    config = _cloud_config(
+        tmp_path,
+        [(_PLACEHOLDER_SITE, False)],
+        hostname_mappings={_SITE_GLOB: _PLACEHOLDER_SITE.name},
+        redirect=False,
+    )
+
+    alias_block = _alias_block(config)
+    assert "gzip on;" in alias_block
+    assert "gzip_proxied any;" in alias_block
+    assert "application/json" in alias_block
+
+
 def test_a_serving_alias_serves_public_files_of_any_extension(tmp_path: Path) -> None:
     config = _cloud_config(
         tmp_path,

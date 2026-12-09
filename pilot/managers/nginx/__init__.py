@@ -116,6 +116,7 @@ class NginxConfigRenderer:
     bench_template = Template.from_path(_TEMPLATES / "bench.conf.template")
     server_template = Template.from_path(_TEMPLATES / "server.conf.template")
     recovery_template = Template.from_path(_TEMPLATES / "recovery.conf.template")
+    gzip_template = Template.from_path(_TEMPLATES / "gzip.conf.template")
     embed_template = Template.from_path(_TEMPLATES / "embed.conf.template")
     asset_locations_template = Template.from_path(_TEMPLATES / "asset_locations.conf.template")
     asset_snapshot_rule_template = Template.from_path(_TEMPLATES / "asset_snapshot_rule.conf.template")
@@ -391,6 +392,7 @@ class NginxConfigRenderer:
             "acme_root": config.letsencrypt.webroot_path,
             "error_dir": error_dir,
             "startup_recovery": self.recovery_template.render(error_dir=error_dir),
+            "gzip_settings": self.gzip_template.render(),
             "error_codes": list(ERROR_PAGES),
             "proxy_servers": self.get_proxy_servers(),
             "cloudflare_networks": CLOUDFLARE_NETWORKS if config.proxy.cloudflare else (),

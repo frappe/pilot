@@ -58,6 +58,7 @@ server {
         return 301 {{ alias.redirect }}$request_uri;
     }
     {% else %}
+{{ gzip_settings }}
     {# the edge terminates TLS, so trust its scheme, but only from a known proxy #}
     set $pilot_scheme $scheme;
     {% if proxy_gate_enabled %}
@@ -317,11 +318,7 @@ server {
     }
 
 {{ startup_recovery }}
-    gzip on;
-    gzip_vary on;
-    gzip_proxied any;
-    gzip_min_length 1024;
-    gzip_types application/javascript text/javascript text/css application/json image/svg+xml;
+{{ gzip_settings }}
 
     {% if vhost.kind == "site" %}
 {{ site_embed }}
