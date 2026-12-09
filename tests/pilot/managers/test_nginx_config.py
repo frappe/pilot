@@ -126,6 +126,15 @@ def test_proxy_headers_and_error_pages_present(tmp_path: Path) -> None:
     assert "location ^~ /_errors/ {" in config
 
 
+def test_site_vhost_compresses_json_and_assets(tmp_path: Path) -> None:
+    config = _site_config(tmp_path, _BASE_SITE)
+    site_server = next(block for block in config.split("server {") if "location @previous_bundles" in block)
+
+    assert "gzip on;" in site_server
+    assert "gzip_proxied any;" in site_server
+    assert "gzip_types application/javascript text/javascript text/css application/json image/svg+xml;" in site_server
+
+
 def test_socketio_proxies_to_socketio_port(tmp_path: Path) -> None:
     data = copy.deepcopy(_BASE_DATA)
     data["bench"]["socketio_port"] = 9000
