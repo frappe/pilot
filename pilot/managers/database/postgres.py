@@ -190,14 +190,18 @@ class PostgresManager(UserOwnedDBManager):
 
     @property
     def has_custom_memory_settings(self) -> bool:
-        """Whether postgresql.conf sets shared_buffers or max_connections to other than initdb's values."""
-        initdb_values = {"shared_buffers": "128MB", "max_connections": "100"}
+        """Whether postgresql.conf sets a sized setting to other than initdb's value, or includes other files
+        that could."""
+        initdb_values = {"shared_buffers": "128mb", "max_connections": "100", "effective_cache_size": "4gb"}
+        text = self.postgresql_conf_path.read_text().replace(self.memory_sizing_include, "")
+        if re.search(r"^[ \t]*include", text, re.MULTILINE | re.IGNORECASE):
+            return True
         found = re.findall(
-            r"^\s*(shared_buffers|max_connections)\s*=\s*'?([^'\s#]+)",
-            self.postgresql_conf_path.read_text(),
-            re.MULTILINE,
+            r"^[ \t]*(shared_buffers|max_connections|effective_cache_size)\b[ \t]*=?[ \t]*'?([^'\s#]+)",
+            text,
+            re.MULTILINE | re.IGNORECASE,
         )
-        return dict(found) != {name: initdb_values[name] for name, _ in found}
+        return any(value.lower() != initdb_values[name.lower()] for name, value in found)
 
     def _ensure_port_available(self) -> None:
         """Fail if an unowned process is already listening on the configured port."""
