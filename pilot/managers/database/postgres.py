@@ -151,10 +151,22 @@ class PostgresManager(UserOwnedDBManager):
         """The settings Pilot sizes from host memory."""
         return self.config_dir / "pilot-memory.conf"
 
+    @property
+    def memory_share(self) -> float:
+        """Half the host's memory, or half of what Pilot's MariaDB leaves when the host runs both."""
+        from pilot.config.common import CommonConfig
+        from pilot.core.server import Server
+        from pilot.managers.database.mariadb import MariaDBManager
+
+        mariadb = CommonConfig.read(Server().benches_dir).mariadb
+        if mariadb.existing or not MariaDBManager(mariadb).is_provisioned():
+            return 0.5
+        return (1 - mariadb.memory_share) / 2
+
     def write_memory_sizing(self) -> None:
         """Size shared_buffers, effective_cache_size and max_connections from host memory. The unit runs this
-        before each start, so a resized host changes them."""
-        sizing = calculate_postgres_memory(self._total_memory_mb())
+        before each start, so a resized host or a new MariaDB changes them."""
+        sizing = calculate_postgres_memory(self._total_memory_mb(), self.memory_share)
         atomic_write_private_text(self.memory_sizing_path, sizing.config_text)
 
     @property

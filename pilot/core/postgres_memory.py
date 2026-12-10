@@ -29,14 +29,14 @@ class PostgresMemorySizing:
         )
 
 
-def calculate_postgres_memory(total_memory_mb: int) -> PostgresMemorySizing:
-    """Size PostgreSQL for half the host's memory; the benches keep the rest.
+def calculate_postgres_memory(total_memory_mb: int, memory_share: float = 0.5) -> PostgresMemorySizing:
+    """Size PostgreSQL for `memory_share` of the host's memory; the benches keep the rest.
 
     Half of that goes to shared_buffers. Each warm connection keeps about 10 MB of
     catalog caches and plans, so the other half sets how many connections fit."""
     if total_memory_mb <= 0:
         raise ValueError("total_memory_mb must be greater than zero")
-    postgres_memory_mb = total_memory_mb // 2
+    postgres_memory_mb = int(total_memory_mb * memory_share)
     shared_buffers_mb = min(_MAX_SHARED_BUFFERS_MB, max(_MIN_SHARED_BUFFERS_MB, postgres_memory_mb // 2))
     connections = (postgres_memory_mb - shared_buffers_mb) // _MEMORY_PER_CONNECTION_MB
     return PostgresMemorySizing(
