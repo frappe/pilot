@@ -320,6 +320,22 @@ def test_install_unit_uses_explicit_config_file(tmp_path) -> None:
         assert " -m pilot.internal.postgres_startup\n" in content
 
 
+def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path) -> None:
+    m = _mgr(port=5440)
+    unit = "[Service]\nType=notify\nExecStart=/usr/lib/postgresql/14/bin/postgres -D data -p 5440\n"
+    with (
+        patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path),
+        patch(f"{MODULE}.run_command") as run_command,
+    ):
+        m.unit_path.write_text(unit)
+        m.add_sizing_hook()
+        m.add_sizing_hook()
+        content = m.unit_path.read_text()
+
+    assert content == unit.replace("ExecStart=", f"{m.sizing_hook_lines}ExecStart=")
+    run_command.assert_called_once()
+
+
 def test_ensure_port_available_raises_when_port_taken() -> None:
     import socket as socket_module
 
