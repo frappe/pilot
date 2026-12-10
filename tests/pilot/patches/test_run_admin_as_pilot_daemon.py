@@ -112,6 +112,27 @@ def test_a_systemd_bench_moves_to_the_daemon_once(host: Host) -> None:
     assert host.take_commands() == []
 
 
+def test_a_unit_that_an_earlier_patch_wrote_still_restarts_the_admin(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def write_unchanged_config(self: SystemdProcessManager) -> None:
+        self.admin_service_changed = self.admin_socket_changed = False
+
+    monkeypatch.setattr(SystemdProcessManager, "write_config", write_unchanged_config)
+    monkeypatch.setattr(
+        SystemdProcessManager, "restart_admin", lambda self: host.commands.append(["restart_admin"])
+    )
+    host.add_bench("one")
+
+    run(host.benches_root)
+
+    assert host.take_commands()[-3:] == [
+        ["install_config"],
+        ["restart_admin"],
+        ["is-active", "one-admin.service"],
+    ]
+
+
 def test_an_admin_that_does_not_run_fails_the_patch(host: Host) -> None:
     one = host.add_bench("one")
     host.is_active = False
