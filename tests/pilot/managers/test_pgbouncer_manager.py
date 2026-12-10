@@ -283,3 +283,20 @@ def test_pools_shrink_when_a_site_is_added(tmp_path: Path) -> None:
         bench.resize_pgbouncer_pools()
 
     assert "default_pool_size = 40\n" in PgBouncerManager(bench.config.postgres).config_path.read_text()
+
+
+def test_a_failed_resize_reports_and_keeps_the_site_task_going(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+    _provision(_manager())
+    messages: list[str] = []
+
+    with patch.object(
+        PostgresManager,
+        "max_connections",
+        new_callable=PropertyMock,
+        side_effect=DatabaseError("psql timed out"),
+    ):
+        bench.resize_pgbouncer_pools(messages.append)
+
+    assert "Could not resize the PgBouncer pools (psql timed out)" in messages[0]
