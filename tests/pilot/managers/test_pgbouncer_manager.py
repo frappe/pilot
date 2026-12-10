@@ -341,7 +341,7 @@ def test_a_new_port_waits_for_setup_production(tmp_path: Path) -> None:
     messages: list[str] = []
 
     bench.config.postgres.pgbouncer_port = 6460
-    with _host(running=True), patch.object(PgBouncerManager, "provision") as write_and_start:
+    with _host(running=True), patch.object(PgBouncerManager, "write_and_start") as write_and_start:
         bench.resize_pgbouncer_pools(messages.append)
         address = PostgresManager(bench.config.postgres).site_address
 
@@ -357,3 +357,30 @@ def test_stop_does_not_wait_for_clients(version: tuple[int, ...], signal: str) -
 
     assert f"KillSignal={signal}\n" in unit
     assert "TimeoutStopSec=15\n" in unit
+
+
+def test_a_failed_first_setup_removes_the_unit() -> None:
+    manager = _manager()
+
+    with (
+        _host(),
+        patch.object(PgBouncerManager, "_wait_until_reachable", side_effect=DatabaseError("not reachable")),
+        pytest.raises(DatabaseError),
+    ):
+        manager.provision(20)
+
+    assert not manager.is_provisioned()
+
+
+def test_a_failed_later_setup_keeps_the_unit() -> None:
+    manager = _manager()
+    _provision(manager)
+
+    with (
+        _host(running=True),
+        patch.object(PgBouncerManager, "_wait_until_reachable", side_effect=DatabaseError("not reachable")),
+        pytest.raises(DatabaseError),
+    ):
+        manager.provision(30)
+
+    assert manager.is_provisioned()
