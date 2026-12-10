@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import PropertyMock, patch
 
@@ -30,17 +31,23 @@ def test_a_tiny_host_keeps_the_postgres_floor() -> None:
     assert (sizing.shared_buffers_mb, sizing.max_connections) == (128, 100)
 
 
-def test_sizing_is_included_once_and_last(tmp_path: Path) -> None:
-    manager = PostgresManager(PostgresConfig())
-    (tmp_path / "postgresql.conf").write_text("shared_buffers = 128MB\nhba_file = 'x'\n")
+@contextmanager
+def _config_dir(tmp_path: Path):
     with (
         patch.object(PostgresManager, "config_dir", new_callable=PropertyMock, return_value=tmp_path),
         patch.object(PostgresManager, "_total_memory_mb", return_value=8192),
     ):
+        yield PostgresManager(PostgresConfig())
+
+
+def test_sizing_is_included_once_and_last(tmp_path: Path) -> None:
+    (tmp_path / "postgresql.conf").write_text("shared_buffers = 128MB\nhba_file = 'x'\n")
+    with _config_dir(tmp_path) as manager:
         manager.write_memory_sizing()
-        manager.write_memory_sizing()
+        manager.include_memory_sizing()
+        manager.include_memory_sizing()
 
     lines = (tmp_path / "postgresql.conf").read_text().splitlines()
-    assert lines[-1] == f"include '{tmp_path / 'pilot-memory.conf'}'"
+    assert lines[-1] == f"include_if_exists '{tmp_path / 'pilot-memory.conf'}'"
     assert lines.count(lines[-1]) == 1
     assert "shared_buffers = 2048MB\n" in (tmp_path / "pilot-memory.conf").read_text()
