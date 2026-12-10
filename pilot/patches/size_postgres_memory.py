@@ -26,7 +26,8 @@ def run(benches_root: Path) -> None:
 
 
 def size(manager) -> None:
-    """Size the server and run the sizing before each start, unless postgresql.conf was tuned by hand."""
+    """Size the server and run the sizing before each start, unless postgresql.conf was tuned by hand.
+    The include goes last, so a failed run is retried instead of being taken as done."""
     if manager.is_memory_sizing_included:
         return
     if manager.has_custom_memory_settings:
@@ -36,8 +37,8 @@ def size(manager) -> None:
         )
         return
     manager.write_memory_sizing()
-    manager.include_memory_sizing()
     manager.add_sizing_hook()
+    manager.include_memory_sizing()
     print("Sized PostgreSQL from host memory; it applies at the next PostgreSQL restart.")
 
 

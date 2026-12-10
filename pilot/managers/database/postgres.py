@@ -230,11 +230,19 @@ class PostgresManager(UserOwnedDBManager):
         """Size memory before each start of an existing unit. Only the hook is added, so the unit keeps its
         binary, port and edits."""
         current = self.unit_path.read_text()
-        if self.sizing_hook_line in current:
+        if "pilot.internal.postgres_startup" in current:
             return
-        if "\nExecStart=" not in current:
-            raise DatabaseError(f"{self.unit_path} has no ExecStart line; run 'pilot init' to rewrite it.")
-        unit = current.replace("\nExecStart=", f"\n{self.sizing_hook_line}ExecStart=", 1)
+        unit, found = re.subn(
+            r"^ExecStart\s*=",
+            lambda match: self.sizing_hook_line + match.group(0),
+            current,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if not found:
+            raise DatabaseError(
+                f"{self.unit_path} has no ExecStart line, so the memory sizing hook was not added."
+            )
         atomic_write_private_text(self.unit_path, unit)
         run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
 
