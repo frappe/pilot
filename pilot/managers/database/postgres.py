@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import socket
 import subprocess
 from pathlib import Path
@@ -212,24 +213,24 @@ class PostgresManager(UserOwnedDBManager):
         )
 
     @property
-    def sizing_hook_lines(self) -> str:
-        """The unit lines that size memory before each start. `-` keeps a failed sizing from stopping the start."""
+    def sizing_hook_line(self) -> str:
+        """The unit line that sizes memory before each start. `-` keeps a failed sizing from stopping the start,
+        and only the hook gets Pilot's PYTHONPATH."""
         from pilot.core.server import Server
 
-        return (
-            f"Environment=PYTHONPATH={str(Server().root).replace('%', '%%')}\n"
-            f"ExecStartPre=-{pilot_module_command('pilot.internal.postgres_startup')}\n"
-        )
+        root = shlex.quote(str(Server().root)).replace("%", "%%")
+        command = pilot_module_command("pilot.internal.postgres_startup")
+        return f"ExecStartPre=-/usr/bin/env PYTHONPATH={root} {command}\n"
 
     def add_sizing_hook(self) -> None:
         """Size memory before each start of an existing unit. Only the hook is added, so the unit keeps its
         binary, port and edits."""
         current = self.unit_path.read_text()
-        if self.sizing_hook_lines in current:
+        if self.sizing_hook_line in current:
             return
         if "\nExecStart=" not in current:
             raise DatabaseError(f"{self.unit_path} has no ExecStart line; run 'pilot init' to rewrite it.")
-        unit = current.replace("\nExecStart=", f"\n{self.sizing_hook_lines}ExecStart=", 1)
+        unit = current.replace("\nExecStart=", f"\n{self.sizing_hook_line}ExecStart=", 1)
         atomic_write_private_text(self.unit_path, unit)
         run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
 
@@ -241,7 +242,7 @@ class PostgresManager(UserOwnedDBManager):
             "Description=PostgreSQL (pilot, user-owned)\n\n"
             "[Service]\n"
             f"{self.notify_service_lines}"
-            f"{self.sizing_hook_lines}"
+            f"{self.sizing_hook_line}"
             f"ExecStart={postgres} -D {self.data_dir} "
             f"--config-file={self.postgresql_conf_path} -p {self.config.port} "
             f"-c listen_addresses=127.0.0.1 -c unix_socket_directories={self.socket_dir}\n"
