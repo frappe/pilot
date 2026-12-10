@@ -209,11 +209,19 @@ class PgBouncerManager(UserOwnedDBManager):
             "[Service]\n"
             f"ExecStart={self.server_binary} {self.config_path}\n"
             "ExecReload=/bin/kill -HUP $MAINPID\n"
+            f"KillSignal={self.stop_signal}\n"
+            "TimeoutStopSec=15\n"
             "LimitNOFILE=4096\n"
             "Restart=on-failure\n\n"
             "[Install]\n"
             "WantedBy=default.target\n"
         )
+
+    @property
+    def stop_signal(self) -> str:
+        """The signal that stops PgBouncer without waiting for its clients. PgBouncer 1.23 made SIGTERM wait
+        for every client to disconnect, and SIGQUIT took over the fast shutdown."""
+        return "SIGQUIT" if self.version >= (1, 23) else "SIGTERM"
 
     @property
     def postgres_dependency(self) -> str:
