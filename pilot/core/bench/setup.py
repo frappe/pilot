@@ -54,7 +54,7 @@ class ProductionSetup:
             # Free the old manager's ports before the new one binds them: systemd binds
             # the admin socket during setup, before the workload starts.
             self._migrate_from(old_pm, on_progress)
-            self.bench.setup_pgbouncer()
+            refused_sites = self.bench.setup_pgbouncer()
             pm = self.bench.config.production.process_manager
             if pm == "systemd":
                 self._setup_systemd()
@@ -80,6 +80,10 @@ class ProductionSetup:
         self._release_previous_admin_domain()
         self.bench.configure_site_embeds()
         self._report_summary(on_progress)
+        if refused_sites:
+            raise BenchError(
+                f"PgBouncer refused the database login of {', '.join(refused_sites)}; they stay on the server."
+            )
 
     def _resolve_target(self) -> None:
         """Apply CLI args in memory. The toml is written last."""

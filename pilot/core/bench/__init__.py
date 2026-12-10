@@ -616,11 +616,12 @@ class Bench:
 
         BenchProduction(self).check_pgbouncer()
 
-    def setup_pgbouncer(self) -> None:
-        """Start PgBouncer when `postgres.pgbouncer` is on and point the sites at the right address."""
+    def setup_pgbouncer(self) -> list[str]:
+        """Start PgBouncer when `postgres.pgbouncer` is on and point the sites at the right address.
+        Return the sites whose login PgBouncer refused."""
         from pilot.core.bench.production import BenchProduction
 
-        BenchProduction(self).setup_pgbouncer()
+        return BenchProduction(self).setup_pgbouncer()
 
     def resize_pgbouncer_pools(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Share PostgreSQL's connections again after a site is added or dropped."""

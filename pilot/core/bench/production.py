@@ -104,19 +104,18 @@ class BenchProduction:
         if self.bench.config.db_type == "postgres" and self.bench.config.postgres.pgbouncer:
             PgBouncerManager(self.bench.config.postgres).check_can_run()
 
-    def setup_pgbouncer(self) -> None:
+    def setup_pgbouncer(self) -> list[str]:
         """Start PgBouncer when `postgres.pgbouncer` is on, then point the sites at it or back at the server.
         PgBouncer serves the whole host, so the sites of every PostgreSQL bench move with it. Turned off,
-        it is removed once the sites have moved."""
+        it is removed once the sites have moved. Return the sites whose login PgBouncer refused."""
         if self.bench.config.db_type != "postgres":
-            return
+            return []
         from pilot.core.bench.config_files import BenchConfigFiles
-        from pilot.exceptions import BenchError
         from pilot.managers.database import PgBouncerManager
 
         manager = PgBouncerManager(self.bench.config.postgres)
         if not self.bench.config.postgres.pgbouncer and not manager.is_provisioned():
-            return
+            return []
         previous_port = manager.listen_port
         benches = self.postgres_benches
         if self.bench.config.postgres.pgbouncer:
@@ -128,10 +127,7 @@ class BenchProduction:
         ]
         if not self.bench.config.postgres.pgbouncer:
             self.remove_pgbouncer(benches)
-        if refused:
-            raise BenchError(
-                f"PgBouncer refused the database login of {', '.join(refused)}; they stay on the server."
-            )
+        return refused
 
     def remove_pgbouncer(self, benches: list["Bench"]) -> None:
         """Make the web units require PostgreSQL again, so stopping PgBouncer does not stop them, then remove it."""
