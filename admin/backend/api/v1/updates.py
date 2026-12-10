@@ -194,7 +194,7 @@ def _cli_update_release(*, fetch: bool) -> dict:
         "update_available": False,
         "latest_version": None,
         # Under `pilot start` nothing can restart the admin, so the operator must.
-        "restarts_admin": isinstance(ProcessManager.detect_running(bench), ManagedProcessManager),
+        "restarts_admin": isinstance(ProcessManager.detect_admin_manager(bench), ManagedProcessManager),
     }
     if fetch:
         from pilot.updater import update_available
