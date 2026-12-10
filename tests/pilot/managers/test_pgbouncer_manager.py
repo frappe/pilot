@@ -408,3 +408,12 @@ def test_readiness_probes_the_port_pgbouncer_listens_on() -> None:
         assert manager.is_reachable()
 
     is_port_in_use.assert_called_once_with(6450)
+
+
+def test_setup_reloads_even_when_the_config_is_unchanged() -> None:
+    manager = _manager()
+    _provision(manager)
+
+    _, _, control = _provision(manager, running=True)
+
+    control.assert_called_once_with("reload")
