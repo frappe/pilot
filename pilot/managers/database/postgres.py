@@ -222,9 +222,9 @@ class PostgresManager(UserOwnedDBManager):
         and only the hook gets Pilot's PYTHONPATH."""
         from pilot.core.server import Server
 
-        root = shlex.quote(str(Server().root)).replace("%", "%%")
+        python_path = shlex.quote(f"PYTHONPATH={Server().root}").replace("%", "%%")
         command = pilot_module_command("pilot.internal.postgres_startup")
-        return f"ExecStartPre=-/usr/bin/env PYTHONPATH={root} {command}\n"
+        return f"ExecStartPre=-/usr/bin/env {python_path} {command}\n"
 
     def add_sizing_hook(self) -> None:
         """Size memory before each start of an existing unit. Only the hook is added, so the unit keeps its

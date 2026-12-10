@@ -181,5 +181,6 @@ def container_memory_limit_mb() -> int | None:
 
 
 def pilot_module_command(module: str) -> str:
-    """A systemd command line that runs a Pilot module with this Python."""
-    return f"{shlex.quote(sys.executable).replace('%', '%%')} -m {module}"
+    """A systemd command line that runs a Pilot module with this Python. `-P` keeps the working directory,
+    such as a user unit's home directory, off the import path."""
+    return f"{shlex.quote(sys.executable).replace('%', '%%')} -P -m {module}"
