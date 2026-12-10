@@ -24,12 +24,15 @@ if typing.TYPE_CHECKING:
 
 logger = logging.getLogger("pilot.daemon")
 
+HANDLED_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
 
 class PilotDaemon:
     """One bench's Pilot process: it serves the bench's Admin on its loopback port, runs the bench's
     task worker, and on a Linux host runs the host's monitor while it holds the monitor lock.
 
-    SIGHUP drains and re-execs in place; SIGTERM and SIGINT drain and exit."""
+    SIGHUP drains and re-execs in place; SIGTERM and SIGINT drain and exit. A signal during start-up
+    is acted on once start-up is complete, and one during the exec is kept pending for the new image."""
 
     restart_after_requests = 5000
     restart_idle_seconds = 600.0
@@ -50,15 +53,15 @@ class PilotDaemon:
         self.monitor: MonitorLease | None = None
         self.worker: TaskWorker | None = None
         self.web: WebServer | None = None
+        self.is_started = False
+        self.startup_signals: list[int] = []
 
     def run(self) -> None:
         """Serve until a signal, then re-exec or exit."""
+        self.handle_signals()
         self.web = self.get_web_server()
-        # The worker starts before the handlers: a signal that arrives while it starts must not drain
-        # through the registry lock that start holds.
         self.start_work()
-        for signal_number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-            signal.signal(signal_number, self.drain)
+        self.finish_startup()
 
         RestartWatch(
             self.traffic,
@@ -67,22 +70,62 @@ class PilotDaemon:
             self.restart_after_requests,
             self.restart_idle_seconds,
         ).start()
-        self.web.serve(self.drain)
+        if not self.draining.is_set():
+            self.web.serve(self.on_signal)
         self.finish()
+
+    def handle_signals(self) -> None:
+        """Install the handlers, then unblock the signals a previous image blocked for its exec. This
+        runs before any thread starts: threads, and the tasks they spawn, inherit the signal mask."""
+        for signal_number in HANDLED_SIGNALS:
+            signal.signal(signal_number, self.on_signal)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, HANDLED_SIGNALS)
+
+    def on_signal(self, signal_number: int, frame: typing.Any = None) -> None:
+        """Drain, or during start-up only record the signal: a drain while the worker starts would run
+        through the registry lock that start holds."""
+        if self.is_started:
+            self.drain(signal_number)
+        else:
+            self.startup_signals.append(signal_number)
+
+    def finish_startup(self) -> None:
+        """Act on the signals recorded during start-up: an exit signal wins over SIGHUP."""
+        self.is_started = True
+        exit_signals = [number for number in self.startup_signals if number != signal.SIGHUP]
+        if exit_signals:
+            for signal_number in exit_signals:
+                self.drain(signal_number)
+        elif self.startup_signals:
+            self.drain(signal.SIGHUP)
 
     def get_web_server(self) -> WebServer:
         """The Admin's web server on its port. Without the socket the process exits, so its process
         manager sees the failure; an Admin that fails to load still listens and answers 503."""
-        from pilot.config import BenchConfig
-
-        port = BenchConfig.read(self.bench_root, validate=False).admin.internal_port
+        fds = pop_inherited_fds(os.environ)
+        port = self.get_admin_port(has_inherited_socket=bool(fds))
         admin = AdminApp(self.bench_root, self.admin_threads, self.traffic)
         try:
-            return WebServer(admin, port, self.drain_seconds, pop_inherited_fds(os.environ))
+            return WebServer(admin, port, self.drain_seconds, fds)
         except OSError as error:
             raise SystemExit(
-                f"The Admin of {self.bench_root} cannot listen on port {port}: {error}"
+                f"The Admin of {self.bench_root} cannot listen on port {port or 'unknown'}: {error}"
             ) from error
+
+    def get_admin_port(self, has_inherited_socket: bool) -> int | None:
+        """The Admin's port from bench.toml. When it cannot be read the inherited socket serves, with
+        None as the port; without one the process exits, as the port is unknown."""
+        from pilot.config import BenchConfig
+
+        try:
+            return BenchConfig.read(self.bench_root, validate=False).admin.internal_port
+        except Exception as error:
+            if not has_inherited_socket:
+                raise SystemExit(f"The Admin of {self.bench_root} has no port: {error}") from error
+            logger.exception(
+                "bench.toml of %s cannot be read: serving on the inherited socket", self.bench_root
+            )
+            return None
 
     def start_work(self) -> None:
         """Start the task worker, and the monitor lease on a Linux host."""
@@ -161,27 +204,37 @@ class PilotDaemon:
     def finish(self) -> None:
         """After the web server returned: re-exec when asked and no task runs, else exit.
 
-        A request still on its thread finishes first, unless a second exit signal came. On an exit the
-        process manager's stop timeout bounds the wait; nothing bounds a restart in place, so that one
-        waits the drain time again."""
+        A request still on its thread finishes first, and the worker and monitor get a moment to stop,
+        unless a second exit signal came, before or during that wait. On an exit the process manager's
+        stop timeout bounds the wait; nothing bounds a restart in place, so that one waits the drain
+        time again."""
         assert self.web is not None, "finish() runs only after serving"
         self.stop_work()
+        self.web.finish_requests(self.drain_seconds if self.restarting.is_set() else None, self.stopping_now)
         if not self.stopping_now.is_set():
-            self.web.finish_requests(self.drain_seconds if self.restarting.is_set() else None)
-        deadline = time.monotonic() + self.join_seconds
-        if self.monitor is not None:
-            self.monitor.join(self.join_seconds)
-        if self.worker is not None:
-            self.worker.join(max(0.0, deadline - time.monotonic()))
+            self.join_work()
 
         if self.restarting.is_set() and not self.has_live_worker:
             self.reexec()
         else:
             self.exit_now()
 
+    def join_work(self) -> None:
+        """Wait for the monitor and the task worker, for at most the join time in all."""
+        deadline = time.monotonic() + self.join_seconds
+        if self.monitor is not None:
+            self.monitor.join(self.join_seconds)
+        if self.worker is not None:
+            self.worker.join(max(0.0, deadline - time.monotonic()))
+
     def reexec(self) -> None:
-        """Replace this process with a fresh one: same PID, same listening socket."""
+        """Replace this process with a fresh one: same PID, same listening socket. The handled signals
+        stay blocked and pending across the exec, until the new image has its handlers."""
         assert self.web is not None, "reexec() runs only after serving"
+        signal.pthread_sigmask(signal.SIG_BLOCK, HANDLED_SIGNALS)
+        if not self.restarting.is_set():
+            # An exit signal came just before the block, and it closed the socket.
+            self.exit_now()
         logger.info("re-exec")
         keep_socket_across_exec(self.web.socket, os.environ)
         sys.stdout.flush()
