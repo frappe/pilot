@@ -26,8 +26,14 @@ def run(benches_root: Path) -> None:
 
 
 def size(manager) -> None:
-    """Size the server and run the sizing before each start."""
+    """Size the server and run the sizing before each start, unless postgresql.conf was tuned by hand."""
     if manager.is_memory_sizing_included:
+        return
+    if manager.has_custom_memory_settings:
+        print(
+            "Left PostgreSQL's memory settings as they are: postgresql.conf sets its own "
+            "shared_buffers or max_connections."
+        )
         return
     manager.write_memory_sizing()
     manager.include_memory_sizing()
