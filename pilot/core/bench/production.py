@@ -99,7 +99,8 @@ class BenchProduction:
 
     def setup_pgbouncer(self) -> None:
         """Start PgBouncer when `postgres.pgbouncer` is on, then point the sites at it or back at the server.
-        PgBouncer serves the whole host, so the sites of every PostgreSQL bench move with it."""
+        PgBouncer serves the whole host, so the sites of every PostgreSQL bench move with it. Turned off,
+        it is removed once the sites have moved."""
         if self.bench.config.db_type != "postgres":
             return
         from pilot.core.bench.config_files import BenchConfigFiles
@@ -116,10 +117,27 @@ class BenchProduction:
             for bench in benches
             for name in BenchConfigFiles(bench).set_postgres_site_addresses(previous_port)
         ]
+        if not self.bench.config.postgres.pgbouncer and manager.is_provisioned():
+            self.remove_pgbouncer(benches)
         if refused:
             raise BenchError(
                 f"PgBouncer refused the database login of {', '.join(refused)}; they stay on the server."
             )
+
+    def remove_pgbouncer(self, benches: list["Bench"]) -> None:
+        """Make the web units require PostgreSQL again, so stopping PgBouncer does not stop them, then remove it."""
+        from pilot.managers.database import PgBouncerManager
+        from pilot.managers.processes.systemd import SystemdProcessManager
+
+        for bench in benches:
+            production = bench.config.production
+            if not production.enabled or production.process_manager != "systemd":
+                continue
+            manager = SystemdProcessManager(bench)
+            if manager.is_configured():
+                manager.write_config()
+                manager.reload_manager_config()
+        PgBouncerManager(self.bench.config.postgres).deprovision()
 
     def resize_pgbouncer_pools(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Share PostgreSQL's connections again after a site is added or dropped. A failure keeps the old

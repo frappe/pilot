@@ -120,6 +120,13 @@ class PgBouncerManager(UserOwnedDBManager):
         self.enable_and_start()
         self._wait_until_reachable()
 
+    def deprovision(self) -> None:
+        """Stop and disable PgBouncer and remove its unit, so `is_enabled` is false. Its config stays for a
+        later setup."""
+        run_command(self._systemctl("disable", "--now", self._UNIT_NAME), env=self._systemctl_env())
+        self.unit_path.unlink()
+        run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
+
     def _ensure_it_can_run(self, is_moving: bool) -> None:
         """Fail before writing anything when PgBouncer cannot run here."""
         if HostPlatform().is_macos:
