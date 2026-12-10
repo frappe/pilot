@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from pilot.core.app import App
 
 # Older Frappe builds every app's page islands here; its archive holds only its own.
+# Kept for backwards compatibility with such benches. Remove, with _carry_over_page_islands,
+# once version-16 releases carry frappe/frappe#49270.
 PAGE_ISLAND_DIR = Path("frappe/public/dist/page-island")
 PAGE_ISLAND_URL = "/assets/frappe/dist/page-island/"
 # Newer Frappe (frappe/frappe#49270) has each app build its own here, so the app's archive carries them.
