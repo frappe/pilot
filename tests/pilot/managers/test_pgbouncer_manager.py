@@ -69,7 +69,7 @@ def test_config_sends_every_database_to_the_server_over_ipv4() -> None:
     text = _manager(pgbouncer_port=6451).get_config_text(20)
 
     assert "* = host=127.0.0.1 port=5450\n" in text
-    assert "postgres = host=127.0.0.1 port=5450\n" in text
+    assert "postgres = host=127.0.0.1 port=5450 pool_size=2\n" in text
     assert "listen_port = 6451\n" in text
     assert "pool_mode = session\n" in text
     assert "auth_user = postgres\n" in text
