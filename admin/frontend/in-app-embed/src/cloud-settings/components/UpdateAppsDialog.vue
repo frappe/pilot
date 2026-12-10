@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { MarketplaceApp } from '@frappe/cloud-sdk'
 import { useTranslation } from '../translation'
 import { Button, Checkbox, Dialog, ErrorMessage } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
@@ -6,8 +7,9 @@ import { computed, ref, watch } from 'vue'
 const __ = useTranslation()
 
 interface Props {
-  apps?: Record<string, any>[]
-  updating?: boolean
+  apps?: MarketplaceApp[]
+  /** The update request is on its way; the dialog closes once Pilot accepts it. */
+  submitting?: boolean
   error?: string
 }
 
@@ -31,7 +33,6 @@ watch(
 )
 
 const submitLabel = computed(() => {
-  if (props.updating) return __('Updating')
   if (!selected.value.size) return __('Update')
   if (selected.value.size === props.apps.length) return __('Update all')
   if (selected.value.size === 1) return __('Update 1 app')
@@ -48,14 +49,14 @@ const toggle = (name: string) => {
 }
 
 const submit = () => {
-  if (!selected.value.size || props.updating) return
+  if (!selected.value.size || props.submitting) return
 
   emit('submit', { apps: [...selected.value] })
 }
 </script>
 
 <template>
-  <Dialog v-model="open" :title="__('Updates')" size="md" :dismissible="!updating">
+  <Dialog v-model="open" :title="__('Updates')" size="md" :dismissible="!submitting">
     <template #default>
       <div class="max-h-60 space-y-1 overflow-y-auto">
         <button
@@ -63,7 +64,7 @@ const submit = () => {
           :key="app.name"
           type="button"
           class="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-5 p-2 text-left hover:bg-surface-gray-2 disabled:cursor-not-allowed"
-          :disabled="updating"
+          :disabled="submitting"
           @click="toggle(app.name)"
         >
           <img
@@ -92,15 +93,11 @@ const submit = () => {
 
           <Checkbox
             :model-value="selected.has(app.name)"
-            :disabled="updating"
+            :disabled="submitting"
             class="pointer-events-none col-start-3 row-span-2 row-start-1"
             :aria-label="app.title"
           />
         </button>
-      </div>
-
-      <div v-if="updating" class="mt-4 text-p-sm text-ink-gray-5" role="status">
-        {{ __("Updating selected apps. This can take a few minutes.") }}
       </div>
 
       <ErrorMessage :message="error" class="mt-4" />
@@ -108,11 +105,11 @@ const submit = () => {
 
     <template #actions>
       <div class="flex justify-end gap-2">
-        <Button :disabled="updating || !selected.size" @click="selected = new Set()">
+        <Button :disabled="submitting || !selected.size" @click="selected = new Set()">
           {{ __("Clear") }}
         </Button>
 
-        <Button variant="solid" :disabled="updating || !selected.size" @click="submit">
+        <Button variant="solid" :loading="submitting" :disabled="!selected.size" @click="submit">
           {{ submitLabel }}
         </Button>
       </div>
