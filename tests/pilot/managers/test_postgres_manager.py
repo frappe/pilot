@@ -316,8 +316,9 @@ def test_install_unit_uses_explicit_config_file(tmp_path) -> None:
         m._install_unit()
         content = m.unit_path.read_text()
         assert f"--config-file={m.config_dir / 'postgresql.conf'}" in content
-        assert "ExecStartPre=-" in content
+        assert "ExecStartPre=-/usr/bin/env PYTHONPATH=" in content
         assert " -m pilot.internal.postgres_startup\n" in content
+        assert "Environment=PYTHONPATH" not in content
 
 
 def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path) -> None:
@@ -332,7 +333,7 @@ def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path) -> None:
         m.add_sizing_hook()
         content = m.unit_path.read_text()
 
-    assert content == unit.replace("ExecStart=", f"{m.sizing_hook_lines}ExecStart=")
+    assert content == unit.replace("ExecStart=", f"{m.sizing_hook_line}ExecStart=")
     run_command.assert_called_once()
 
 
