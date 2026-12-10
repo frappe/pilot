@@ -496,7 +496,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         run_command(self._systemctl("restart", socket), env=env, timeout=self.systemctl_timeout)
 
     def _installed_bench_units(self) -> set[str]:
-        """The installed units of this bench."""
+        """The installed units of this bench. The name glob also matches a bench named `<bench>-...`,
+        so a unit linked from another directory is left out."""
         result = subprocess.run(
             self._systemctl(
                 "list-units",
@@ -513,9 +514,20 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         units = set()
         for line in result.stdout.splitlines():
             parts = line.split()
-            if parts and (parts[0].endswith(".service") or parts[0].endswith(".socket")):
+            if (
+                parts
+                and parts[0].endswith((".service", ".socket"))
+                and not self.is_linked_elsewhere(parts[0])
+            ):
                 units.add(parts[0])
         return units
+
+    def is_linked_elsewhere(self, unit: str) -> bool:
+        """Whether the unit's link in the user unit directory points outside this bench's unit directory."""
+        link = self.user_unit_dir / unit
+        if not link.is_symlink():
+            return False
+        return link.resolve(strict=False).parent != self.systemd_conf_dir.resolve()
 
     def _reap_stale_units(self, desired: set[str]) -> None:
         """Stop and remove units that are no longer wanted."""
