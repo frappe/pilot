@@ -269,6 +269,7 @@ def test_provision_user_owned_initialises_and_installs_unit_when_fresh(tmp_path)
         patch.object(m, "is_running", return_value=False),
         patch.object(m, "_move_generated_config_into_config_dir"),
         patch.object(m, "write_memory_sizing") as write_memory_sizing,
+        patch.object(m, "include_memory_sizing") as include_memory_sizing,
         patch.object(m, "_install_unit") as install_unit,
         patch.object(m, "_server_binary", side_effect=lambda name: name),
         patch(f"{MODULE}.run_command") as rc,
@@ -277,6 +278,7 @@ def test_provision_user_owned_initialises_and_installs_unit_when_fresh(tmp_path)
         m._provision_user_owned()
     install_unit.assert_called_once()
     write_memory_sizing.assert_called_once()
+    include_memory_sizing.assert_called_once()
     enable_and_start.assert_called_once()
     argv_calls = [c.args[0] for c in rc.call_args_list]
     assert any("initdb" in argv for argv in argv_calls)
@@ -314,6 +316,8 @@ def test_install_unit_uses_explicit_config_file(tmp_path) -> None:
         m._install_unit()
         content = m.unit_path.read_text()
         assert f"--config-file={m.config_dir / 'postgresql.conf'}" in content
+        assert "ExecStartPre=-" in content
+        assert " -m pilot.internal.postgres_startup\n" in content
 
 
 def test_ensure_port_available_raises_when_port_taken() -> None:
@@ -486,6 +490,7 @@ def test_provision_user_owned_creates_socket_dir(tmp_path) -> None:
         patch.object(m, "is_running", return_value=False),
         patch.object(m, "_move_generated_config_into_config_dir"),
         patch.object(m, "write_memory_sizing"),
+        patch.object(m, "include_memory_sizing"),
         patch.object(m, "_install_unit"),
         patch.object(m, "enable_and_start"),
         patch(f"{MODULE}.run_command"),

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import PropertyMock, patch
 
 from pilot.managers.database import PostgresManager
 from pilot.managers.platform import HostPlatform
@@ -18,28 +20,65 @@ def _bench(root: Path, name: str, db_type: str) -> None:
     (root / name / "bench.toml").write_text(_TOML.format(name=name, db_type=db_type))
 
 
-def test_benches_on_pilots_postgres_size_it_once(tmp_path: Path, monkeypatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(HostPlatform, "is_linux", property(lambda self: True))
-    monkeypatch.setattr(PostgresManager, "is_provisioned", lambda self: True)
-    monkeypatch.setattr(PostgresManager, "write_memory_sizing", lambda self: calls.append("sized"))
+@contextmanager
+def _host(
+    tmp_path: Path, conf: str = "max_connections = 100\n", is_linux: bool = True, is_provisioned: bool = True
+):
+    """A Linux host whose PostgreSQL config folder is `tmp_path / "config"`."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "postgresql.conf").write_text(conf)
+    with (
+        patch.object(HostPlatform, "is_linux", new_callable=PropertyMock, return_value=is_linux),
+        patch.object(PostgresManager, "is_provisioned", return_value=is_provisioned),
+        patch.object(PostgresManager, "config_dir", new_callable=PropertyMock, return_value=config_dir),
+        patch.object(PostgresManager, "_total_memory_mb", return_value=8192),
+        patch.object(PostgresManager, "_install_unit") as install_unit,
+    ):
+        yield config_dir, install_unit
+
+
+def test_benches_on_pilots_postgres_size_it_once(tmp_path: Path) -> None:
     root = tmp_path / "benches"
     _bench(root, "one", "postgres")
-    _bench(root, "two", "mariadb")
+    _bench(root, "two", "postgres")
+    _bench(root, "three", "mariadb")
 
-    run(root)
-    run(root)
+    with _host(tmp_path) as (config_dir, install_unit):
+        run(root)
+        run(root)
 
-    assert calls == ["sized"]
+    assert (config_dir / "pilot-memory.conf").is_file()
+    assert (config_dir / "postgresql.conf").read_text().count("include_if_exists") == 1
+    install_unit.assert_called_once()
 
 
-def test_macos_is_left_alone(tmp_path: Path, monkeypatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(HostPlatform, "is_linux", property(lambda self: False))
-    monkeypatch.setattr(PostgresManager, "write_memory_sizing", lambda self: calls.append("sized"))
+def test_an_existing_server_is_left_alone(tmp_path: Path) -> None:
+    root = tmp_path / "benches"
+    _bench(root, "one", "postgres")
+    (root / "common_config.toml").write_text('[postgres]\nexisting = true\nhost = "db.example.com"\n')
+
+    with _host(tmp_path) as (_, install_unit):
+        run(root)
+
+    install_unit.assert_not_called()
+
+
+def test_an_unprovisioned_server_is_left_alone(tmp_path: Path) -> None:
     root = tmp_path / "benches"
     _bench(root, "one", "postgres")
 
-    run(root)
+    with _host(tmp_path, is_provisioned=False) as (_, install_unit):
+        run(root)
 
-    assert calls == []
+    install_unit.assert_not_called()
+
+
+def test_macos_is_left_alone(tmp_path: Path) -> None:
+    root = tmp_path / "benches"
+    _bench(root, "one", "postgres")
+
+    with _host(tmp_path, is_linux=False) as (_, install_unit):
+        run(root)
+
+    install_unit.assert_not_called()
