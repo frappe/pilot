@@ -68,6 +68,7 @@ def test_config_sends_every_database_to_the_server_over_ipv4() -> None:
     text = _manager(pgbouncer_port=6451).get_config_text(20)
 
     assert "* = host=127.0.0.1 port=5450\n" in text
+    assert "postgres = host=127.0.0.1 port=5450\n" in text
     assert "listen_port = 6451\n" in text
     assert "pool_mode = session\n" in text
     assert "auth_user = postgres\n" in text
@@ -82,9 +83,16 @@ def test_config_shares_one_auth_pool_and_retries_logins_quickly() -> None:
     assert "server_login_retry = 1\n" in text
 
 
-def test_config_leaves_out_auth_dbname_before_pgbouncer_1_19() -> None:
-    with patch.object(PgBouncerManager, "version", new_callable=PropertyMock, return_value=(1, 16, 1)):
-        assert "auth_dbname" not in _manager().get_config_text(20)
+def test_provision_refuses_pgbouncer_before_1_19() -> None:
+    manager = _manager()
+
+    with (
+        patch.object(PgBouncerManager, "version", new_callable=PropertyMock, return_value=(1, 18, 0)),
+        pytest.raises(DatabaseError, match=r"1\.18\.0 is too old"),
+    ):
+        _provision(manager)
+
+    assert not manager.config_path.exists()
 
 
 def test_config_keeps_a_remote_host() -> None:
