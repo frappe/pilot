@@ -67,6 +67,11 @@ def test_sizing_is_included_once_and_last(tmp_path: Path) -> None:
         ("#max_connections = 500\nmax_connections = 100\n", False),
         ("max_connections = 100\nmax_connections = 500\n", True),
         ("shared_buffers = '1GB'\n", True),
+        ("shared_buffers 4GB\n", True),
+        ("SHARED_BUFFERS = 4GB\n", True),
+        ("effective_cache_size = 8GB\n", True),
+        ("#include_dir = 'conf.d'\nmax_connections = 100\n", False),
+        ("include_dir 'conf.d'\n", True),
     ],
 )
 def test_initdb_values_are_not_custom(tmp_path: Path, text: str, is_custom: bool) -> None:
