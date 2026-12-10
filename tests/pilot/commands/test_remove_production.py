@@ -13,7 +13,7 @@ def _make_bench(tmp_path: Path, *, enabled: bool, pm: str = "systemd") -> Bench:
     bench_dir = tmp_path / "benches" / "prod"
     (bench_dir / "sites").mkdir(parents=True, exist_ok=True)
     prod = f"[production]\nenabled = {'true' if enabled else 'false'}\n"
-    if enabled:
+    if pm:
         prod += f'process_manager = "{pm}"\n'
     (bench_dir / "bench.toml").write_text(
         '[bench]\nname = "prod"\npython = "3.14"\n\n'
@@ -26,7 +26,7 @@ def _make_bench(tmp_path: Path, *, enabled: bool, pm: str = "systemd") -> Bench:
 
 
 def test_remove_noop_when_not_enabled(tmp_path: Path, capsys) -> None:
-    bench = _make_bench(tmp_path, enabled=False)
+    bench = _make_bench(tmp_path, enabled=False, pm="")
     RemoveProductionCommand(bench).run()
     assert "not deployed to production" in capsys.readouterr().out
 
@@ -46,3 +46,29 @@ def test_remove_disables_keeps_domain(tmp_path: Path) -> None:
     assert data["production"]["enabled"] is False
     assert "process_manager" not in data["production"]
     assert data["admin"]["domain"] == "admin-prod.example.com"
+
+
+def test_drop_removes_the_admin_of_a_bench_in_its_setup_wizard(tmp_path: Path) -> None:
+    bench = _make_bench(tmp_path, enabled=False, pm="systemd")
+    with (
+        patch("pilot.managers.processes.systemd.SystemdProcessManager") as Sys,
+        patch("pilot.core.bench.production.BenchProduction._ensure_dev_bench_stopped"),
+        patch("pilot.core.bench.production.BenchProduction._release_admin_domain"),
+    ):
+        bench.drop()
+        Sys.return_value.remove_units.assert_called_once()
+    assert not bench.path.exists()
+
+
+def test_drop_of_a_development_bench_touches_no_process_manager(tmp_path: Path) -> None:
+    bench = _make_bench(tmp_path, enabled=False, pm="")
+    with (
+        patch("pilot.managers.processes.systemd.SystemdProcessManager") as Sys,
+        patch("pilot.managers.processes.supervisor.SupervisorProcessManager") as Supervisor,
+        patch("pilot.core.bench.production.BenchProduction._ensure_dev_bench_stopped"),
+        patch("pilot.core.bench.production.BenchProduction._release_admin_domain"),
+    ):
+        bench.drop()
+        Sys.assert_not_called()
+        Supervisor.assert_not_called()
+    assert not bench.path.exists()
