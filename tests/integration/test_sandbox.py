@@ -91,7 +91,14 @@ def test_the_site_answers(sandboxed: Path) -> None:
 def test_every_workload_unit_runs_sandboxed(sandboxed: Path) -> None:
     units = _workload_units(sandboxed)
     assert any(unit.endswith("-web.service") for unit in units), units
+    services = sandboxed / "config" / "services"
+    started_on_connect = {path.stem for path in services.glob("*.socket")}
+
     for unit in units:
+        name = unit.removesuffix(".service")
+        if name in started_on_connect and _systemctl_value(unit, "ActiveState") != "active":
+            assert _systemctl_value(f"{name}.socket", "ActiveState") == "active", unit
+            continue
         assert _systemctl_value(unit, "ActiveState") == "active", unit
         status = Path(f"/proc/{_systemctl_value(unit, 'MainPID')}/status").read_text()
         assert "NoNewPrivs:\t1" in status, unit
