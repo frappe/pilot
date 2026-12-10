@@ -162,20 +162,20 @@ def test_page_islands_are_built_with_frappe_s_own_script(tmp_path: Path) -> None
     manager.bench.apps_path = tmp_path / "apps"
     builder = PythonAssetBuilder(manager)
     script = tmp_path / "apps" / "frappe" / "ui" / "vite" / "island" / "build-pages.js"
-    apps = [make_app(tmp_path / "apps" / "crm", "crm"), make_app(tmp_path / "apps" / "hrms", "hrms")]
+    app = make_app(tmp_path / "apps" / "crm", "crm")
 
     with (
         patch.object(builder, "run_compiler") as compile_islands,
         patch("pilot.managers.python_assets.NodePackages"),
     ):
-        builder.build_page_islands(apps)
+        builder.build_page_islands(app)
         compile_islands.assert_not_called()  # Frappe without page islands
 
         script.parent.mkdir(parents=True)
         script.write_text("")
-        builder.build_page_islands(apps)
+        builder.build_page_islands(app)
 
-    assert compile_islands.call_args.args[0] == ["node", str(script), "--production", "--apps", "crm,hrms"]
+    assert compile_islands.call_args.args[0] == ["node", str(script), "--production", "--apps", "crm"]
     # Frappe's script runs yarn, so it needs the build PATH that finds yarn.
     assert compile_islands.call_args.kwargs["env"] is manager._build_env.return_value
 
@@ -245,60 +245,20 @@ def test_studio_apps_are_built_after_a_download_only_when_the_archive_lacks_them
     assert build_studio_apps.call_count == builds
 
 
-def _bench_app(module_name: str, has_page_islands: bool, has_built_page_islands: bool) -> MagicMock:
-    app = make_app(Path("/apps") / module_name, module_name)
-    app.has_page_islands = has_page_islands
-    app.has_built_page_islands = has_built_page_islands
-    return app
-
-
-@pytest.mark.parametrize(
-    ("installing", "archive_has_page_islands", "batch", "lacking"),
-    [
-        ("crm", False, [], ["crm"]),  # an archive from before apps shipped their own
-        ("crm", True, [], []),
-        ("hrms", False, [], []),  # no pages to build
-        ("frappe", False, [], ["frappe"]),
-        # Frappe's archive drops the shared build: an app whose pages lived there is rebuilt.
-        ("frappe", True, [], ["crm"]),
-        ("frappe", True, ["frappe", "crm"], []),  # crm's own install comes next in the batch
-    ],
-)
-def test_page_islands_are_built_only_for_apps_the_install_leaves_without_them(
-    installing: str, archive_has_page_islands: bool, batch: list[str], lacking: list[str]
-) -> None:
-    builder = make_builder()
-    builder.batch_modules = set(batch)
-    apps = {
-        "frappe": _bench_app(
-            "frappe", has_page_islands=True, has_built_page_islands=archive_has_page_islands
-        ),
-        "crm": _bench_app("crm", has_page_islands=True, has_built_page_islands=False),
-        "helpdesk": _bench_app("helpdesk", has_page_islands=True, has_built_page_islands=True),
-        "hrms": _bench_app("hrms", has_page_islands=False, has_built_page_islands=False),
-    }
-    builder.bench.apps.return_value = list(apps.values())
-
-    unbuilt = builder.get_apps_lacking_page_islands(apps[installing], archive_has_page_islands)
-
-    assert [app.module_name for app in unbuilt] == lacking
-
-
 @pytest.mark.parametrize("skip_frontend", [False, True])
-def test_an_install_builds_the_page_islands_it_leaves_unbuilt(
+def test_an_archive_without_page_islands_has_them_built(
     tmp_path: Path, skip_frontend: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     builder = make_builder()
-    app = make_app(tmp_path / "frappe", "frappe")
+    app = make_app(tmp_path / "crm", "crm")
+    app.has_page_islands = True
     app.has_studio_apps = False
-    crm = _bench_app("crm", has_page_islands=True, has_built_page_islands=False)
-    prebuilt = MagicMock(has_studio_apps=False, has_page_islands=True)
+    prebuilt = MagicMock(has_studio_apps=False, has_page_islands=False)
     prebuilt.install.return_value = True
 
     with (
         patch("pilot.core.app.prebuilt_assets.PrebuiltAssets", return_value=prebuilt),
         patch.object(builder, "setup_prebuilt_assets"),
-        patch.object(builder, "get_apps_lacking_page_islands", return_value=[crm]),
         patch.object(builder, "build_page_islands") as build_page_islands,
     ):
         assert builder.install_prebuilt_assets(app, skip_frontend=skip_frontend) is True
@@ -307,7 +267,7 @@ def test_an_install_builds_the_page_islands_it_leaves_unbuilt(
         build_page_islands.assert_not_called()
         assert "Skipping page-island build for crm" in capsys.readouterr().out
     else:
-        build_page_islands.assert_called_once_with([crm])
+        build_page_islands.assert_called_once_with(app)
 
 
 def test_skip_frontend_downloads_prebuilt_assets_without_installing_or_building(tmp_path: Path) -> None:

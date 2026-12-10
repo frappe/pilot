@@ -68,8 +68,6 @@ class PythonAssetBuilder:
     def __init__(self, manager: "PythonEnvManager") -> None:
         self.manager = manager
         self.bench = manager.bench
-        # Apps of the running batch, whose own install brings their page islands.
-        self.batch_modules: set[str] = set()
 
     def run_compiler(self, argv: list[str], **kwargs) -> None:
         """Run a compiler capped at a share of host memory, so a runaway build
@@ -147,8 +145,6 @@ class PythonAssetBuilder:
     def asset_build_batch(self, apps: list["App"]) -> Iterator[bool]:
         """Keep the pre-update assets available for the entire set of builds."""
         with asset_build_lock(self.bench), contextlib.ExitStack() as stack:
-            self.batch_modules = {app.module_name for app in apps}
-            stack.callback(self.batch_modules.clear)
             self.prepare_asset_fallback()
             if self.needs_full_manifest_rebuild(apps):
                 # The full rebuild already produced assets for every app.
@@ -380,15 +376,14 @@ class PythonAssetBuilder:
         self.setup_prebuilt_assets(
             name, app_public_dir, app_public_dir / "dist", prebuilt.asset_maps, prebuilt.has_page_islands
         )
-        unbuilt = self.get_apps_lacking_page_islands(app, prebuilt.has_page_islands)
         if not skip_frontend:
-            if unbuilt:
-                self.build_page_islands(unbuilt)
+            if app.has_page_islands and not prebuilt.has_page_islands:
+                self.build_page_islands(app)
             if app.has_studio_apps and not prebuilt.has_studio_apps:
                 self.build_studio_apps(app)
         else:
-            for lacking in unbuilt:
-                print(f"  Skipping page-island build for {lacking.config.name} (frontend skipped).")
+            if app.has_page_islands and not prebuilt.has_page_islands:
+                print(f"  Skipping page-island build for {app.config.name} (frontend skipped).")
             if app.has_studio_apps and not prebuilt.has_studio_apps:
                 print(f"  Skipping Studio app build for {app.config.name} (frontend skipped).")
         return True
@@ -470,23 +465,8 @@ class PythonAssetBuilder:
                 self.merge_json(assets_dir / name, entries, replacing=f"/assets/{app_name}/", keeping=keeping)
         print(f"  Linked {app_link} -> {app_public_dir.resolve()}")
 
-    def get_apps_lacking_page_islands(self, app: "App", archive_has_page_islands: bool) -> list["App"]:
-        """The apps whose page islands are unbuilt once `app`'s archive is installed."""
-        if not archive_has_page_islands:
-            return [app] if app.has_page_islands else []
-        if app.module_name != "frappe":
-            return []
-        return [
-            other
-            for other in self.bench.apps()
-            if other.module_name not in self.batch_modules
-            and other.module_name != "frappe"
-            and other.has_page_islands
-            and not other.has_built_page_islands
-        ]
-
-    def build_page_islands(self, apps: list["App"]) -> None:
-        """Build the apps' page islands, as Frappe's app build does. Frappe without page islands has no script."""
+    def build_page_islands(self, app: "App") -> None:
+        """Build the app's page islands, as Frappe's app build does. Frappe without page islands has no script."""
         frappe_path = self.bench.apps_path / "frappe"
         script = self.page_island_script
         if not script.exists():
@@ -496,7 +476,7 @@ class PythonAssetBuilder:
         sys.stdout.flush()
         # Frappe's script runs yarn, which a task's PATH lacks when yarn lives in ~/.local/bin.
         self.run_compiler(
-            ["node", str(script), "--production", "--apps", ",".join(app.module_name for app in apps)],
+            ["node", str(script), "--production", "--apps", app.module_name],
             cwd=frappe_path,
             env=self.manager._build_env(),
             stream_output=True,
