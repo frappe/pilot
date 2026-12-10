@@ -27,6 +27,7 @@ class PgBouncerManager(UserOwnedDBManager):
     _SYSTEM_PACKAGE = "pgbouncer"
     RESERVED_CONNECTIONS = 20
     MINIMUM_POOL_SIZE = 2
+    MINIMUM_VERSION = (1, 19)
     config: PostgresConfig
 
     def __init__(self, config: PostgresConfig) -> None:
@@ -103,6 +104,7 @@ class PgBouncerManager(UserOwnedDBManager):
         is_moving = self.listen_port != self.config.pgbouncer_port
         self._ensure_it_can_run(is_moving)
         self.install()
+        self._ensure_supported_version()
         PrivateDirectory(self.state_dir).create(parents=True)
         is_unit_changed = self._write(self.unit_path, self.unit_text)
         is_config_changed = self._write(self.auth_file_path, self.auth_file_text)
@@ -129,11 +131,23 @@ class PgBouncerManager(UserOwnedDBManager):
                 f"Port {self.config.pgbouncer_port} is in use. Set postgres.pgbouncer_port to a free port."
             )
 
+    def _ensure_supported_version(self) -> None:
+        """An older PgBouncer has no `auth_dbname`, so `auth_query` would run as the admin user inside each
+        site's database, where the site role controls `search_path`."""
+        if self.version < self.MINIMUM_VERSION:
+            installed = ".".join(map(str, self.version))
+            raise DatabaseError(
+                f"PgBouncer {installed} is too old; Pilot needs 1.19 or newer. Set postgres.pgbouncer to false."
+            )
+
     def get_config_text(self, pool_size: int) -> str:
-        """pgbouncer.ini: every database goes to the PostgreSQL server."""
+        """pgbouncer.ini: every database goes to the PostgreSQL server. PgBouncer before 1.21 finds the
+        `auth_dbname` database only by name, not through `*`."""
+        server = f"host={self.server_host} port={self.config.port}"
         return (
             "[databases]\n"
-            f"* = host={self.server_host} port={self.config.port}\n\n"
+            f"postgres = {server}\n"
+            f"* = {server}\n\n"
             "[pgbouncer]\n"
             "listen_addr = 127.0.0.1\n"
             f"listen_port = {self.config.pgbouncer_port}\n"
@@ -143,21 +157,13 @@ class PgBouncerManager(UserOwnedDBManager):
             f"auth_user = {self.config.admin_user}\n"
             "auth_query = SELECT rolname, CASE WHEN rolvaliduntil < now() THEN NULL ELSE rolpassword END "
             "FROM pg_catalog.pg_authid WHERE rolname = $1 AND rolcanlogin\n"
-            f"{self.auth_database_line}"
+            "auth_dbname = postgres\n"
             "pool_mode = session\n"
             "max_client_conn = 1000\n"
             f"default_pool_size = {pool_size}\n"
             "server_idle_timeout = 10\n"
             "server_login_retry = 1\n"
         )
-
-    @property
-    def auth_database_line(self) -> str:
-        """Run `auth_query` in one database, so the sites share one lookup pool. PgBouncer 1.19 added the option,
-        and an older one would refuse the config."""
-        if self.version < (1, 19):
-            return ""
-        return "auth_dbname = postgres\n"
 
     @property
     def version(self) -> tuple[int, ...]:
