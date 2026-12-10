@@ -331,3 +331,20 @@ def test_turning_pgbouncer_off_frees_the_web_units_before_removing_it(tmp_path: 
     assert _address(site) == ("localhost", 5450)
     assert steps[:3] == ["pilot-postgres.service", "reload", "disable --now pilot-pgbouncer.service"]
     assert not manager.is_provisioned()
+
+
+def test_a_new_port_waits_for_setup_production(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+    _provision(_manager())
+    _site(bench, "a.local", "127.0.0.1", 6450)
+    messages: list[str] = []
+
+    bench.config.postgres.pgbouncer_port = 6460
+    with _host(running=True), patch.object(PgBouncerManager, "provision") as write_and_start:
+        bench.resize_pgbouncer_pools(messages.append)
+        address = PostgresManager(bench.config.postgres).site_address
+
+    write_and_start.assert_not_called()
+    assert "new port" in messages[0]
+    assert address == ("127.0.0.1", 6450)
