@@ -10,7 +10,7 @@ import pytest
 from pilot.config import PostgresConfig
 from pilot.core.bench.config_files import BenchConfigFiles
 from pilot.core.bench.production import BenchProduction
-from pilot.exceptions import DatabaseError
+from pilot.exceptions import BenchError, DatabaseError
 from pilot.managers.database import PgBouncerManager, PostgresManager
 from pilot.managers.processes.systemd import SystemdProcessManager
 from tests.pilot.commands.test_commands import make_bench
@@ -223,14 +223,16 @@ def test_sites_move_between_the_server_and_pgbouncer(tmp_path: Path) -> None:
     other = _site(bench, "b.local", "db.example.com", 5432)
     _provision(_manager())
 
+    ports = PgBouncerManager(bench.config.postgres).ports
+
     bench.config.postgres.pgbouncer = True
     with _host():
-        BenchConfigFiles(bench).set_postgres_site_addresses()
+        BenchConfigFiles(bench).set_postgres_site_addresses(ports)
     assert _address(managed) == ("127.0.0.1", 6450)
     assert _address(other) == ("db.example.com", 5432)
 
     bench.config.postgres.pgbouncer = False
-    BenchConfigFiles(bench).set_postgres_site_addresses()
+    BenchConfigFiles(bench).set_postgres_site_addresses(ports)
     assert _address(managed) == ("localhost", 5450)
 
 
@@ -408,6 +410,26 @@ def test_readiness_probes_the_port_pgbouncer_listens_on() -> None:
         assert manager.is_reachable()
 
     is_port_in_use.assert_called_once_with(6450)
+
+
+def test_an_interrupted_port_move_finishes_on_the_next_setup(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+    _provision(_manager())
+    site = _site(bench, "a.local", "127.0.0.1", 6450)
+
+    bench.config.postgres.pgbouncer_port = 6460
+    with (
+        _host(),
+        patch.object(BenchConfigFiles, "set_postgres_site_addresses", side_effect=BenchError("interrupted")),
+        pytest.raises(BenchError),
+    ):
+        BenchProduction(bench).setup_pgbouncer()
+    with _host(running=True):
+        BenchProduction(bench).setup_pgbouncer()
+
+    assert _address(site) == ("127.0.0.1", 6460)
+    assert not PgBouncerManager(bench.config.postgres).previous_ports_path.exists()
 
 
 def test_setup_reloads_even_when_the_config_is_unchanged() -> None:
