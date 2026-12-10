@@ -8,7 +8,7 @@ import pytest
 
 from pilot.config import PostgresConfig
 from pilot.core.postgres_memory import calculate_postgres_memory
-from pilot.managers.database import MariaDBManager, PostgresManager
+from pilot.managers.database import PostgresManager
 
 
 @pytest.mark.parametrize(
@@ -31,18 +31,11 @@ def test_a_tiny_host_keeps_the_postgres_floor() -> None:
     assert (sizing.shared_buffers_mb, sizing.max_connections) == (128, 100)
 
 
-def test_a_smaller_share_shrinks_postgres() -> None:
-    sizing = calculate_postgres_memory(8192, memory_share=0.25)
-
-    assert (sizing.shared_buffers_mb, sizing.effective_cache_size_mb) == (1024, 2048)
-
-
 @contextmanager
-def _config_dir(tmp_path: Path, memory_share: float = 0.5):
+def _config_dir(tmp_path: Path):
     with (
         patch.object(PostgresManager, "config_dir", new_callable=PropertyMock, return_value=tmp_path),
         patch.object(PostgresManager, "_total_memory_mb", return_value=8192),
-        patch.object(PostgresManager, "memory_share", new_callable=PropertyMock, return_value=memory_share),
     ):
         yield PostgresManager(PostgresConfig())
 
@@ -78,20 +71,3 @@ def test_initdb_values_are_not_custom(tmp_path: Path, text: str, is_custom: bool
     (tmp_path / "postgresql.conf").write_text(text)
     with _config_dir(tmp_path) as manager:
         assert manager.has_custom_memory_settings is is_custom
-
-
-def _mariadb(tmp_path: Path, is_provisioned: bool):
-    (tmp_path / "common_config.toml").write_text("[mariadb]\nmemory_share = 0.6\n")
-    return (
-        patch("pilot.core.server.Server.benches_dir", new_callable=PropertyMock, return_value=tmp_path),
-        patch.object(MariaDBManager, "is_provisioned", return_value=is_provisioned),
-    )
-
-
-@pytest.mark.parametrize(("is_provisioned", "share"), [(False, 0.5), (True, 0.2)])
-def test_postgres_takes_half_of_what_pilots_mariadb_leaves(
-    tmp_path: Path, is_provisioned: bool, share: float
-) -> None:
-    benches, mariadb = _mariadb(tmp_path, is_provisioned)
-    with benches, mariadb:
-        assert PostgresManager(PostgresConfig()).memory_share == pytest.approx(share)

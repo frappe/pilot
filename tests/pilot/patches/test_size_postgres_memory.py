@@ -36,7 +36,6 @@ def _host(
         patch.object(PostgresManager, "is_provisioned", return_value=is_provisioned),
         patch.object(PostgresManager, "config_dir", new_callable=PropertyMock, return_value=config_dir),
         patch.object(PostgresManager, "_total_memory_mb", return_value=8192),
-        patch.object(PostgresManager, "memory_share", new_callable=PropertyMock, return_value=0.5),
         patch.object(PostgresManager, "add_sizing_hook") as add_sizing_hook,
     ):
         yield config_dir, add_sizing_hook
