@@ -171,10 +171,33 @@ class UserOwnedDBManager(SystemdUserMixin):
         return False
 
 
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROCESS_CGROUP = Path("/proc/self/cgroup")
+
+
 def container_memory_limit_mb() -> int | None:
-    """The cgroup v2 memory limit a container sees at its root, or None on a host or without a limit."""
+    """The lowest cgroup v2 memory limit on the user manager the databases run under and the groups above it,
+    such as a container's, or None without one. A limit on one unit below the manager caps only that unit."""
+    limits = [limit for group in user_manager_cgroups() if (limit := cgroup_memory_max_mb(group))]
+    return min(limits, default=None)
+
+
+def user_manager_cgroups() -> list[Path]:
+    """This process's user manager cgroup, or its own cgroup without one, and every cgroup above it."""
     try:
-        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        entry = next(line for line in PROCESS_CGROUP.read_text().splitlines() if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return [CGROUP_ROOT]
+    parts = [part for part in entry[3:].split("/") if part]
+    manager = next((index for index, part in enumerate(parts) if part.startswith("user@")), len(parts) - 1)
+    group = CGROUP_ROOT.joinpath(*parts[: manager + 1])
+    return [group, *(parent for parent in group.parents if parent.is_relative_to(CGROUP_ROOT))]
+
+
+def cgroup_memory_max_mb(group: Path) -> int | None:
+    """The cgroup's memory.max in MB, or None when it has none."""
+    try:
+        limit = (group / "memory.max").read_text().strip()
     except OSError:
         return None
     return int(limit) // (1024 * 1024) if limit.isdigit() else None
