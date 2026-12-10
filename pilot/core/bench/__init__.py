@@ -616,11 +616,11 @@ class Bench:
 
         BenchProduction(self).setup_pgbouncer()
 
-    def resize_pgbouncer_pools(self) -> None:
+    def resize_pgbouncer_pools(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Share PostgreSQL's connections again after a site is added or dropped."""
         from pilot.core.bench.production import BenchProduction
 
-        BenchProduction(self).resize_pgbouncer_pools()
+        BenchProduction(self).resize_pgbouncer_pools(on_progress)
 
     def setup_nginx(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Write and install the nginx config for this production bench."""

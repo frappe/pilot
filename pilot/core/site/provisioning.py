@@ -84,7 +84,7 @@ class SiteProvisioner:
         self.install_apps(site, on_progress)
         self.write_pilot_communication_config(site)
         self.bench.write_common_site_config()
-        self.bench.resize_pgbouncer_pools()
+        self.bench.resize_pgbouncer_pools(on_progress)
         site.enable_scheduler()
         if not self.skip_assets:
             self.build_missing_assets()

@@ -224,7 +224,7 @@ class SiteClone:
         provisioner.write_route_policy(site)
         provisioner.write_pilot_communication_config(site)
         self.bench.write_common_site_config()
-        self.bench.resize_pgbouncer_pools()
+        self.bench.resize_pgbouncer_pools(on_progress)
         if self.bench.config.production.process_manager == "none":
             self.hosts_added = not HostsFile().has_entry(self.name)
         provisioner.add_to_hosts(site)

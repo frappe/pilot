@@ -121,15 +121,23 @@ class BenchProduction:
                 f"PgBouncer refused the database login of {', '.join(refused)}; they stay on the server."
             )
 
-    def resize_pgbouncer_pools(self) -> None:
-        """Share PostgreSQL's connections again after a site is added or dropped."""
+    def resize_pgbouncer_pools(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
+        """Share PostgreSQL's connections again after a site is added or dropped. A failure keeps the old
+        pool size, so it does not fail, and roll back, the site task."""
         if self.bench.config.db_type != "postgres":
             return
+        from pilot.exceptions import BenchError
         from pilot.managers.database import PgBouncerManager
 
         manager = PgBouncerManager(self.bench.config.postgres)
-        if manager.is_enabled:
+        if not manager.is_enabled:
+            return
+        try:
             manager.provision(self.get_pgbouncer_pool_size(self.postgres_benches))
+        except BenchError as error:
+            on_progress(
+                f"Could not resize the PgBouncer pools ({error}). Run 'pilot setup production' to retry."
+            )
 
     def get_pgbouncer_pool_size(self, benches: list["Bench"]) -> int:
         """Each site's pool size, from the sites of every PostgreSQL bench PgBouncer serves."""
