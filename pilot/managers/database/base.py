@@ -38,7 +38,7 @@ class UserOwnedDBManager(SystemdUserMixin):
         raise NotImplementedError
 
     def _total_memory_mb(self) -> int:
-        """The host memory in MB."""
+        """The host memory in MB, or the container's memory limit when it is lower."""
         try:
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")
@@ -49,7 +49,7 @@ class UserOwnedDBManager(SystemdUserMixin):
         total_memory_mb = pages * page_size // (1024 * 1024)
         if total_memory_mb <= 0:
             raise DatabaseError(f"Could not detect total system memory for {self._DISPLAY_NAME} sizing.")
-        return total_memory_mb
+        return min(total_memory_mb, container_memory_limit_mb() or total_memory_mb)
 
     def _wait_until_reachable(self, timeout: float = 30.0) -> None:
         """Wait until the server accepts connections; raise on timeout."""
@@ -169,6 +169,15 @@ class UserOwnedDBManager(SystemdUserMixin):
             if parts and parts[0] == self._brew_package() and "started" in parts:
                 return True
         return False
+
+
+def container_memory_limit_mb() -> int | None:
+    """The cgroup v2 memory limit a container sees at its root, or None on a host or without a limit."""
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+    except OSError:
+        return None
+    return int(limit) // (1024 * 1024) if limit.isdigit() else None
 
 
 def pilot_module_command(module: str) -> str:
