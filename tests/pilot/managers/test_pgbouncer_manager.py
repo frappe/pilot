@@ -417,3 +417,15 @@ def test_setup_reloads_even_when_the_config_is_unchanged() -> None:
     _, _, control = _provision(manager, running=True)
 
     control.assert_called_once_with("reload")
+
+
+def test_setup_checks_pgbouncer_before_it_stops_anything(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+
+    with (
+        _host(),
+        patch.object(PgBouncerManager, "version", new_callable=PropertyMock, return_value=(1, 18, 0)),
+        pytest.raises(DatabaseError, match="too old"),
+    ):
+        bench.check_pgbouncer()
