@@ -154,18 +154,6 @@ class PostgresManager(UserOwnedDBManager):
         return self.config_dir / "pilot-memory.conf"
 
     @property
-    def memory_share(self) -> float:
-        """Half the host's memory, or half of what Pilot's MariaDB leaves when the host runs both."""
-        from pilot.config.common import CommonConfig
-        from pilot.core.server import Server
-        from pilot.managers.database.mariadb import MariaDBManager
-
-        mariadb = CommonConfig.read(Server().benches_dir).mariadb
-        if mariadb.existing or not MariaDBManager(mariadb).is_provisioned():
-            return 0.5
-        return (1 - mariadb.memory_share) / 2
-
-    @property
     def memory_mb(self) -> int:
         """The memory PostgreSQL is sized from: the host's, or a lower cgroup limit such as a container's."""
         total_memory_mb = self._total_memory_mb()
@@ -173,8 +161,8 @@ class PostgresManager(UserOwnedDBManager):
 
     def write_memory_sizing(self) -> None:
         """Size shared_buffers, effective_cache_size and max_connections from host memory. The unit runs this
-        before each start, so a resized host or a new MariaDB changes them."""
-        sizing = calculate_postgres_memory(self.memory_mb, self.memory_share)
+        before each start, so a resized host changes them."""
+        sizing = calculate_postgres_memory(self.memory_mb)
         atomic_write_private_text(self.memory_sizing_path, sizing.config_text)
 
     @property
