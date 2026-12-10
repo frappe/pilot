@@ -64,7 +64,7 @@ class BenchRuntime:
         """Stop the bench processes and the Admin."""
         from pilot.managers.processes.local import ProcessManager
 
-        manager = ProcessManager.detect_running(self.bench)
+        manager = ProcessManager.detect_admin_manager(self.bench)
         manager.stop()
         manager.stop_admin()
         on_progress(f"Stopped bench {self.bench.config.name}.")

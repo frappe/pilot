@@ -127,6 +127,49 @@ def test_every_admin_restart_is_tried_and_the_failed_benches_are_named(tmp_path:
     assert [call.args[0][-1] for call in run.call_args_list] == [str(tmp_path / name) for name in "abc"]
 
 
+def _restart_admin(tmp_path: Path, enabled: bool, active: set[str]) -> list[list[str]]:
+    """Run `restart_admin` on a systemd bench against a systemctl whose is-active succeeds for `active`."""
+    bench_dir = tmp_path / "one"
+    bench_dir.mkdir()
+    toml = f'[bench]\nname = "one"\npython = "3.14"\n\n[production]\nenabled = {str(enabled).lower()}\n'
+    (bench_dir / "bench.toml").write_text(
+        toml + 'process_manager = "systemd"\n\n[admin]\ndomain = "one.example.com"\n'
+    )
+    unit_dir = tmp_path / "user_units"
+    unit_dir.mkdir()
+    (unit_dir / "one-admin.service").write_text("")
+    calls: list[list[str]] = []
+
+    def systemctl(argv, **kwargs):
+        calls.append(argv[2:])
+        is_down = argv[2] == "is-active" and argv[3] not in active
+        return subprocess.CompletedProcess(argv, 3 if is_down else 0)
+
+    with (
+        patch("pilot.managers.systemd_user.user_unit_dir", return_value=unit_dir),
+        patch("pilot.managers.processes.systemd.subprocess.run", side_effect=systemctl),
+        patch("pilot.managers.processes.systemd.run_command", side_effect=systemctl),
+    ):
+        updater.restart_admin(bench_dir)
+    return [call for call in calls if call[0] != "is-active"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "active"),
+    [(True, {"one.target", "one-admin.service"}), (False, {"one-admin.service", "one-admin.socket"})],
+    ids=["production bench", "bench in its setup wizard"],
+)
+def test_a_running_admin_restarts_on_the_new_code(tmp_path: Path, enabled: bool, active: set[str]) -> None:
+    assert _restart_admin(tmp_path, enabled, active) == [
+        ["reset-failed", "one-admin.service"],
+        ["restart", "one-admin.service"],
+    ]
+
+
+def test_a_stopped_admin_stays_stopped(tmp_path: Path) -> None:
+    assert _restart_admin(tmp_path, enabled=True, active=set()) == []
+
+
 def test_perform_upgrade_skips_post_update_patches_when_upgrade_fails() -> None:
     with (
         patch.object(updater.pilot, "is_dev_build", True),

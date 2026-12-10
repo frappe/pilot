@@ -83,14 +83,18 @@ def restart_admin_with_new_code(bench_path: Path) -> None:
 
 
 def restart_admin(bench_path: Path) -> None:
-    """Restart a managed admin service. `pilot start` must be restarted by the operator."""
+    """Restart a running managed admin service. A stopped one is left stopped, and `pilot start` must be
+    restarted by the operator."""
     from pilot.core.bench import Bench
     from pilot.managers.processes.base import ManagedProcessManager
     from pilot.managers.processes.local import ProcessManager
 
-    manager = ProcessManager.detect_running(Bench(bench_path))
+    manager = ProcessManager.detect_admin_manager(Bench(bench_path))
     if not isinstance(manager, ManagedProcessManager):
         print("`pilot start` runs the admin here. Restart it to run the new version.")
+        return
+    if not manager.is_admin_running():
+        print("The admin service is stopped. It runs the new version when it starts.")
         return
     print("Restarting admin service...")
     manager.restart_admin()
