@@ -5,17 +5,18 @@ import subprocess
 from pathlib import Path
 
 PATCH_NAME = Path(__file__).stem
-# What the daemon imports to stay up. The old Admin environment had gunicorn, not uvicorn and a2wsgi.
+# What the daemon imports to stay up.
 DAEMON_IMPORTS = "import a2wsgi, uvicorn, pilot.core.server.daemon"
 
 
 def run(benches_root: Path) -> None:
     """Move each bench's Admin from gunicorn to its Pilot daemon, and remove the host's pilot-monitor service.
 
-    A bench's daemon runs the host monitor now. The monitor unit goes on a host without benches too, as it
-    would restart forever on code that has no monitor entry point. An update task that runs this as a child of
-    an old Admin outlives the Admin restart, as the Admin unit has KillMode=process."""
+    A bench's daemon runs the host monitor, so the monitor unit goes on a host without benches too. Every bench
+    is tried; one that fails stays unapplied, and the patch then fails naming it. An update task that runs this
+    as a child of an old Admin outlives the Admin restart, as the Admin unit has KillMode=process."""
     from pilot.core.server import Server
+    from pilot.exceptions import BenchError
     from pilot.internal.patch_state import is_applied, mark_applied
     from pilot.managers.systemd_user import remove_user_units
 
@@ -28,10 +29,18 @@ def run(benches_root: Path) -> None:
         # Before anything changes, so a failure leaves the old Admins serving.
         prepare_admin_environment()
     remove_user_units([Server().root / "system" / "monitor" / "pilot-monitor.service"])
+    failures = []
     for bench_dir in bench_dirs:
-        if move_admin(bench_dir):
-            print(f"Bench '{bench_dir.name}' now runs its Admin on the Pilot daemon.")
+        try:
+            if move_admin(bench_dir):
+                print(f"Bench '{bench_dir.name}' now runs its Admin on the Pilot daemon.")
+        except Exception as error:
+            # One bench that cannot move must not keep the others on gunicorn.
+            failures.append(f"{bench_dir.name}: {error}")
+            continue
         mark_applied(bench_dir, PATCH_NAME)
+    if failures:
+        raise BenchError("Could not move the Admin to the Pilot daemon for:\n" + "\n".join(failures))
 
 
 def prepare_admin_environment() -> None:
@@ -82,8 +91,7 @@ def move_systemd_admin(bench_dir: Path) -> bool:
     if not manager.is_configured():
         return False
     manager.write_config()
-    # An earlier patch of the same update may have written this unit, and install_config restarts the Admin
-    # only for a unit that it sees change. The old gunicorn would then pass for the daemon below.
+    # install_config restarts the Admin only for a changed unit, and an unchanged one may still run gunicorn.
     is_restart_due = not (manager.admin_service_changed or manager.admin_socket_changed)
     manager.install_config()
     if is_restart_due:
