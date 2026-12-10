@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -167,3 +169,8 @@ class UserOwnedDBManager(SystemdUserMixin):
             if parts and parts[0] == self._brew_package() and "started" in parts:
                 return True
         return False
+
+
+def pilot_module_command(module: str) -> str:
+    """A systemd command line that runs a Pilot module with this Python."""
+    return f"{shlex.quote(sys.executable).replace('%', '%%')} -m {module}"
