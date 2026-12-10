@@ -50,6 +50,23 @@ Version comparison follows PEP 440, which excludes pre-releases from an exclusiv
 bench running frappe `develop` reports `17.0.0-dev`, and that does **not** satisfy `<17.0.0`. An app
 that declares it stops at 16 is held to it rather than silently running on 17.
 
+### Optional apps
+
+An app that works with another app but does not need it names it in a standard
+`[project.optional-dependencies]` group:
+
+```toml
+[project.optional-dependencies]
+whatsapp = ["whatsapp>=1.7.0,<2.0.0"]
+```
+
+Pilot never installs this group. Where the bench has the app, its installed version is held to the
+range, as for `frappe-dependencies`. Where it does not, nothing is checked. Packages that are not
+apps on the bench, like a `dev` group's test tools, are skipped.
+
+Keep app names out of the `dev` group: a dev bench installs it, and the name would be looked up on
+PyPI.
+
 ### Resolution
 
 Pilot runs the real install command with `--dry-run`, carrying every other app's declared

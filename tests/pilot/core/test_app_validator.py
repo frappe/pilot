@@ -538,6 +538,44 @@ def test_frappe_compatibility_ignores_an_app_that_is_not_installed(tmp_path: Pat
     FrappeCompatibilityCheck().run(app)
 
 
+def _make_app_supporting(bench_root: Path, group: str) -> App:
+    return _make_app(
+        bench_root,
+        "myapp",
+        f'[project]\nname = "myapp"\n\n[project.optional-dependencies]\n{group}\n',
+        {"myapp/hooks.py": "app_name = 'myapp'\n"},
+    )
+
+
+def _make_whatsapp_at(bench_root: Path, version: str) -> None:
+    package = bench_root / "apps" / "whatsapp" / "whatsapp"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(f'__version__ = "{version}"\n')
+
+
+def test_frappe_compatibility_passes_an_optional_app_in_range(tmp_path: Path) -> None:
+    _make_whatsapp_at(tmp_path, "1.7.2")
+    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ["whatsapp>=1.7.0,<2.0.0"]'))
+
+
+def test_frappe_compatibility_fails_an_optional_app_out_of_range(tmp_path: Path) -> None:
+    _make_whatsapp_at(tmp_path, "2.1.0")
+    app = _make_app_supporting(tmp_path, 'whatsapp = ["whatsapp>=1.7.0,<2.0.0"]')
+
+    with pytest.raises(AppValidationError, match=r"needs whatsapp <2\.0\.0,>=1\.7\.0, but 2\.1\.0"):
+        FrappeCompatibilityCheck().run(app)
+
+
+def test_frappe_compatibility_skips_an_optional_app_the_bench_lacks(tmp_path: Path) -> None:
+    """Optional means a bench without the app is fine."""
+    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ["whatsapp>=1.7.0,<2.0.0"]'))
+
+
+def test_frappe_compatibility_skips_optional_packages_that_are_not_apps(tmp_path: Path) -> None:
+    """A dev group lists PyPI tools, which are not on the bench as apps."""
+    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'dev = ["pytest>=8.0", "ruff"]'))
+
+
 def test_fixtures_pass_when_every_file_parses(tmp_path: Path) -> None:
     app = _make_app(
         tmp_path,

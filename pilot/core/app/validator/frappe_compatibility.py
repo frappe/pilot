@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import typing
 
+from pilot._vendor.packaging.requirements import InvalidRequirement, Requirement
 from pilot._vendor.packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pilot._vendor.packaging.version import InvalidVersion, Version
 from pilot.core.app.validator.base import get_bench_python, module_path, read_pyproject
@@ -22,6 +23,10 @@ class FrappeCompatibilityCheck:
     which is what catches a new revision that needs a newer frappe than the
     bench runs. An app that declares nothing is left alone, so an app older
     than the rule still updates.
+
+    An app the bench has that is named in `[project.optional-dependencies]`
+    is held to its range too: that is how an app supports another without
+    requiring it. Pilot never installs those groups, so nothing comes from PyPI.
     """
 
     version_ast_script = """
@@ -52,14 +57,16 @@ print(json.dumps({"version": version}))
 
     def run(self, app: "App") -> None:
         """Raise when the app does not support the bench's Frappe version."""
-        declared = (read_pyproject(app) or {}).get("tool", {}).get("bench", {}).get("frappe-dependencies", {})
+        data = read_pyproject(app) or {}
+        declared = data.get("tool", {}).get("bench", {}).get("frappe-dependencies", {})
         if not isinstance(declared, dict):
-            return  # DependencyDeclarationsCheck reports a malformed table on install
+            declared = {}  # DependencyDeclarationsCheck reports a malformed table on install
 
+        ranges = [(name, str(specifier)) for name, specifier in declared.items()]
         problems = [
             problem
-            for name, specifier in declared.items()
-            if (problem := self._mismatch(app, name, str(specifier)))
+            for name, specifier in ranges + get_optional_ranges(data)
+            if (problem := self._mismatch(app, name, specifier))
         ]
         if problems:
             raise AppValidationError(
@@ -114,3 +121,22 @@ print(json.dumps({"version": version}))
             with contextlib.suppress(InvalidVersion):
                 return Version(version_str)
         return None
+
+
+def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:
+    """Each `[project.optional-dependencies]` entry with a version range, as (app name, range).
+
+    An unreadable entry is skipped: VersionSpecifiersCheck reports it.
+    """
+    groups = pyproject.get("project", {}).get("optional-dependencies", {})
+    if not isinstance(groups, dict):
+        return []
+
+    ranges = []
+    for entries in groups.values():
+        for entry in entries if isinstance(entries, list) else []:
+            with contextlib.suppress(InvalidRequirement, TypeError):
+                requirement = Requirement(entry)
+                if requirement.specifier:
+                    ranges.append((requirement.name.replace("-", "_"), str(requirement.specifier)))
+    return ranges
