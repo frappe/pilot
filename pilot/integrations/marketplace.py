@@ -2,7 +2,7 @@
 
 import typing
 from dataclasses import dataclass, field
-from functools import cache, lru_cache
+from functools import cache, cached_property, lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -118,11 +118,9 @@ class Resolver:
 class Marketplace:
     bench: "Bench"
     frappe_version: str = field(default="", init=False)
-    frappe_branch: str = field(default="", init=False)
 
     def __post_init__(self):
         self.frappe_version = self.get_current_frappe_version()
-        self.frappe_branch = self.get_current_frappe_branch()
         # Snapshot at construction so callers see a consistent registry for this instance.
         self._registry = self._load_registry()
 
@@ -138,7 +136,8 @@ class Marketplace:
         """From pip's dist-info; importing frappe in a subprocess cost ~160 ms per request."""
         return self.bench.app("frappe").installed_version
 
-    def get_current_frappe_branch(self) -> str:
+    @cached_property
+    def frappe_branch(self) -> str:
         """The framework checkout's branch, or "" when detached."""
         from pilot.internal.git import GitRepo
 
@@ -245,7 +244,7 @@ class Marketplace:
         for app in self._registry:
             releases = self.releases(app["name"])
             compatible = self._preferred_releases(
-                [r for r in releases if self._is_compatible(r, current_frappe)], self.frappe_branch
+                [r for r in releases if self._is_compatible(r, current_frappe)]
             )
             best_match = compatible[0] if compatible else None
             display_release = best_match or (releases[0] if releases else {})
@@ -261,14 +260,13 @@ class Marketplace:
             resolver._registry = dependency_lookup
         return resolvers
 
-    @staticmethod
-    def _preferred_releases(compatible: list[dict], frappe_branch: str) -> list[dict]:
-        """On a hotfix bench, the releases of its own branch when the app has any.
+    def _preferred_releases(self, compatible: list[dict]) -> list[dict]:
+        """The releases on the bench's own hotfix branch when the app has any.
         Otherwise stable releases, falling back to nightly ones when no stable release fits."""
-        if frappe_branch.endswith("-hotfix"):
-            same_branch = [r for r in compatible if r.get("branch") == frappe_branch]
-            if same_branch:
-                return same_branch
+        hotfix = [r for r in compatible if str(r.get("branch", "")).endswith("-hotfix")]
+        same_branch = [r for r in hotfix if r["branch"] == self.frappe_branch] if hotfix else []
+        if same_branch:
+            return same_branch
         stable = [r for r in compatible if r.get("channel") != "nightly"]
         return stable or compatible
 

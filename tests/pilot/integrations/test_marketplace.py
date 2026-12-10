@@ -336,17 +336,13 @@ def make_marketplace(
     bench.env_path = Path("/fake/env")
 
     publish(deepcopy(registry or SAMPLE_REGISTRY))
-    with (
-        patch(
-            "pilot.integrations.marketplace.Marketplace.get_current_frappe_version",
-            return_value=frappe_version,
-        ),
-        patch(
-            "pilot.integrations.marketplace.Marketplace.get_current_frappe_branch",
-            return_value=frappe_branch,
-        ),
+    with patch(
+        "pilot.integrations.marketplace.Marketplace.get_current_frappe_version",
+        return_value=frappe_version,
     ):
-        return Marketplace(bench)
+        marketplace = Marketplace(bench)
+    marketplace.frappe_branch = frappe_branch
+    return marketplace
 
 
 def test_read_all_apps_tolerates_bad_frappe_core():
