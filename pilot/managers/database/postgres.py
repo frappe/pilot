@@ -8,8 +8,9 @@ from pathlib import Path
 from pilot.config import PostgresConfig
 from pilot.core.postgres_memory import calculate_postgres_memory
 from pilot.exceptions import DatabaseError
+from pilot.internal.atomic_file import atomic_write_private_text
 from pilot.internal.command import run_command
-from pilot.managers.database.base import UserOwnedDBManager
+from pilot.managers.database.base import UserOwnedDBManager, pilot_module_command
 from pilot.managers.platform import HostPlatform
 
 
@@ -68,7 +69,7 @@ class PostgresManager(UserOwnedDBManager):
         """Whether the server is set up and secured."""
         if HostPlatform().is_macos:
             return self.is_running() and not self.is_unsecured()
-        return super().is_provisioned() and (self.config_dir / "postgresql.conf").exists()
+        return super().is_provisioned() and self.postgresql_conf_path.exists()
 
     def is_unsecured(self) -> bool:
         """True when the admin role has no password in pg_authid."""
@@ -120,6 +121,7 @@ class PostgresManager(UserOwnedDBManager):
             run_command([self._server_binary("initdb"), "-D", str(self.data_dir)])
             self._move_generated_config_into_config_dir()
             self.write_memory_sizing()
+            self.include_memory_sizing()
             self._install_unit()
         self.enable_and_start()
 
@@ -131,7 +133,7 @@ class PostgresManager(UserOwnedDBManager):
         self.config_dir.mkdir(parents=True, exist_ok=True)
         for name in ("postgresql.conf", "pg_hba.conf", "pg_ident.conf"):
             (self.data_dir / name).replace(self.config_dir / name)
-        postgresql_conf = self.config_dir / "postgresql.conf"
+        postgresql_conf = self.postgresql_conf_path
         postgresql_conf.write_text(
             postgresql_conf.read_text()
             + f"\nhba_file = '{self.config_dir / 'pg_hba.conf'}'\n"
@@ -139,20 +141,38 @@ class PostgresManager(UserOwnedDBManager):
         )
 
     @property
+    def postgresql_conf_path(self) -> Path:
+        """The main config file."""
+        return self.config_dir / "postgresql.conf"
+
+    @property
     def memory_sizing_path(self) -> Path:
         """The settings Pilot sizes from host memory."""
         return self.config_dir / "pilot-memory.conf"
 
     def write_memory_sizing(self) -> None:
-        """Size shared_buffers, effective_cache_size and max_connections from host memory, and include them
-        last in postgresql.conf so they win. PostgreSQL reads them at its next start."""
+        """Size shared_buffers, effective_cache_size and max_connections from host memory. The unit runs this
+        before each start, so a resized host changes them."""
         sizing = calculate_postgres_memory(self._total_memory_mb())
-        self.memory_sizing_path.write_text(sizing.config_text)
-        postgresql_conf = self.config_dir / "postgresql.conf"
-        include = f"include '{self.memory_sizing_path}'"
-        text = postgresql_conf.read_text()
-        if include not in text.splitlines():
-            postgresql_conf.write_text(f"{text.rstrip()}\n{include}\n")
+        atomic_write_private_text(self.memory_sizing_path, sizing.config_text)
+
+    @property
+    def memory_sizing_include(self) -> str:
+        """The postgresql.conf line that reads the sized settings."""
+        return f"include_if_exists '{self.memory_sizing_path}'"
+
+    @property
+    def is_memory_sizing_included(self) -> bool:
+        """Whether postgresql.conf reads the sized settings."""
+        return self.memory_sizing_include in self.postgresql_conf_path.read_text().splitlines()
+
+    def include_memory_sizing(self) -> None:
+        """Include the sized settings last in postgresql.conf, so they win over its own lines.
+        `ALTER SYSTEM` still wins over them."""
+        if self.is_memory_sizing_included:
+            return
+        text = self.postgresql_conf_path.read_text().rstrip()
+        atomic_write_private_text(self.postgresql_conf_path, f"{text}\n{self.memory_sizing_include}\n")
 
     def _ensure_port_available(self) -> None:
         """Fail if an unowned process is already listening on the configured port."""
@@ -168,15 +188,19 @@ class PostgresManager(UserOwnedDBManager):
         )
 
     def _install_unit(self) -> None:
-        """Write the user systemd unit."""
+        """Write the user systemd unit. A failed sizing does not stop PostgreSQL from starting."""
+        from pilot.core.server import Server
+
         postgres = self._server_binary("postgres")
         content = (
             "[Unit]\n"
             "Description=PostgreSQL (pilot, user-owned)\n\n"
             "[Service]\n"
             f"{self.notify_service_lines}"
+            f"Environment=PYTHONPATH={str(Server().root).replace('%', '%%')}\n"
+            f"ExecStartPre=-{pilot_module_command('pilot.internal.postgres_startup')}\n"
             f"ExecStart={postgres} -D {self.data_dir} "
-            f"--config-file={self.config_dir / 'postgresql.conf'} -p {self.config.port} "
+            f"--config-file={self.postgresql_conf_path} -p {self.config.port} "
             f"-c listen_addresses=127.0.0.1 -c unix_socket_directories={self.socket_dir}\n"
             "Restart=on-failure\n\n"
             "[Install]\n"

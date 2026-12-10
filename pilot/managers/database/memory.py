@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import shlex
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,6 +9,7 @@ from pilot.core.mariadb_memory import calculate_mariadb_memory
 from pilot.exceptions import DatabaseError
 from pilot.internal.atomic_file import atomic_write_private_text
 from pilot.internal.command import run_command
+from pilot.managers.database.base import pilot_module_command
 
 if TYPE_CHECKING:
     from pilot.managers.database.mariadb import MariaDBManager
@@ -100,7 +99,6 @@ class MariaDBMemory:
         from pilot.core.server import Server
 
         path = self.manager.user_unit_dir / "pilot-mariadb-sizing.service"
-        command = shlex.quote(sys.executable).replace("%", "%%")
         atomic_write_private_text(
             path,
             (
@@ -108,7 +106,7 @@ class MariaDBMemory:
                 "Before=pilot-mariadb.service\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
                 f"WorkingDirectory={str(Server().root).replace('%', '%%')}\n"
                 f"Environment=PYTHONPATH={str(Server().root).replace('%', '%%')}\n"
-                f"ExecStart={command} -m pilot.internal.mariadb_startup\n"
+                f"ExecStart={pilot_module_command('pilot.internal.mariadb_startup')}\n"
                 "\n[Install]\nWantedBy=pilot-mariadb.service\n"
             ),
         )

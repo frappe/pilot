@@ -6,8 +6,8 @@ PATCH_NAME = Path(__file__).stem
 
 
 def run(benches_root: Path) -> None:
-    """Size Pilot's PostgreSQL from host memory. One PostgreSQL serves every bench, so the
-    first bench writes the settings. Nothing is restarted: they apply at PostgreSQL's next start."""
+    """Size Pilot's PostgreSQL from host memory. One PostgreSQL serves every bench, so a server that
+    already includes the sizing is skipped. Nothing is restarted: the settings apply at its next start."""
     from pilot.config import BenchConfig
     from pilot.internal.patch_state import is_applied, mark_applied
     from pilot.managers.database import PostgresManager
@@ -21,9 +21,18 @@ def run(benches_root: Path) -> None:
         config = BenchConfig.read(bench_dir)
         manager = PostgresManager(config.postgres)
         if config.db_type == "postgres" and not config.postgres.existing and manager.is_provisioned():
-            manager.write_memory_sizing()
-            print("Sized PostgreSQL from host memory; it applies at the next PostgreSQL restart.")
+            size(manager)
         mark_applied(bench_dir, PATCH_NAME)
+
+
+def size(manager) -> None:
+    """Size the server and run the sizing before each start."""
+    if manager.is_memory_sizing_included:
+        return
+    manager.write_memory_sizing()
+    manager.include_memory_sizing()
+    manager._install_unit()
+    print("Sized PostgreSQL from host memory; it applies at the next PostgreSQL restart.")
 
 
 if __name__ == "__main__":
