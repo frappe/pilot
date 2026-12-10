@@ -73,7 +73,7 @@ def move_admin(bench_dir: Path) -> bool:
 
 
 def move_systemd_admin(bench_dir: Path) -> bool:
-    """Rewrite a bench's Admin service, which restarts it, and fail unless it runs."""
+    """Rewrite a bench's Admin service, restart it onto the daemon, and fail unless it runs."""
     from pilot.core.bench import Bench
     from pilot.exceptions import BenchError
     from pilot.managers.processes.systemd import SystemdProcessManager
@@ -82,7 +82,12 @@ def move_systemd_admin(bench_dir: Path) -> bool:
     if not manager.is_configured():
         return False
     manager.write_config()
+    # An earlier patch of the same update may have written this unit, and install_config restarts the Admin
+    # only for a unit that it sees change. The old gunicorn would then pass for the daemon below.
+    is_restart_due = not (manager.admin_service_changed or manager.admin_socket_changed)
     manager.install_config()
+    if is_restart_due:
+        manager.restart_admin()
 
     service = manager._unit_name("admin")
     state = subprocess.run(
