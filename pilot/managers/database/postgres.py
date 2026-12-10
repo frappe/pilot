@@ -211,18 +211,37 @@ class PostgresManager(UserOwnedDBManager):
             f"bench.toml to an unused port, then retry."
         )
 
-    def _install_unit(self) -> None:
-        """Write the user systemd unit. A failed sizing does not stop PostgreSQL from starting."""
+    @property
+    def sizing_hook_lines(self) -> str:
+        """The unit lines that size memory before each start. `-` keeps a failed sizing from stopping the start."""
         from pilot.core.server import Server
 
+        return (
+            f"Environment=PYTHONPATH={str(Server().root).replace('%', '%%')}\n"
+            f"ExecStartPre=-{pilot_module_command('pilot.internal.postgres_startup')}\n"
+        )
+
+    def add_sizing_hook(self) -> None:
+        """Size memory before each start of an existing unit. Only the hook is added, so the unit keeps its
+        binary, port and edits."""
+        current = self.unit_path.read_text()
+        if self.sizing_hook_lines in current:
+            return
+        if "\nExecStart=" not in current:
+            raise DatabaseError(f"{self.unit_path} has no ExecStart line; run 'pilot init' to rewrite it.")
+        unit = current.replace("\nExecStart=", f"\n{self.sizing_hook_lines}ExecStart=", 1)
+        atomic_write_private_text(self.unit_path, unit)
+        run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
+
+    def _install_unit(self) -> None:
+        """Write the user systemd unit."""
         postgres = self._server_binary("postgres")
         content = (
             "[Unit]\n"
             "Description=PostgreSQL (pilot, user-owned)\n\n"
             "[Service]\n"
             f"{self.notify_service_lines}"
-            f"Environment=PYTHONPATH={str(Server().root).replace('%', '%%')}\n"
-            f"ExecStartPre=-{pilot_module_command('pilot.internal.postgres_startup')}\n"
+            f"{self.sizing_hook_lines}"
             f"ExecStart={postgres} -D {self.data_dir} "
             f"--config-file={self.postgresql_conf_path} -p {self.config.port} "
             f"-c listen_addresses=127.0.0.1 -c unix_socket_directories={self.socket_dir}\n"

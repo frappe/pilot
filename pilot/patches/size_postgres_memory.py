@@ -37,7 +37,7 @@ def size(manager) -> None:
         return
     manager.write_memory_sizing()
     manager.include_memory_sizing()
-    manager._install_unit()
+    manager.add_sizing_hook()
     print("Sized PostgreSQL from host memory; it applies at the next PostgreSQL restart.")
 
 
