@@ -1735,3 +1735,16 @@ def test_a_branch_switch_backup_failure_keeps_the_sites_in_maintenance(tmp_path:
     assert operation.state == "needs_attention"
     site.set_maintenance_settings.assert_not_called()
     mock_bench.reload_workers.assert_not_called()
+
+
+def test_create_update_without_safeguards_marks_the_operation(tmp_path: Path) -> None:
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+    mock_bench.apps.return_value = []
+
+    from pilot.core.bench.migration.store import MigrationStore
+
+    store = MigrationStore(mock_bench)
+    operation = store.create_update(with_safeguards=False)
+
+    assert store.get(operation.id).safeguards_disabled is True
