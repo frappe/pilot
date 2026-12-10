@@ -547,15 +547,10 @@ def test_client_binary_resolves_versioned_homebrew_install(tmp_path, name) -> No
         assert _mgr().client_binary(name) == str(binary)
 
 
-@pytest.mark.parametrize(("limit", "total"), [("2147483648\n", 2048), ("max\n", 8192), (None, 8192)])
-def test_a_container_limit_below_host_memory_caps_the_sizing(limit: str | None, total: int) -> None:
-    def read_text(path):
-        if limit is None:
-            raise FileNotFoundError(path)
-        return limit
-
+@pytest.mark.parametrize(("limit", "total"), [(2048, 2048), (16384, 8192), (None, 8192)])
+def test_a_container_limit_below_host_memory_caps_the_sizing(limit: int | None, total: int) -> None:
     with (
         patch("os.sysconf", side_effect=lambda name: {"SC_PHYS_PAGES": 2097152, "SC_PAGE_SIZE": 4096}[name]),
-        patch("pathlib.Path.read_text", read_text),
+        patch("pilot.managers.database.base.container_memory_limit_mb", return_value=limit),
     ):
         assert _mgr()._total_memory_mb() == total
