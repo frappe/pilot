@@ -95,9 +95,10 @@ def test_every_workload_unit_runs_sandboxed(sandboxed: Path) -> None:
     started_on_connect = {path.stem for path in services.glob("*.socket")}
 
     for unit in units:
-        if unit.removesuffix(".service") in started_on_connect:
+        name = unit.removesuffix(".service")
+        if name in started_on_connect and _systemctl_value(unit, "ActiveState") != "active":
+            assert _systemctl_value(f"{name}.socket", "ActiveState") == "active", unit
             continue
-
         assert _systemctl_value(unit, "ActiveState") == "active", unit
         status = Path(f"/proc/{_systemctl_value(unit, 'MainPID')}/status").read_text()
         assert "NoNewPrivs:\t1" in status, unit
