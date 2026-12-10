@@ -15,10 +15,10 @@ from pilot.exceptions import BenchError
 if TYPE_CHECKING:
     from pilot.core.app import App
 
-# Older Frappe builds every app's page islands here. Its archive holds only Frappe's own.
+# Frappe before frappe/frappe#49270 builds every app's page islands here; its archive holds only its own.
 PAGE_ISLAND_DIR = Path("frappe/public/dist/page-island")
 PAGE_ISLAND_URL = "/assets/frappe/dist/page-island/"
-# Newer Frappe builds each app's page islands into the app's own dist, so its archive carries them.
+# Since frappe/frappe#49270 each app builds its own here, so the app's archive carries them.
 APP_PAGE_ISLAND_DIR = Path("public/dist/island/pages")
 
 
@@ -133,8 +133,8 @@ class PrebuiltAssets:
         self.asset_maps = self._asset_maps(manifest)
         self._validate_asset_files(extracted, paths)
         self.has_studio_apps = Path(self.app.module_name, "public", "app_builds") in paths
-        self.has_page_islands = (extracted / self.app.module_name / APP_PAGE_ISLAND_DIR).is_dir()
-        self._carry_over_page_islands(extracted, paths)
+        has_own = (extracted / self.app.module_name / APP_PAGE_ISLAND_DIR).is_dir()
+        self.has_page_islands = has_own or self._carry_over_page_islands(extracted, paths)
         for path in paths:
             self._replace(extracted / path, self.app.path / path)
 
@@ -163,13 +163,13 @@ class PrebuiltAssets:
                 ):
                     raise BenchError(f"Prebuilt asset manifest references a missing file: {url}")
 
-    def _carry_over_page_islands(self, extracted: Path, paths: list[Path]) -> None:
-        """Older Frappe: use the archive's islands if only Frappe has pages; else keep the bench's."""
-        if self.has_page_islands or self.app.module_name != "frappe" or PAGE_ISLAND_DIR.parent not in paths:
-            return
+    def _carry_over_page_islands(self, extracted: Path, paths: list[Path]) -> bool:
+        """Frappe's shared page islands: whether the archive's serve the bench. When they do not,
+        the bench's stay for its rebuild."""
+        if self.app.module_name != "frappe" or PAGE_ISLAND_DIR.parent not in paths:
+            return False
         if (extracted / PAGE_ISLAND_DIR).is_dir() and not self.has_other_page_islands:
-            self.has_page_islands = True
-            return
+            return True
         shutil.rmtree(extracted / PAGE_ISLAND_DIR, ignore_errors=True)
         current = self.app.path / PAGE_ISLAND_DIR
         if current.is_dir():
@@ -179,6 +179,7 @@ class PrebuiltAssets:
                 name: {key: url for key, url in entries.items() if not url.startswith(PAGE_ISLAND_URL)}
                 for name, entries in self.asset_maps.items()
             }
+        return False
 
     @property
     def has_other_page_islands(self) -> bool:

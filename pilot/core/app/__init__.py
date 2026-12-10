@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from pilot.config import AppConfig
 from pilot.core.app.install_result import AppInstallResult
+from pilot.core.app.prebuilt_assets import APP_PAGE_ISLAND_DIR
 from pilot.core.app.repository import AppRepository
 from pilot.core.app.revisions import RevisionPin
 from pilot.exceptions import BenchError
@@ -263,9 +264,7 @@ class App:
 
     @property
     def has_built_page_islands(self) -> bool:
-        """Whether the app's page islands are built into its own dist, as newer Frappe builds them."""
-        from pilot.core.app.prebuilt_assets import APP_PAGE_ISLAND_DIR
-
+        """Whether the app's page islands are built into its own dist."""
         return (self.path / self.module_name / APP_PAGE_ISLAND_DIR).is_dir()
 
     @staticmethod

@@ -179,6 +179,18 @@ def test_merging_an_app_s_entries_drops_its_stale_keys(tmp_path: Path) -> None:
     }
 
 
+def _release_archive(release: Path, name: str, files: dict[str, str]) -> None:
+    """Publish `name` with these members and its .sha256."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for member, content in files.items():
+            info = tarfile.TarInfo(member)
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content.encode()))
+    (release / name).write_bytes(buffer.getvalue())
+    (release / f"{name}.sha256").write_text(f"{hashlib.sha256(buffer.getvalue()).hexdigest()}  {name}\n")
+
+
 def _frappe_with_islands(tmp_path: Path, release: Path, other_app_has_islands: bool) -> SimpleNamespace:
     """A frappe archive with Frappe's own page island, on a bench whose islands include crm's."""
     app = _app(tmp_path)
@@ -189,28 +201,24 @@ def _frappe_with_islands(tmp_path: Path, release: Path, other_app_has_islands: b
     islands = app.path / "frappe" / "public" / "dist" / "page-island"
     islands.mkdir(parents=True)
     (islands / "crm.page.board.js").write_text("crm island")
-    name = f"frappe-{app.installed_hash}.tar.gz"
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        manifest = {
-            "app": "frappe",
-            "commit": app.installed_hash,
-            "paths": ["frappe/public/dist"],
-            "assets.json": {
-                "desk.bundle.js": "/assets/frappe/dist/js/desk.bundle.CCCCCCCC.js",
-                "frappe.page.setup.js": "/assets/frappe/dist/page-island/setup.js",
-            },
-        }
-        for member, content in {
+    manifest = {
+        "app": "frappe",
+        "commit": app.installed_hash,
+        "paths": ["frappe/public/dist"],
+        "assets.json": {
+            "desk.bundle.js": "/assets/frappe/dist/js/desk.bundle.CCCCCCCC.js",
+            "frappe.page.setup.js": "/assets/frappe/dist/page-island/setup.js",
+        },
+    }
+    _release_archive(
+        release,
+        f"frappe-{app.installed_hash}.tar.gz",
+        {
             "manifest.json": json.dumps(manifest),
             "frappe/public/dist/js/desk.bundle.CCCCCCCC.js": "desk",
             "frappe/public/dist/page-island/setup.js": "frappe island",
-        }.items():
-            info = tarfile.TarInfo(member)
-            info.size = len(content)
-            archive.addfile(info, io.BytesIO(content.encode()))
-    (release / name).write_bytes(buffer.getvalue())
-    (release / f"{name}.sha256").write_text(f"{hashlib.sha256(buffer.getvalue()).hexdigest()}  {name}\n")
+        },
+    )
     return app
 
 
@@ -259,19 +267,15 @@ def test_a_frappe_archive_with_its_own_page_islands_leaves_the_shared_build_behi
 ) -> None:
     """Newer Frappe builds each app's pages into the app's dist, so nothing carries over."""
     app = _frappe_with_islands(tmp_path, release, other_app_has_islands=True)
-    name = f"frappe-{app.installed_hash}.tar.gz"
     manifest = {"app": "frappe", "commit": app.installed_hash, "paths": ["frappe/public/dist"]}
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for member, content in {
+    _release_archive(
+        release,
+        f"frappe-{app.installed_hash}.tar.gz",
+        {
             "manifest.json": json.dumps(manifest),
             "frappe/public/dist/island/pages/frappe.page.setup.island.A.js": "frappe page",
-        }.items():
-            info = tarfile.TarInfo(member)
-            info.size = len(content)
-            archive.addfile(info, io.BytesIO(content.encode()))
-    (release / name).write_bytes(buffer.getvalue())
-    (release / f"{name}.sha256").write_text(f"{hashlib.sha256(buffer.getvalue()).hexdigest()}  {name}\n")
+        },
+    )
     prebuilt = PrebuiltAssets(app)
 
     assert prebuilt.install() is True

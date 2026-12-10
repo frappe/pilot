@@ -68,6 +68,8 @@ class PythonAssetBuilder:
     def __init__(self, manager: "PythonEnvManager") -> None:
         self.manager = manager
         self.bench = manager.bench
+        # Apps of the running batch, whose own install brings their page islands.
+        self.batch_modules: set[str] = set()
 
     def run_compiler(self, argv: list[str], **kwargs) -> None:
         """Run a compiler capped at a share of host memory, so a runaway build
@@ -145,6 +147,8 @@ class PythonAssetBuilder:
     def asset_build_batch(self, apps: list["App"]) -> Iterator[bool]:
         """Keep the pre-update assets available for the entire set of builds."""
         with asset_build_lock(self.bench), contextlib.ExitStack() as stack:
+            self.batch_modules = {app.module_name for app in apps}
+            stack.callback(self.batch_modules.clear)
             self.prepare_asset_fallback()
             if self.needs_full_manifest_rebuild(apps):
                 # The full rebuild already produced assets for every app.
@@ -467,8 +471,7 @@ class PythonAssetBuilder:
         print(f"  Linked {app_link} -> {app_public_dir.resolve()}")
 
     def get_apps_lacking_page_islands(self, app: "App", archive_has_page_islands: bool) -> list["App"]:
-        """The apps whose page islands are unbuilt once `app`'s archive is installed. A Frappe
-        archive that carries its own drops the bench-wide build other apps' pages lived in."""
+        """The apps whose page islands are unbuilt once `app`'s archive is installed."""
         if not archive_has_page_islands:
             return [app] if app.has_page_islands else []
         if app.module_name != "frappe":
@@ -476,12 +479,14 @@ class PythonAssetBuilder:
         return [
             other
             for other in self.bench.apps()
-            if other.module_name != "frappe" and other.has_page_islands and not other.has_built_page_islands
+            if other.module_name not in self.batch_modules
+            and other.module_name != "frappe"
+            and other.has_page_islands
+            and not other.has_built_page_islands
         ]
 
     def build_page_islands(self, apps: list["App"]) -> None:
-        """Build the apps' page islands, as Frappe's app build does. Older Frappe builds every
-        app's, whatever `--apps` says, and version-16 has no script."""
+        """Build the apps' page islands, as Frappe's app build does. Version-16 has no script."""
         frappe_path = self.bench.apps_path / "frappe"
         script = self.page_island_script
         if not script.exists():
