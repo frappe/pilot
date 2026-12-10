@@ -4,6 +4,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import PropertyMock, patch
 
+import pytest
+
+from pilot.exceptions import DatabaseError
 from pilot.managers.database import PostgresManager
 from pilot.managers.platform import HostPlatform
 from pilot.patches.size_postgres_memory import run
@@ -94,3 +97,18 @@ def test_macos_is_left_alone(tmp_path: Path) -> None:
         run(root)
 
     add_sizing_hook.assert_not_called()
+
+
+def test_a_failed_hook_is_retried_on_the_next_run(tmp_path: Path) -> None:
+    root = tmp_path / "benches"
+    _bench(root, "one", "postgres")
+
+    with _host(tmp_path) as (config_dir, add_sizing_hook):
+        add_sizing_hook.side_effect = [DatabaseError("no ExecStart line"), None]
+        with pytest.raises(DatabaseError):
+            run(root)
+        assert "include_if_exists" not in (config_dir / "postgresql.conf").read_text()
+        run(root)
+
+    assert add_sizing_hook.call_count == 2
+    assert "include_if_exists" in (config_dir / "postgresql.conf").read_text()

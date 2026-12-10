@@ -321,9 +321,10 @@ def test_install_unit_uses_explicit_config_file(tmp_path) -> None:
         assert "Environment=PYTHONPATH" not in content
 
 
-def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path) -> None:
+@pytest.mark.parametrize("exec_start", ["ExecStart=", "ExecStart = "])
+def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path, exec_start: str) -> None:
     m = _mgr(port=5440)
-    unit = "[Service]\nType=notify\nExecStart=/usr/lib/postgresql/14/bin/postgres -D data -p 5440\n"
+    unit = f"[Service]\nType=notify\n{exec_start}/usr/lib/postgresql/14/bin/postgres -D data -p 5440\n"
     with (
         patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path),
         patch(f"{MODULE}.run_command") as run_command,
@@ -333,8 +334,16 @@ def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path) -> None:
         m.add_sizing_hook()
         content = m.unit_path.read_text()
 
-    assert content == unit.replace("ExecStart=", f"{m.sizing_hook_line}ExecStart=")
+    assert content == unit.replace(exec_start, f"{m.sizing_hook_line}{exec_start}")
     run_command.assert_called_once()
+
+
+def test_a_unit_without_exec_start_is_refused(tmp_path) -> None:
+    m = _mgr()
+    with patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path):
+        m.unit_path.write_text("[Service]\nType=notify\n")
+        with pytest.raises(DatabaseError, match="no ExecStart line"):
+            m.add_sizing_hook()
 
 
 def test_ensure_port_available_raises_when_port_taken() -> None:
