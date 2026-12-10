@@ -150,6 +150,9 @@ class BenchProduction:
         manager = PgBouncerManager(self.bench.config.postgres)
         if not manager.is_enabled:
             return
+        if manager.has_port_change:
+            on_progress("PgBouncer keeps its pools until 'pilot setup production' moves it to its new port.")
+            return
         try:
             manager.provision(self.get_pgbouncer_pool_size(self.postgres_benches))
         except BenchError as error:

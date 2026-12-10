@@ -60,8 +60,9 @@ class PostgresManager(UserOwnedDBManager):
         """Where sites connect: the local PgBouncer once it is on and set up, else the server."""
         from pilot.managers.database.pgbouncer import PgBouncerManager
 
-        if PgBouncerManager(self.config).is_enabled:
-            return "127.0.0.1", self.config.pgbouncer_port
+        pgbouncer = PgBouncerManager(self.config)
+        if pgbouncer.is_enabled:
+            return "127.0.0.1", pgbouncer.listen_port
         return self.config.host, self.config.port
 
     def is_installed(self) -> bool:

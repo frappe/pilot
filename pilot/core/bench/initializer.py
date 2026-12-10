@@ -207,11 +207,10 @@ class BenchInitializer:
         # Provision only the configured database engine.
         if self.bench.config.db_type == "postgres":
             self._provision_or_verify(self._postgres_manager(), "PostgreSQL")
-            if self.bench.config.postgres.pgbouncer:
+            pgbouncer = PgBouncerManager(self.bench.config.postgres)
+            if self.bench.config.postgres.pgbouncer and not pgbouncer.has_port_change:
                 production = BenchProduction(self.bench)
-                PgBouncerManager(self.bench.config.postgres).provision(
-                    production.get_pgbouncer_pool_size(production.postgres_benches)
-                )
+                pgbouncer.provision(production.get_pgbouncer_pool_size(production.postgres_benches))
         elif self.bench.config.db_type == "sqlite":
             pass
         else:

@@ -63,6 +63,12 @@ class PgBouncerManager(UserOwnedDBManager):
         found = re.search(r"^listen_port = (\d+)$", self.config_path.read_text(), re.MULTILINE)
         return int(found.group(1)) if found else None
 
+    @property
+    def has_port_change(self) -> bool:
+        """Whether `postgres.pgbouncer_port` differs from the port PgBouncer listens on. Only
+        `pilot setup production` moves PgBouncer, since it also moves the sites."""
+        return self.listen_port is not None and self.listen_port != self.config.pgbouncer_port
+
     def is_installed(self) -> bool:
         """Whether PgBouncer is installed."""
         return bool(HostPlatform().get_executable_path("pgbouncer"))
