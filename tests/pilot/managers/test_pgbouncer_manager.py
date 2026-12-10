@@ -10,7 +10,7 @@ import pytest
 from pilot.config import PostgresConfig
 from pilot.core.bench.config_files import BenchConfigFiles
 from pilot.core.bench.production import BenchProduction
-from pilot.exceptions import BenchError, DatabaseError
+from pilot.exceptions import DatabaseError
 from pilot.managers.database import PgBouncerManager, PostgresManager
 from pilot.managers.processes.systemd import SystemdProcessManager
 from tests.pilot.commands.test_commands import make_bench
@@ -252,8 +252,8 @@ def test_a_refused_site_stays_on_the_server(tmp_path: Path) -> None:
     bench.config.postgres.pgbouncer = True
     site = _site(bench, "a.local", "localhost", 5450)
 
-    with _host(login=False), pytest.raises(BenchError, match=r"a\.local; they stay on the server"):
-        BenchProduction(bench).setup_pgbouncer()
+    with _host(login=False):
+        assert BenchProduction(bench).setup_pgbouncer() == ["a.local"]
 
     assert _address(site) == ("localhost", 5450)
 
@@ -266,8 +266,8 @@ def test_a_refused_login_does_not_strand_sites_on_the_previous_port(tmp_path: Pa
     following = _site(bench, "b.local", "127.0.0.1", 6450)
 
     bench.config.postgres.pgbouncer_port = 6460
-    with _host(login=False), pytest.raises(BenchError, match=r"a\.local;"):
-        BenchProduction(bench).setup_pgbouncer()
+    with _host(login=False):
+        assert BenchProduction(bench).setup_pgbouncer() == ["a.local"]
 
     assert _address(joining) == ("localhost", 5450)
     assert _address(following) == ("127.0.0.1", 6460)
