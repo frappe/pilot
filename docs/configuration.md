@@ -62,6 +62,8 @@ branch = "version-15"
 branches = ["version-15", "develop"]
 ```
 
+When Pilot installs a marketplace app, it picks the newest release whose `frappe_core` fits the bench's Frappe version, and a stable release before a nightly one. On a bench whose Frappe branch ends in `-hotfix`, such as `version-16-hotfix`, the app's release on that same branch comes first when the registry has one.
+
 An app that the marketplace registry lists updates to the registry's newest release for its branch. It updates to the branch tip instead when the registry has no release for that branch, or when the entry sets `follow_branch = true`, for example a developer who pushes to the app's own repository:
 
 ```toml
