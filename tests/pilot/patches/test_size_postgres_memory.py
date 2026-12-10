@@ -53,6 +53,17 @@ def test_benches_on_pilots_postgres_size_it_once(tmp_path: Path) -> None:
     install_unit.assert_called_once()
 
 
+def test_a_hand_tuned_server_is_left_alone(tmp_path: Path) -> None:
+    root = tmp_path / "benches"
+    _bench(root, "one", "postgres")
+
+    with _host(tmp_path, conf="max_connections = 500\n") as (config_dir, install_unit):
+        run(root)
+
+    assert (config_dir / "postgresql.conf").read_text() == "max_connections = 500\n"
+    install_unit.assert_not_called()
+
+
 def test_an_existing_server_is_left_alone(tmp_path: Path) -> None:
     root = tmp_path / "benches"
     _bench(root, "one", "postgres")

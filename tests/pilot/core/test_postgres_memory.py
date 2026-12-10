@@ -51,3 +51,18 @@ def test_sizing_is_included_once_and_last(tmp_path: Path) -> None:
     assert lines[-1] == f"include_if_exists '{tmp_path / 'pilot-memory.conf'}'"
     assert lines.count(lines[-1]) == 1
     assert "shared_buffers = 2048MB\n" in (tmp_path / "pilot-memory.conf").read_text()
+
+
+@pytest.mark.parametrize(
+    ("text", "is_custom"),
+    [
+        ("max_connections = 100\t\t# (change requires restart)\nshared_buffers = 128MB\n", False),
+        ("#max_connections = 500\nmax_connections = 100\n", False),
+        ("max_connections = 100\nmax_connections = 500\n", True),
+        ("shared_buffers = '1GB'\n", True),
+    ],
+)
+def test_initdb_values_are_not_custom(tmp_path: Path, text: str, is_custom: bool) -> None:
+    (tmp_path / "postgresql.conf").write_text(text)
+    with _config_dir(tmp_path) as manager:
+        assert manager.has_custom_memory_settings is is_custom
