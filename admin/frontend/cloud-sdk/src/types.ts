@@ -19,7 +19,8 @@ export interface AccountLinks {
 }
 
 export interface TaskSubmission { task_id: string }
-export interface TaskStep { key: string; label: string; status: 'running' | 'done' | 'failed'; started_at: number }
+/** An update lists its later steps as pending, and sends no start time. */
+export interface TaskStep { key: string; label: string; status: 'pending' | 'running' | 'done' | 'failed'; started_at?: number }
 export interface TaskStatus {
   status?: string
   exit_code?: number | null
