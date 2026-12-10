@@ -127,23 +127,21 @@ class PgBouncerManager(UserOwnedDBManager):
             raise
 
     def write_and_start(self, pool_size: int) -> None:
-        """Write the config and unit, then start PgBouncer. A new port or unit restarts it; other changes reload it,
-        which keeps open connections."""
+        """Write the config and unit, then start PgBouncer. A new port or unit restarts it. Otherwise it reloads,
+        which keeps open connections and also applies a change whose earlier reload failed."""
         is_moving = self.listen_port != self.config.pgbouncer_port
         self._ensure_it_can_run(is_moving)
         self.install()
         self._ensure_supported_version()
         PrivateDirectory(self.state_dir).create(parents=True)
         is_unit_changed = self._write(self.unit_path, self.unit_text)
-        is_config_changed = self._write(self.auth_file_path, self.auth_file_text)
-        is_config_changed = (
-            self._write(self.config_path, self.get_config_text(pool_size)) or is_config_changed
-        )
+        self._write(self.auth_file_path, self.auth_file_text)
+        self._write(self.config_path, self.get_config_text(pool_size))
         if is_unit_changed:
             run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
         if self.is_running() and (is_unit_changed or is_moving):
             self.restart()
-        elif self.is_running() and is_config_changed:
+        elif self.is_running():
             self._control("reload")
         self.enable_and_start()
         self._wait_until_reachable()
