@@ -610,6 +610,12 @@ class Bench:
                 f"Drop them first, then retry."
             )
 
+    def check_pgbouncer(self) -> None:
+        """Fail when `postgres.pgbouncer` is on but PgBouncer cannot run here."""
+        from pilot.core.bench.production import BenchProduction
+
+        BenchProduction(self).check_pgbouncer()
+
     def setup_pgbouncer(self) -> None:
         """Start PgBouncer when `postgres.pgbouncer` is on and point the sites at the right address."""
         from pilot.core.bench.production import BenchProduction

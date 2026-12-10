@@ -49,6 +49,7 @@ class ProductionSetup:
             old_pm = self._installed_manager()
             # The new manager's configuration must build before the old manager stops the bench.
             self._target_manager().check_config()
+            self.bench.check_pgbouncer()
             self._write_dns_multitenancy()
             # Free the old manager's ports before the new one binds them: systemd binds
             # the admin socket during setup, before the workload starts.

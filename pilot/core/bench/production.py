@@ -97,6 +97,13 @@ class BenchProduction:
             name = self.bench.config.name
             raise BenchError(f"Bench '{name}' is running. Stop it with 'pilot -b {name} stop', then retry.")
 
+    def check_pgbouncer(self) -> None:
+        """Fail before setup stops anything when PgBouncer is on but cannot run here."""
+        from pilot.managers.database import PgBouncerManager
+
+        if self.bench.config.db_type == "postgres" and self.bench.config.postgres.pgbouncer:
+            PgBouncerManager(self.bench.config.postgres).check_can_run()
+
     def setup_pgbouncer(self) -> None:
         """Start PgBouncer when `postgres.pgbouncer` is on, then point the sites at it or back at the server.
         PgBouncer serves the whole host, so the sites of every PostgreSQL bench move with it. Turned off,

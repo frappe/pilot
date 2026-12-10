@@ -75,6 +75,11 @@ class PgBouncerManager(UserOwnedDBManager):
         return bool(HostPlatform().get_executable_path("pgbouncer"))
 
     @property
+    def has_new_port(self) -> bool:
+        """Whether setup will listen on a port PgBouncer does not listen on yet, as on its first setup."""
+        return self.listen_port != self.config.pgbouncer_port
+
+    @property
     def port(self) -> int:
         """The port PgBouncer listens on: the written one, or the configured one before the first setup."""
         return self.config.pgbouncer_port if self.listen_port is None else self.listen_port
@@ -129,10 +134,8 @@ class PgBouncerManager(UserOwnedDBManager):
     def write_and_start(self, pool_size: int) -> None:
         """Write the config and unit, then start PgBouncer. A new port or unit restarts it. Otherwise it reloads,
         which keeps open connections and also applies a change whose earlier reload failed."""
-        is_moving = self.listen_port != self.config.pgbouncer_port
-        self._ensure_it_can_run(is_moving)
-        self.install()
-        self._ensure_supported_version()
+        is_moving = self.has_new_port
+        self.check_can_run()
         PrivateDirectory(self.state_dir).create(parents=True)
         is_unit_changed = self._write(self.unit_path, self.unit_text)
         self._write(self.auth_file_path, self.auth_file_text)
@@ -153,16 +156,18 @@ class PgBouncerManager(UserOwnedDBManager):
         self.unit_path.unlink()
         run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
 
-    def _ensure_it_can_run(self, is_moving: bool) -> None:
+    def check_can_run(self) -> None:
         """Fail before writing anything when PgBouncer cannot run here."""
         if HostPlatform().is_macos:
             raise DatabaseError("PgBouncer runs only on Linux. Set postgres.pgbouncer to false.")
         if not self.config.root_password:
             raise DatabaseError("PgBouncer needs postgres.root_password to look up site passwords.")
-        if is_moving and self.is_port_in_use(self.config.pgbouncer_port):
+        if self.has_new_port and self.is_port_in_use(self.config.pgbouncer_port):
             raise DatabaseError(
                 f"Port {self.config.pgbouncer_port} is in use. Set postgres.pgbouncer_port to a free port."
             )
+        self.install()
+        self._ensure_supported_version()
 
     def _ensure_supported_version(self) -> None:
         """An older PgBouncer has no `auth_dbname`, so `auth_query` would run as the admin user inside each
