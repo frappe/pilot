@@ -62,7 +62,7 @@ class PostgresManager(UserOwnedDBManager):
 
         pgbouncer = PgBouncerManager(self.config)
         if pgbouncer.is_enabled:
-            return "127.0.0.1", pgbouncer.listen_port
+            return "127.0.0.1", pgbouncer.port
         return self.config.host, self.config.port
 
     def is_installed(self) -> bool:

@@ -73,10 +73,20 @@ class PgBouncerManager(UserOwnedDBManager):
         """Whether PgBouncer is installed."""
         return bool(HostPlatform().get_executable_path("pgbouncer"))
 
+    @property
+    def port(self) -> int:
+        """The port PgBouncer listens on: the written one, or the configured one before the first setup."""
+        return self.config.pgbouncer_port if self.listen_port is None else self.listen_port
+
     def is_reachable(self) -> bool:
         """Whether PgBouncer accepts connections."""
+        return self.is_port_in_use(self.port)
+
+    @staticmethod
+    def is_port_in_use(port: int) -> bool:
+        """Whether something on this host accepts connections on the port."""
         try:
-            with socket.create_connection(("127.0.0.1", self.config.pgbouncer_port), timeout=1):
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
                 return True
         except OSError:
             return False
@@ -86,7 +96,7 @@ class PgBouncerManager(UserOwnedDBManager):
         from pilot.managers.database.postgres import PostgresManager
 
         psql = PostgresManager(self.config).client_binary("psql")
-        command = [psql, "-h", "127.0.0.1", "-p", str(self.config.pgbouncer_port), "-U", user, "-d", database]
+        command = [psql, "-h", "127.0.0.1", "-p", str(self.port), "-U", user, "-d", database]
         environment = {**os.environ, "PGPASSWORD": password, "PGCONNECT_TIMEOUT": "5"}
         try:
             result = subprocess.run(
@@ -150,7 +160,7 @@ class PgBouncerManager(UserOwnedDBManager):
             raise DatabaseError("PgBouncer runs only on Linux. Set postgres.pgbouncer to false.")
         if not self.config.root_password:
             raise DatabaseError("PgBouncer needs postgres.root_password to look up site passwords.")
-        if is_moving and self.is_reachable():
+        if is_moving and self.is_port_in_use(self.config.pgbouncer_port):
             raise DatabaseError(
                 f"Port {self.config.pgbouncer_port} is in use. Set postgres.pgbouncer_port to a free port."
             )
