@@ -36,6 +36,7 @@ class Host:
         self.unit_dir.mkdir()
         self.commands: list[list[str]] = []
         self.is_active = True
+        self.inactive_units: set[str] = set()
         self.monitor_unit = root / "system" / "monitor" / "pilot-monitor.service"
         self.monitor_unit.parent.mkdir(parents=True)
         self.monitor_unit.write_text("")
@@ -51,7 +52,7 @@ class Host:
 
     def systemctl(self, argv: list[str], **kwargs) -> SimpleNamespace:
         self.commands.append(argv[2:])
-        is_down = "is-active" in argv and not self.is_active
+        is_down = "is-active" in argv and (not self.is_active or argv[-1] in self.inactive_units)
         return SimpleNamespace(returncode=3 if is_down else 0)
 
     def take_commands(self) -> list[list[str]]:
@@ -137,10 +138,45 @@ def test_an_admin_that_does_not_run_fails_the_patch(host: Host) -> None:
     one = host.add_bench("one")
     host.is_active = False
 
-    with pytest.raises(BenchError, match=r"one-admin.service did not start.*admin.log.error.log"):
+    with pytest.raises(BenchError, match=r"one: one-admin.service did not start.*admin.log.error.log"):
         run(host.benches_root)
 
     assert not is_applied(one, PATCH_NAME)
+
+
+def test_an_admin_that_does_not_run_leaves_the_next_bench_moved(host: Host) -> None:
+    first = host.add_bench("aaa")
+    second = host.add_bench("bbb")
+    host.inactive_units = {"aaa-admin.service"}
+
+    with pytest.raises(BenchError, match=r"aaa: aaa-admin.service did not start") as error:
+        run(host.benches_root)
+
+    assert "bbb" not in str(error.value)
+    assert ["is-active", "bbb-admin.service"] in host.take_commands()
+    assert not is_applied(first, PATCH_NAME)
+    assert is_applied(second, PATCH_NAME)
+    assert not (second / "config" / "admin-gunicorn.conf.py").exists()
+    assert not host.monitor_unit.exists()
+
+
+def test_an_unreadable_bench_toml_leaves_the_next_bench_moved(host: Host) -> None:
+    first = host.add_bench("aaa")
+    (first / "bench.toml").write_text("[bench\nname = ")
+    second = host.add_bench("bbb")
+
+    with pytest.raises(BenchError, match=r"^Could not move .*\naaa: ") as error:
+        run(host.benches_root)
+
+    assert "bbb" not in str(error.value)
+    assert not is_applied(first, PATCH_NAME)
+    assert is_applied(second, PATCH_NAME)
+    assert not host.monitor_unit.exists()
+    host.take_commands()
+
+    with pytest.raises(BenchError, match="aaa: "):
+        run(host.benches_root)
+    assert ["write_config"] not in host.take_commands()
 
 
 @pytest.mark.parametrize("enabled", [True, False], ids=["in production", "in its setup wizard"])
