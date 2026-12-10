@@ -43,6 +43,7 @@ def _host(running: bool = False, port_in_use: bool = False, login: bool = True):
         patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=False),
         patch.object(PgBouncerManager, "install"),
         patch.object(PgBouncerManager, "is_reachable", return_value=port_in_use),
+        patch.object(PgBouncerManager, "is_port_in_use", return_value=port_in_use),
         patch.object(PgBouncerManager, "is_running", return_value=running),
         patch.object(PgBouncerManager, "restart") as restart,
         patch.object(PgBouncerManager, "_control") as control,
@@ -396,3 +397,14 @@ def test_setup_leaves_sites_alone_when_pgbouncer_was_never_on(tmp_path: Path) ->
     BenchProduction(bench).setup_pgbouncer()
 
     assert _address(site) == ("127.0.0.1", 6450)
+
+
+def test_readiness_probes_the_port_pgbouncer_listens_on() -> None:
+    manager = _manager()
+    _provision(manager)
+    manager.config.pgbouncer_port = 6460
+
+    with patch.object(PgBouncerManager, "is_port_in_use", return_value=True) as is_port_in_use:
+        assert manager.is_reachable()
+
+    is_port_in_use.assert_called_once_with(6450)
