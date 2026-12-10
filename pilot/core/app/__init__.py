@@ -261,6 +261,13 @@ class App:
             for page in (self.path / self.config.name).glob("*/page/*/*.json")
         )
 
+    @property
+    def has_built_page_islands(self) -> bool:
+        """Whether the app's page islands are built into its own dist, as newer Frappe builds them."""
+        from pilot.core.app.prebuilt_assets import APP_PAGE_ISLAND_DIR
+
+        return (self.path / self.module_name / APP_PAGE_ISLAND_DIR).is_dir()
+
     @staticmethod
     def is_frappe_built_page(page: dict) -> bool:
         """Whether this page json is a Frappe UI page that Frappe's page-island build makes."""

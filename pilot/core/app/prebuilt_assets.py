@@ -15,9 +15,11 @@ from pilot.exceptions import BenchError
 if TYPE_CHECKING:
     from pilot.core.app import App
 
-# Frappe builds every app's page islands here. Its archive holds only Frappe's own.
+# Older Frappe builds every app's page islands here. Its archive holds only Frappe's own.
 PAGE_ISLAND_DIR = Path("frappe/public/dist/page-island")
 PAGE_ISLAND_URL = "/assets/frappe/dist/page-island/"
+# Newer Frappe builds each app's page islands into the app's own dist, so its archive carries them.
+APP_PAGE_ISLAND_DIR = Path("public/dist/island/pages")
 
 
 def _asset_tables(app: App) -> list[dict]:
@@ -131,6 +133,7 @@ class PrebuiltAssets:
         self.asset_maps = self._asset_maps(manifest)
         self._validate_asset_files(extracted, paths)
         self.has_studio_apps = Path(self.app.module_name, "public", "app_builds") in paths
+        self.has_page_islands = (extracted / self.app.module_name / APP_PAGE_ISLAND_DIR).is_dir()
         self._carry_over_page_islands(extracted, paths)
         for path in paths:
             self._replace(extracted / path, self.app.path / path)
@@ -161,8 +164,8 @@ class PrebuiltAssets:
                     raise BenchError(f"Prebuilt asset manifest references a missing file: {url}")
 
     def _carry_over_page_islands(self, extracted: Path, paths: list[Path]) -> None:
-        """Use the archive's islands when only Frappe has pages; else keep the bench's for its rebuild."""
-        if self.app.module_name != "frappe" or PAGE_ISLAND_DIR.parent not in paths:
+        """Older Frappe: use the archive's islands if only Frappe has pages; else keep the bench's."""
+        if self.has_page_islands or self.app.module_name != "frappe" or PAGE_ISLAND_DIR.parent not in paths:
             return
         if (extracted / PAGE_ISLAND_DIR).is_dir() and not self.has_other_page_islands:
             self.has_page_islands = True

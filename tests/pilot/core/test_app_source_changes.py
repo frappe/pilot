@@ -100,6 +100,14 @@ def test_an_app_with_a_frappe_ui_page_has_page_islands(app: App) -> None:
     assert app.has_page_islands is True
 
 
+def test_page_islands_in_the_app_s_own_dist_are_built(app: App) -> None:
+    assert app.has_built_page_islands is False
+
+    (app.path / "crm" / "public" / "dist" / "island" / "pages").mkdir(parents=True)
+
+    assert app.has_built_page_islands is True
+
+
 def test_pages_frappe_does_not_build_are_not_page_islands(app: App) -> None:
     _write_page(app, "pipeline", type="Frappe UI", island="crm.pipeline")
     _write_page(app, "legacy", type="Page")
