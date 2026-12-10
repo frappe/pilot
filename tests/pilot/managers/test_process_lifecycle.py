@@ -346,3 +346,41 @@ def test_systemd_restart_waits_for_the_default_stop_timeout(bench):
     with patch.object(systemd_module, "run_command") as run:
         manager.restart_processes([workers])
     assert run.call_args.kwargs["timeout"] == 210
+
+
+def test_removing_a_bench_leaves_the_units_of_a_bench_named_after_it_alone(tmp_path: Path) -> None:
+    """systemd's `lab-*` glob also lists the units of bench `lab-2`."""
+    unit_dir = tmp_path / "user_units"
+    unit_dir.mkdir()
+    benches = {}
+    for name in ("lab", "lab-2"):
+        benches[name] = make_bench(tmp_path / name)
+        benches[name].config.name = name
+    for name, unit in (
+        ("lab", "lab-admin.service"),
+        ("lab-2", "lab-2-admin.service"),
+        ("lab-2", "lab-2-web.socket"),
+    ):
+        services = SystemdProcessManager(benches[name]).systemd_conf_dir
+        services.mkdir(parents=True, exist_ok=True)
+        (services / unit).write_text("")
+        (unit_dir / unit).symlink_to(services / unit)
+    listed = ["lab-admin.service", "lab-old.service", "lab-2-admin.service", "lab-2-web.socket"]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[2:])
+        return subprocess.CompletedProcess(
+            argv, 0, stdout="".join(f"{unit} loaded active running x\n" for unit in listed)
+        )
+
+    with (
+        patch("pilot.managers.systemd_user.user_unit_dir", return_value=unit_dir),
+        patch.object(systemd_module.subprocess, "run", side_effect=run),
+    ):
+        SystemdProcessManager(benches["lab"]).remove_units()
+
+    stopped = {call[1] for call in calls if call[0] == "stop"}
+    assert stopped == {"lab.target", "lab-admin.service", "lab-old.service"}
+    assert not any("lab-2" in argument for call in calls for argument in call)
+    assert sorted(path.name for path in unit_dir.iterdir()) == ["lab-2-admin.service", "lab-2-web.socket"]
