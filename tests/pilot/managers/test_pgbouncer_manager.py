@@ -300,3 +300,34 @@ def test_a_failed_resize_reports_and_keeps_the_site_task_going(tmp_path: Path) -
         bench.resize_pgbouncer_pools(messages.append)
 
     assert "Could not resize the PgBouncer pools (psql timed out)" in messages[0]
+
+
+def test_turning_pgbouncer_off_frees_the_web_units_before_removing_it(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.production.enabled = True
+    bench.config.production.process_manager = "systemd"
+    manager = _manager()
+    _provision(manager)
+    site = _site(bench, "a.local", "127.0.0.1", 6450)
+    steps: list[str] = []
+
+    bench.config.postgres.pgbouncer = False
+    with (
+        patch.object(SystemdProcessManager, "is_configured", return_value=True),
+        patch.object(
+            SystemdProcessManager,
+            "write_config",
+            autospec=True,
+            side_effect=lambda systemd: steps.append(systemd.database_service),
+        ),
+        patch.object(
+            SystemdProcessManager, "reload_manager_config", side_effect=lambda: steps.append("reload")
+        ),
+        patch(f"{MODULE}.run_command", side_effect=lambda argv, **kwargs: steps.append(" ".join(argv[-3:]))),
+        patch("pilot.core.server.Server.bench_paths", new_callable=PropertyMock, return_value=[]),
+    ):
+        BenchProduction(bench).setup_pgbouncer()
+
+    assert _address(site) == ("localhost", 5450)
+    assert steps[:3] == ["pilot-postgres.service", "reload", "disable --now pilot-pgbouncer.service"]
+    assert not manager.is_provisioned()
