@@ -486,7 +486,7 @@ class PythonAssetBuilder:
         ]
 
     def build_page_islands(self, apps: list["App"]) -> None:
-        """Build the apps' page islands, as Frappe's app build does. Version-16 has no script."""
+        """Build the apps' page islands, as Frappe's app build does. Frappe without page islands has no script."""
         frappe_path = self.bench.apps_path / "frappe"
         script = self.page_island_script
         if not script.exists():

@@ -169,7 +169,7 @@ def test_page_islands_are_built_with_frappe_s_own_script(tmp_path: Path) -> None
         patch("pilot.managers.python_assets.NodePackages"),
     ):
         builder.build_page_islands(apps)
-        compile_islands.assert_not_called()  # version-16 has no page islands
+        compile_islands.assert_not_called()  # Frappe without page islands
 
         script.parent.mkdir(parents=True)
         script.write_text("")

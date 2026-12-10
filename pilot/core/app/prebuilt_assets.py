@@ -15,10 +15,10 @@ from pilot.exceptions import BenchError
 if TYPE_CHECKING:
     from pilot.core.app import App
 
-# Frappe before frappe/frappe#49270 builds every app's page islands here; its archive holds only its own.
+# Older Frappe builds every app's page islands here; its archive holds only its own.
 PAGE_ISLAND_DIR = Path("frappe/public/dist/page-island")
 PAGE_ISLAND_URL = "/assets/frappe/dist/page-island/"
-# Since frappe/frappe#49270 each app builds its own here, so the app's archive carries them.
+# Newer Frappe (frappe/frappe#49270) has each app build its own here, so the app's archive carries them.
 APP_PAGE_ISLAND_DIR = Path("public/dist/island/pages")
 
 
