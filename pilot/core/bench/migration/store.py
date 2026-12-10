@@ -26,19 +26,26 @@ class MigrationStore:
         self.bench = bench
         self.root = bench.path / "migrations"
 
-    def create_update(self, apps_filter: set[str] | None = None) -> MigrationOperation:
+    def create_update(
+        self, apps_filter: set[str] | None = None, with_safeguards: bool = True
+    ) -> MigrationOperation:
         """Sites are backed up and migrated only when some app's change needs a migrate. Linked
-        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone."""
+        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone.
+        Without safeguards no backup is taken first, so the update cannot be reverted."""
         selected = [app for app in self.bench.apps() if apps_filter is None or app.config.name in apps_filter]
         apps = [self._revision(app) for app in selected if not app.is_linked]
         is_migrating = any(revision.has_migrate_changes for revision in apps)
         sites = self.sites_for_apps({app.config.name for app in selected}) if is_migrating else []
-        return self._create(
+        operation = self._create(
             "update",
             apps=apps,
             apps_filter=sorted(apps_filter) if apps_filter else None,
             sites=sites,
         )
+        if not with_safeguards:
+            operation.safeguards_disabled = True
+            self.save(operation)
+        return operation
 
     def sites_for_apps(self, names: set[str]) -> list[str]:
         """Sites where at least one of `names` is installed, plus any site whose active-apps lookup came back empty (every real site has 'frappe', so empty means the lookup failed, not that nothing applies)."""
