@@ -141,18 +141,16 @@ class BenchConfigFiles:
         config["db_host"] = "127.0.0.1"
         config["db_port"] = mariadb.port
 
-    def set_postgres_site_addresses(self, previous_pgbouncer_port: int | None = None) -> list[str]:
+    def set_postgres_site_addresses(self, pgbouncer_ports: set[int]) -> list[str]:
         """Point each site on Pilot's PostgreSQL at PgBouncer or at the server, as `postgres.pgbouncer` says.
-        A site on PgBouncer's previous port moves too. A site set to any other address keeps it.
+        A site on any port PgBouncer used moves too. A site set to any other address keeps it.
         A site PgBouncer refuses stays on the server; return those."""
         from pilot.managers.database import PgBouncerManager, PostgresManager
 
         postgres = self.bench.config.postgres
         target = PostgresManager(postgres).site_address
         server = (postgres.host, postgres.port)
-        managed = {server, ("127.0.0.1", postgres.pgbouncer_port)}
-        if previous_pgbouncer_port:
-            managed.add(("127.0.0.1", previous_pgbouncer_port))
+        managed = {server, *(("127.0.0.1", port) for port in pgbouncer_ports)}
         pgbouncer = PgBouncerManager(postgres)
         refused = []
         for site in self.bench.sites():

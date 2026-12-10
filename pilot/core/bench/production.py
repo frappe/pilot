@@ -116,15 +116,14 @@ class BenchProduction:
         manager = PgBouncerManager(self.bench.config.postgres)
         if not self.bench.config.postgres.pgbouncer and not manager.is_provisioned():
             return []
-        previous_port = manager.listen_port
         benches = self.postgres_benches
         if self.bench.config.postgres.pgbouncer:
             manager.provision(self.get_pgbouncer_pool_size(benches))
+        ports = manager.ports
         refused = [
-            name
-            for bench in benches
-            for name in BenchConfigFiles(bench).set_postgres_site_addresses(previous_port)
+            name for bench in benches for name in BenchConfigFiles(bench).set_postgres_site_addresses(ports)
         ]
+        manager.forget_previous_ports()
         if not self.bench.config.postgres.pgbouncer:
             self.remove_pgbouncer(benches)
         return refused

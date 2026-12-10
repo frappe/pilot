@@ -80,6 +80,22 @@ class PgBouncerManager(UserOwnedDBManager):
         return self.listen_port != self.config.pgbouncer_port
 
     @property
+    def previous_ports_path(self) -> Path:
+        """The ports PgBouncer left whose sites setup has not moved yet."""
+        return self.state_dir / "previous-ports"
+
+    @property
+    def ports(self) -> set[int]:
+        """Every port a site may reach PgBouncer on: the current one and the ones it left."""
+        path = self.previous_ports_path
+        previous = {int(port) for port in path.read_text().split()} if path.exists() else set()
+        return previous | ({self.listen_port} if self.listen_port is not None else set())
+
+    def forget_previous_ports(self) -> None:
+        """Forget the ports PgBouncer left, once setup has moved their sites."""
+        self.previous_ports_path.unlink(missing_ok=True)
+
+    @property
     def port(self) -> int:
         """The port PgBouncer listens on: the written one, or the configured one before the first setup."""
         return self.config.pgbouncer_port if self.listen_port is None else self.listen_port
@@ -137,6 +153,10 @@ class PgBouncerManager(UserOwnedDBManager):
         is_moving = self.has_new_port
         self.check_can_run()
         PrivateDirectory(self.state_dir).create(parents=True)
+        if is_moving and self.listen_port is not None:
+            atomic_write_private_text(
+                self.previous_ports_path, "".join(f"{port}\n" for port in sorted(self.ports))
+            )
         is_unit_changed = self._write(self.unit_path, self.unit_text)
         self._write(self.auth_file_path, self.auth_file_text)
         self._write(self.config_path, self.get_config_text(pool_size))
