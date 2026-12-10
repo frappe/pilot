@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,7 +36,7 @@ class UserOwnedDBManager(SystemdUserMixin):
         raise NotImplementedError
 
     def _total_memory_mb(self) -> int:
-        """The host memory in MB, or the container's memory limit when it is lower."""
+        """The host memory in MB."""
         try:
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")
@@ -49,7 +47,7 @@ class UserOwnedDBManager(SystemdUserMixin):
         total_memory_mb = pages * page_size // (1024 * 1024)
         if total_memory_mb <= 0:
             raise DatabaseError(f"Could not detect total system memory for {self._DISPLAY_NAME} sizing.")
-        return min(total_memory_mb, container_memory_limit_mb() or total_memory_mb)
+        return total_memory_mb
 
     def _wait_until_reachable(self, timeout: float = 30.0) -> None:
         """Wait until the server accepts connections; raise on timeout."""
@@ -169,41 +167,3 @@ class UserOwnedDBManager(SystemdUserMixin):
             if parts and parts[0] == self._brew_package() and "started" in parts:
                 return True
         return False
-
-
-CGROUP_ROOT = Path("/sys/fs/cgroup")
-PROCESS_CGROUP = Path("/proc/self/cgroup")
-
-
-def container_memory_limit_mb() -> int | None:
-    """The lowest cgroup v2 memory limit on the user manager the databases run under and the groups above it,
-    such as a container's, or None without one. A limit on one unit below the manager caps only that unit."""
-    limits = [limit for group in user_manager_cgroups() if (limit := cgroup_memory_max_mb(group))]
-    return min(limits, default=None)
-
-
-def user_manager_cgroups() -> list[Path]:
-    """This process's user manager cgroup, or its own cgroup without one, and every cgroup above it."""
-    try:
-        entry = next(line for line in PROCESS_CGROUP.read_text().splitlines() if line.startswith("0::"))
-    except (OSError, StopIteration):
-        return [CGROUP_ROOT]
-    parts = [part for part in entry[3:].split("/") if part]
-    manager = next((index for index, part in enumerate(parts) if part.startswith("user@")), len(parts) - 1)
-    group = CGROUP_ROOT.joinpath(*parts[: manager + 1])
-    return [group, *(parent for parent in group.parents if parent.is_relative_to(CGROUP_ROOT))]
-
-
-def cgroup_memory_max_mb(group: Path) -> int | None:
-    """The cgroup's memory.max in MB, or None when it has none."""
-    try:
-        limit = (group / "memory.max").read_text().strip()
-    except OSError:
-        return None
-    return int(limit) // (1024 * 1024) if limit.isdigit() else None
-
-
-def pilot_module_command(module: str) -> str:
-    """A systemd command line that runs a Pilot module with this Python. `-P` keeps the working directory,
-    such as a user unit's home directory, off the import path."""
-    return f"{shlex.quote(sys.executable).replace('%', '%%')} -P -m {module}"
