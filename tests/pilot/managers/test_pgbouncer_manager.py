@@ -348,3 +348,12 @@ def test_a_new_port_waits_for_setup_production(tmp_path: Path) -> None:
     write_and_start.assert_not_called()
     assert "new port" in messages[0]
     assert address == ("127.0.0.1", 6450)
+
+
+@pytest.mark.parametrize(("version", "signal"), [((1, 22, 1), "SIGTERM"), ((1, 23, 0), "SIGQUIT")])
+def test_stop_does_not_wait_for_clients(version: tuple[int, ...], signal: str) -> None:
+    with patch.object(PgBouncerManager, "version", new_callable=PropertyMock, return_value=version):
+        unit = _manager().unit_text
+
+    assert f"KillSignal={signal}\n" in unit
+    assert "TimeoutStopSec=15\n" in unit
