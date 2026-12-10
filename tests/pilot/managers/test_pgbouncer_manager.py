@@ -384,3 +384,15 @@ def test_a_failed_later_setup_keeps_the_unit() -> None:
         manager.provision(30)
 
     assert manager.is_provisioned()
+
+
+def test_setup_leaves_sites_alone_when_pgbouncer_was_never_on(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    site = _site(bench, "a.local", "127.0.0.1", 6450)
+    broken = bench.sites_path / "b.local" / "site_config.json"
+    broken.parent.mkdir()
+    broken.write_text("{")
+
+    BenchProduction(bench).setup_pgbouncer()
+
+    assert _address(site) == ("127.0.0.1", 6450)
