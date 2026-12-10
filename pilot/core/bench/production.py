@@ -119,7 +119,7 @@ class BenchProduction:
             for bench in benches
             for name in BenchConfigFiles(bench).set_postgres_site_addresses(previous_port)
         ]
-        if not self.bench.config.postgres.pgbouncer and manager.is_provisioned():
+        if not self.bench.config.postgres.pgbouncer:
             self.remove_pgbouncer(benches)
         if refused:
             raise BenchError(

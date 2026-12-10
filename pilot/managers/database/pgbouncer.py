@@ -27,6 +27,7 @@ class PgBouncerManager(UserOwnedDBManager):
     _SYSTEM_PACKAGE = "pgbouncer"
     RESERVED_CONNECTIONS = 20
     MINIMUM_POOL_SIZE = 2
+    AUTH_POOL_SIZE = 2
     MINIMUM_VERSION = (1, 19)
     config: PostgresConfig
 
@@ -176,11 +177,12 @@ class PgBouncerManager(UserOwnedDBManager):
 
     def get_config_text(self, pool_size: int) -> str:
         """pgbouncer.ini: every database goes to the PostgreSQL server. PgBouncer before 1.21 finds the
-        `auth_dbname` database only by name, not through `*`."""
+        `auth_dbname` database only by name, not through `*`. Its pool only looks up passwords, so it stays small
+        and inside the reserved connections."""
         server = f"host={self.server_host} port={self.config.port}"
         return (
             "[databases]\n"
-            f"postgres = {server}\n"
+            f"postgres = {server} pool_size={self.AUTH_POOL_SIZE}\n"
             f"* = {server}\n\n"
             "[pgbouncer]\n"
             "listen_addr = 127.0.0.1\n"
