@@ -108,6 +108,8 @@ class BenchProduction:
         from pilot.managers.database import PgBouncerManager
 
         manager = PgBouncerManager(self.bench.config.postgres)
+        if not self.bench.config.postgres.pgbouncer and not manager.is_provisioned():
+            return
         previous_port = manager.listen_port
         benches = self.postgres_benches
         if self.bench.config.postgres.pgbouncer:
