@@ -5,6 +5,7 @@ import re
 import shlex
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 from pilot.config import PostgresConfig
@@ -12,7 +13,7 @@ from pilot.core.postgres_memory import calculate_postgres_memory
 from pilot.exceptions import DatabaseError
 from pilot.internal.atomic_file import atomic_write_private_text
 from pilot.internal.command import run_command
-from pilot.managers.database.base import UserOwnedDBManager, pilot_module_command
+from pilot.managers.database.base import UserOwnedDBManager
 from pilot.managers.platform import HostPlatform
 
 
@@ -164,10 +165,16 @@ class PostgresManager(UserOwnedDBManager):
             return 0.5
         return (1 - mariadb.memory_share) / 2
 
+    @property
+    def memory_mb(self) -> int:
+        """The memory PostgreSQL is sized from: the host's, or a lower cgroup limit such as a container's."""
+        total_memory_mb = self._total_memory_mb()
+        return min(total_memory_mb, container_memory_limit_mb() or total_memory_mb)
+
     def write_memory_sizing(self) -> None:
         """Size shared_buffers, effective_cache_size and max_connections from host memory. The unit runs this
         before each start, so a resized host or a new MariaDB changes them."""
-        sizing = calculate_postgres_memory(self._total_memory_mb(), self.memory_share)
+        sizing = calculate_postgres_memory(self.memory_mb, self.memory_share)
         atomic_write_private_text(self.memory_sizing_path, sizing.config_text)
 
     @property
@@ -219,11 +226,13 @@ class PostgresManager(UserOwnedDBManager):
     @property
     def sizing_hook_line(self) -> str:
         """The unit line that sizes memory before each start. `-` keeps a failed sizing from stopping the start,
-        and only the hook gets Pilot's PYTHONPATH."""
+        and only the hook gets Pilot's PYTHONPATH. `-P` keeps the home directory a user unit starts in off the
+        import path."""
         from pilot.core.server import Server
 
         python_path = shlex.quote(f"PYTHONPATH={Server().root}").replace("%", "%%")
-        command = pilot_module_command("pilot.internal.postgres_startup")
+        python = shlex.quote(sys.executable).replace("%", "%%")
+        command = f"{python} -P -m pilot.internal.postgres_startup"
         return f"ExecStartPre=-/usr/bin/env {python_path} {command}\n"
 
     def add_sizing_hook(self) -> None:
@@ -408,3 +417,35 @@ class PostgresManager(UserOwnedDBManager):
     def _quote_ident(value: str) -> str:
         """Quote an identifier (role name)."""
         return '"' + value.replace('"', '""') + '"'
+
+
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROCESS_CGROUP = Path("/proc/self/cgroup")
+
+
+def container_memory_limit_mb() -> int | None:
+    """The lowest cgroup v2 memory limit on the user manager the databases run under and the groups above it,
+    such as a container's, or None without one. A limit on one unit below the manager caps only that unit."""
+    limits = [limit for group in user_manager_cgroups() if (limit := cgroup_memory_max_mb(group))]
+    return min(limits, default=None)
+
+
+def user_manager_cgroups() -> list[Path]:
+    """This process's user manager cgroup, or its own cgroup without one, and every cgroup above it."""
+    try:
+        entry = next(line for line in PROCESS_CGROUP.read_text().splitlines() if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return [CGROUP_ROOT]
+    parts = [part for part in entry[3:].split("/") if part]
+    manager = next((index for index, part in enumerate(parts) if part.startswith("user@")), len(parts) - 1)
+    group = CGROUP_ROOT.joinpath(*parts[: manager + 1])
+    return [group, *(parent for parent in group.parents if parent.is_relative_to(CGROUP_ROOT))]
+
+
+def cgroup_memory_max_mb(group: Path) -> int | None:
+    """The cgroup's memory.max in MB, or None when it has none."""
+    try:
+        limit = (group / "memory.max").read_text().strip()
+    except OSError:
+        return None
+    return int(limit) // (1024 * 1024) if limit.isdigit() else None
