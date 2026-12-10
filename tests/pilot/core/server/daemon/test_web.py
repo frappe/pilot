@@ -7,7 +7,7 @@ import os
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import pytest
@@ -17,6 +17,7 @@ from pilot.core.server.daemon.web import (
     Traffic,
     WebServer,
     adopt_socket,
+    get_listening_socket,
     keep_socket_across_exec,
     pop_inherited_fds,
     until_gone,
@@ -110,21 +111,35 @@ def create_app(monkeypatch: pytest.MonkeyPatch) -> CreateApp:
     return create_app
 
 
+def wait_for(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 5
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 @contextmanager
-def serving(admin: AdminApp) -> Iterator[int]:
-    """Serve the Admin on a new loopback socket and yield its port."""
+def running(
+    admin: AdminApp, accept_grace_seconds: float = 0.0
+) -> Iterator[tuple[WebServer, threading.Thread]]:
+    """Serve the Admin on a new loopback socket in a thread."""
     web = WebServer(admin, 0, 1, [])
+    web.accept_grace_seconds = accept_grace_seconds
     thread = threading.Thread(target=web.serve, args=(lambda signal_number, frame: None,), daemon=True)
     thread.start()
-    deadline = time.monotonic() + 5
-    while not web.server.started and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for(lambda: web.server.started)
     try:
-        yield web.socket.getsockname()[1]
+        yield web, thread
     finally:
         web.stop()
         thread.join(timeout=5)
         web.close_socket()
+
+
+@contextmanager
+def serving(admin: AdminApp) -> Iterator[int]:
+    """Serve the Admin on a new loopback socket and yield its port."""
+    with running(admin) as (web, thread):
+        yield web.socket.getsockname()[1]
 
 
 def get(port: int, path: str = "/", headers: dict[str, str] | None = None) -> tuple[int, str]:
@@ -261,11 +276,49 @@ def test_finishing_requests_waits_at_most_the_timeout(tmp_path, create_app: Crea
     web = WebServer(admin, 0, 1, [])
     start = time.monotonic()
 
-    web.finish_requests(0.1)
+    web.finish_requests(0.1, threading.Event())
 
     assert 0.1 <= time.monotonic() - start < 2
     released.set()
     web.close_socket()
+
+
+def test_finishing_requests_without_a_timeout_ends_once_stopped(tmp_path, create_app: CreateApp) -> None:
+    waiting, released, stop = threading.Event(), threading.Event(), threading.Event()
+    admin = AdminApp(tmp_path, 1, Traffic())
+    admin.finish_requests = lambda: waiting.set() or released.wait(10)
+    web = WebServer(admin, 0, 1, [])
+    threading.Thread(target=lambda: waiting.wait(5) and stop.set(), daemon=True).start()
+    start = time.monotonic()
+
+    web.finish_requests(None, stop)
+
+    assert time.monotonic() - start < 2
+    released.set()
+    web.close_socket()
+
+
+def test_a_connection_accepted_before_the_stop_is_answered(tmp_path, create_app: CreateApp) -> None:
+    with running(AdminApp(tmp_path, 1, Traffic()), WebServer.accept_grace_seconds) as (web, thread):
+        client = socket.create_connection(("127.0.0.1", web.socket.getsockname()[1]), timeout=5)
+        client.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        wait_for(lambda: bool(web.server.server_state.connections))
+        web.stop()
+        wait_for(lambda: not web.server.servers[0].is_serving())
+
+        client.sendall(b"Connection: close\r\n\r\n")
+        response = client.recv(1024)
+        client.close()
+
+    assert response.startswith(b"HTTP/1.1 200 OK")
+
+
+def test_a_forced_stop_skips_the_accept_grace(tmp_path, create_app: CreateApp) -> None:
+    with running(AdminApp(tmp_path, 1, Traffic()), accept_grace_seconds=30) as (web, thread):
+        web.stop(force=True)
+        thread.join(timeout=5)
+
+        assert not thread.is_alive()
 
 
 def test_a_closed_socket_refuses_new_connections(tmp_path, create_app: CreateApp) -> None:
@@ -288,6 +341,26 @@ def test_the_inherited_socket_is_matched_by_port_and_the_rest_closed() -> None:
     assert adopted is not None and adopted.fileno() == kept_fd
     assert not is_open(unneeded_fd)
     adopted.close()
+
+
+def test_an_unknown_port_adopts_the_first_inherited_socket() -> None:
+    first, second = listening_socket(), listening_socket()
+    first_fd, second_fd = first.detach(), second.detach()
+
+    adopted = get_listening_socket(None, [first_fd, second_fd])
+
+    assert adopted.fileno() == first_fd and not is_open(second_fd)
+    adopted.close()
+    with pytest.raises(OSError, match="no inherited socket"):
+        get_listening_socket(None, [])
+
+
+def test_an_inherited_descriptor_that_is_not_a_socket_is_left_alone(tmp_path) -> None:
+    fd = os.open(tmp_path / "file", os.O_CREAT | os.O_WRONLY)
+
+    assert adopt_socket(1, [fd, 999]) is None
+    assert is_open(fd)
+    os.close(fd)
 
 
 def test_without_an_inherited_socket_on_its_port_the_server_binds_its_own(

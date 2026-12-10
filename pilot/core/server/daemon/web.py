@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import socket
 import threading
@@ -217,17 +218,32 @@ def pop_inherited_fds(environment: MutableMapping[str, str]) -> list[int]:
     return []
 
 
-def adopt_socket(port: int, fds: list[int]) -> socket.socket | None:
-    """The inherited socket on the port, if any. Every other inherited descriptor is closed."""
+def adopt_socket(port: int | None, fds: list[int]) -> socket.socket | None:
+    """The inherited socket on the port, or the first one when the port is unknown. Every other
+    inherited socket is closed; a descriptor that is not a socket is left alone."""
     adopted: socket.socket | None = None
     for fd in fds:
-        sock = socket.socket(fileno=fd)
-        if adopted is None and sock.getsockname()[1] == port:
+        try:
+            sock = socket.socket(fileno=fd)
+        except OSError as error:
+            logger.warning("ignoring inherited descriptor %s: %s", fd, error)
+            continue
+        if adopted is None and port in (None, sock.getsockname()[1]):
             adopted = sock
         else:
             logger.info("closing an inherited socket on port %s that nothing serves", sock.getsockname()[1])
             sock.close()
     return adopted
+
+
+def get_listening_socket(port: int | None, fds: list[int]) -> socket.socket:
+    """The inherited socket on the port, else a new one, which needs a known port."""
+    adopted = adopt_socket(port, fds)
+    if adopted is not None:
+        return adopted
+    if port is None:
+        raise OSError("no inherited socket to serve on")
+    return bind_socket(port)
 
 
 def bind_socket(port: int) -> socket.socket:
@@ -260,11 +276,15 @@ def keep_socket_across_exec(sock: socket.socket, environment: MutableMapping[str
 class WebServer:
     """One uvicorn server and event loop on the Admin's listening socket."""
 
-    def __init__(self, admin: AdminApp, port: int, drain_seconds: int, fds: list[int]) -> None:
+    # How long a connection that uvicorn accepted has to send its request before a graceful stop closes it.
+    accept_grace_seconds = 0.5
+    wait_slice_seconds = 0.1
+
+    def __init__(self, admin: AdminApp, port: int | None, drain_seconds: int, fds: list[int]) -> None:
         import uvicorn
 
         self.admin = admin
-        self.socket = adopt_socket(port, fds) or bind_socket(port)
+        self.socket = get_listening_socket(port, fds)
         # The Admin trusts its own proxy list, so uvicorn must never rewrite the client
         # from X-Forwarded-For.
         config = uvicorn.Config(
@@ -280,6 +300,8 @@ class WebServer:
             timeout_graceful_shutdown=drain_seconds,
         )
         self.server = uvicorn.Server(config)
+        self.stop_as_uvicorn = self.server.shutdown
+        self.server.shutdown = self.shutdown  # type: ignore[method-assign]
 
     def serve(self, on_signal: Callable[[int, FrameType | None], None]) -> None:
         """Serve until stopped. uvicorn sends SIGINT and SIGTERM to on_signal.
@@ -289,18 +311,30 @@ class WebServer:
         self.server.handle_exit = on_signal  # type: ignore[method-assign,assignment]
         self.server.run(sockets=[self.socket.dup()])
 
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        """Stop accepting, wait the accept grace for the connections already accepted to send their
+        request, then stop as uvicorn does. uvicorn alone closes every connection that has no request in
+        progress, also one it accepted an instant earlier. A forced stop does not wait."""
+        for server in self.server.servers:
+            server.close()
+        if not self.server.force_exit:
+            await asyncio.sleep(self.accept_grace_seconds)
+        await self.stop_as_uvicorn(sockets=sockets)
+
     def stop(self, force: bool = False) -> None:
         """Stop accepting and finish the open requests; with force, stop without waiting."""
         self.server.should_exit = True
         self.server.force_exit = self.server.force_exit or force
 
-    def finish_requests(self, timeout: float | None = None) -> None:
-        """Wait for the requests that outlived the drain time, for at most `timeout` seconds. uvicorn
-        drops their connections then, but an Admin request keeps its thread, and cutting one short can
-        leave its work half done."""
+    def finish_requests(self, timeout: float | None, stop: threading.Event) -> None:
+        """Wait for the requests that outlived the drain time, for at most `timeout` seconds and only
+        until `stop` is set. uvicorn drops their connections then, but an Admin request keeps its
+        thread, and cutting one short can leave its work half done."""
         thread = threading.Thread(target=self.admin.finish_requests, daemon=True)
         thread.start()
-        thread.join(timeout)
+        deadline = time.monotonic() + (math.inf if timeout is None else timeout)
+        while thread.is_alive() and not stop.is_set() and time.monotonic() < deadline:
+            thread.join(max(0.0, min(self.wait_slice_seconds, deadline - time.monotonic())))
 
     def close_socket(self) -> None:
         """Close this process's listening socket, which it kept for a restart in place. A socket
