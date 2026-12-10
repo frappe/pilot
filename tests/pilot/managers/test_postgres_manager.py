@@ -346,6 +346,15 @@ def test_a_unit_without_exec_start_is_refused(tmp_path) -> None:
             m.add_sizing_hook()
 
 
+def test_sizing_hook_keeps_a_root_with_spaces_in_one_argument(tmp_path) -> None:
+    root = tmp_path / "pilot 50%"
+    with patch("pilot.core.server.Server.root", new_callable=PropertyMock, return_value=root):
+        line = _mgr().sizing_hook_line
+
+    assert f" 'PYTHONPATH={root}'".replace("%", "%%") in line
+    assert " -P -m pilot.internal.postgres_startup\n" in line
+
+
 def test_ensure_port_available_raises_when_port_taken() -> None:
     import socket as socket_module
 
