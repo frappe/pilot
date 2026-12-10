@@ -510,3 +510,17 @@ def test_client_binary_resolves_versioned_homebrew_install(tmp_path, name) -> No
         patch(f"{MODULE}.subprocess.run", return_value=MagicMock(returncode=0, stdout=str(tmp_path))),
     ):
         assert _mgr().client_binary(name) == str(binary)
+
+
+@pytest.mark.parametrize(("limit", "total"), [("2147483648\n", 2048), ("max\n", 8192), (None, 8192)])
+def test_a_container_limit_below_host_memory_caps_the_sizing(limit: str | None, total: int) -> None:
+    def read_text(path):
+        if limit is None:
+            raise FileNotFoundError(path)
+        return limit
+
+    with (
+        patch("os.sysconf", side_effect=lambda name: {"SC_PHYS_PAGES": 2097152, "SC_PAGE_SIZE": 4096}[name]),
+        patch("pathlib.Path.read_text", read_text),
+    ):
+        assert _mgr()._total_memory_mb() == total
