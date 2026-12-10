@@ -36,16 +36,13 @@ class MigrationStore:
         apps = [self._revision(app) for app in selected if not app.is_linked]
         is_migrating = any(revision.has_migrate_changes for revision in apps)
         sites = self.sites_for_apps({app.config.name for app in selected}) if is_migrating else []
-        operation = self._create(
+        return self._create(
             "update",
             apps=apps,
             apps_filter=sorted(apps_filter) if apps_filter else None,
             sites=sites,
+            safeguards_disabled=not with_safeguards,
         )
-        if not with_safeguards:
-            operation.safeguards_disabled = True
-            self.save(operation)
-        return operation
 
     def sites_for_apps(self, names: set[str]) -> list[str]:
         """Sites where at least one of `names` is installed, plus any site whose active-apps lookup came back empty (every real site has 'frappe', so empty means the lookup failed, not that nothing applies)."""
@@ -77,9 +74,14 @@ class MigrationStore:
         `switched_app` is an app whose code already changed: a revert returns it to its old revision."""
         apps = [switched_app] if switched_app else []
         apps_filter = [switched_app.name] if switched_app else None
-        operation = self._create("site_migrate", apps=apps, apps_filter=apps_filter, sites=list(sites))
+        operation = self._create(
+            "site_migrate",
+            apps=apps,
+            apps_filter=apps_filter,
+            sites=list(sites),
+            safeguards_disabled=not with_safeguards,
+        )
         operation.apps_updated = bool(switched_app)
-        operation.safeguards_disabled = not with_safeguards
         self.save(operation)
         return operation
 
@@ -176,6 +178,7 @@ class MigrationStore:
         apps: list[AppRevision],
         apps_filter: list[str] | None,
         sites: list[str],
+        safeguards_disabled: bool = False,
     ) -> MigrationOperation:
         """Create and save a new operation; raise when another one is unresolved."""
         current = self.current()
@@ -193,6 +196,7 @@ class MigrationStore:
             apps=apps,
             apps_filter=apps_filter,
             sites=[SiteProgress(name=name) for name in sites],
+            safeguards_disabled=safeguards_disabled,
         )
         operation.bench = self.bench
         operation.store = self
