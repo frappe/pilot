@@ -105,6 +105,17 @@ class PgBouncerManager(UserOwnedDBManager):
         return max(self.MINIMUM_POOL_SIZE, budget // max(site_count, 1))
 
     def provision(self, pool_size: int) -> None:
+        """Set up and start PgBouncer. A first setup that fails removes the unit again, so `is_enabled` stays
+        false and no site or web unit points at a PgBouncer that never ran."""
+        was_provisioned = self.is_provisioned()
+        try:
+            self.write_and_start(pool_size)
+        except Exception:
+            if not was_provisioned and self.is_provisioned():
+                self.deprovision()
+            raise
+
+    def write_and_start(self, pool_size: int) -> None:
         """Write the config and unit, then start PgBouncer. A new port or unit restarts it; other changes reload it,
         which keeps open connections."""
         is_moving = self.listen_port != self.config.pgbouncer_port
