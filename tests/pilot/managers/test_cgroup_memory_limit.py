@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-from pilot.managers.database import base
-from pilot.managers.database.base import container_memory_limit_mb
+from pilot.managers.database import postgres
+from pilot.managers.database.postgres import container_memory_limit_mb
 
 MANAGER = "user.slice/user-1000.slice/user@1000.service"
 UNIT = f"{MANAGER}/app.slice/pilot-postgres.service"
@@ -42,13 +42,13 @@ def test_the_lowest_limit_at_or_above_the_user_manager_counts(
     process = tmp_path / "cgroup-entry"
     process.write_text(f"0::{process_group}\n")
 
-    with patch.object(base, "CGROUP_ROOT", root), patch.object(base, "PROCESS_CGROUP", process):
+    with patch.object(postgres, "CGROUP_ROOT", root), patch.object(postgres, "PROCESS_CGROUP", process):
         assert container_memory_limit_mb() == expected
 
 
 def test_a_host_without_cgroup_v2_has_no_limit(tmp_path: Path) -> None:
     with (
-        patch.object(base, "CGROUP_ROOT", tmp_path / "cgroup"),
-        patch.object(base, "PROCESS_CGROUP", tmp_path / "missing"),
+        patch.object(postgres, "CGROUP_ROOT", tmp_path / "cgroup"),
+        patch.object(postgres, "PROCESS_CGROUP", tmp_path / "missing"),
     ):
         assert container_memory_limit_mb() is None
