@@ -103,6 +103,7 @@ class BenchProduction:
         if self.bench.config.db_type != "postgres":
             return
         from pilot.core.bench.config_files import BenchConfigFiles
+        from pilot.exceptions import BenchError
         from pilot.managers.database import PgBouncerManager
 
         manager = PgBouncerManager(self.bench.config.postgres)
@@ -110,8 +111,15 @@ class BenchProduction:
         benches = self.postgres_benches
         if self.bench.config.postgres.pgbouncer:
             manager.provision(self.get_pgbouncer_pool_size(benches))
-        for bench in benches:
-            BenchConfigFiles(bench).set_postgres_site_addresses(previous_port)
+        refused = [
+            name
+            for bench in benches
+            for name in BenchConfigFiles(bench).set_postgres_site_addresses(previous_port)
+        ]
+        if refused:
+            raise BenchError(
+                f"PgBouncer refused the database login of {', '.join(refused)}; they stay on the server."
+            )
 
     def resize_pgbouncer_pools(self) -> None:
         """Share PostgreSQL's connections again after a site is added or dropped."""
