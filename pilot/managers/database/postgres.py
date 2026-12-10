@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
 from pathlib import Path
@@ -173,6 +174,17 @@ class PostgresManager(UserOwnedDBManager):
             return
         text = self.postgresql_conf_path.read_text().rstrip()
         atomic_write_private_text(self.postgresql_conf_path, f"{text}\n{self.memory_sizing_include}\n")
+
+    @property
+    def has_custom_memory_settings(self) -> bool:
+        """Whether postgresql.conf sets shared_buffers or max_connections to other than initdb's values."""
+        initdb_values = {"shared_buffers": "128MB", "max_connections": "100"}
+        found = re.findall(
+            r"^\s*(shared_buffers|max_connections)\s*=\s*'?([^'\s#]+)",
+            self.postgresql_conf_path.read_text(),
+            re.MULTILINE,
+        )
+        return dict(found) != {name: initdb_values[name] for name, _ in found}
 
     def _ensure_port_available(self) -> None:
         """Fail if an unowned process is already listening on the configured port."""
