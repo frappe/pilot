@@ -246,15 +246,30 @@ def test_setup_moves_sites_off_the_previous_pgbouncer_port(tmp_path: Path) -> No
     assert _address(site) == ("127.0.0.1", 6460)
 
 
-def test_no_site_moves_when_pgbouncer_refuses_a_login(tmp_path: Path) -> None:
+def test_a_refused_site_stays_on_the_server(tmp_path: Path) -> None:
     bench = _postgres_bench(tmp_path)
     bench.config.postgres.pgbouncer = True
     site = _site(bench, "a.local", "localhost", 5450)
 
-    with _host(login=False), pytest.raises(BenchError, match=r"a\.local"):
+    with _host(login=False), pytest.raises(BenchError, match=r"a\.local; they stay on the server"):
         BenchProduction(bench).setup_pgbouncer()
 
     assert _address(site) == ("localhost", 5450)
+
+
+def test_a_refused_login_does_not_strand_sites_on_the_previous_port(tmp_path: Path) -> None:
+    bench = _postgres_bench(tmp_path)
+    bench.config.postgres.pgbouncer = True
+    _provision(_manager())
+    joining = _site(bench, "a.local", "localhost", 5450)
+    following = _site(bench, "b.local", "127.0.0.1", 6450)
+
+    bench.config.postgres.pgbouncer_port = 6460
+    with _host(login=False), pytest.raises(BenchError, match=r"a\.local;"):
+        BenchProduction(bench).setup_pgbouncer()
+
+    assert _address(joining) == ("localhost", 5450)
+    assert _address(following) == ("127.0.0.1", 6460)
 
 
 def test_pools_shrink_when_a_site_is_added(tmp_path: Path) -> None:
