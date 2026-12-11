@@ -138,7 +138,7 @@ def running(
 @contextmanager
 def serving(admin: AdminApp) -> Iterator[int]:
     """Serve the Admin on a new loopback socket and yield its port."""
-    with running(admin) as (web, thread):
+    with running(admin) as (web, _thread):
         yield web.socket.getsockname()[1]
 
 
@@ -299,7 +299,7 @@ def test_finishing_requests_without_a_timeout_ends_once_stopped(tmp_path, create
 
 
 def test_a_connection_accepted_before_the_stop_is_answered(tmp_path, create_app: CreateApp) -> None:
-    with running(AdminApp(tmp_path, 1, Traffic()), WebServer.accept_grace_seconds) as (web, thread):
+    with running(AdminApp(tmp_path, 1, Traffic()), WebServer.accept_grace_seconds) as (web, _thread):
         client = socket.create_connection(("127.0.0.1", web.socket.getsockname()[1]), timeout=5)
         client.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
         wait_for(lambda: bool(web.server.server_state.connections))
