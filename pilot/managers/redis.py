@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
+import platform
 import re
 import subprocess
 import time
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pilot.config import RedisConfig
 from pilot.exceptions import BenchError, ConfigError
@@ -28,6 +31,7 @@ class RedisManager:
     block_start = "# BEGIN PILOT MANAGED BLOCK. Pilot rewrites this block; add your settings outside it."
     block_end = "# END PILOT MANAGED BLOCK"
     pilot_directive = re.compile(r"^(port|bind|save)\b")
+    custom_redisearch = re.compile(r"^\s*loadmodule\s+\S*redisearch", re.MULTILINE | re.IGNORECASE)
 
     def __init__(self, config: RedisConfig, bench: "Bench") -> None:
         self.config = config
@@ -78,7 +82,22 @@ class RedisManager:
     def generate_configs(self) -> None:
         """Write the Redis configs."""
         for filename, port in self.servers.items():
-            self._write_config(filename, port)
+            modules = self.get_cache_modules() if filename == "redis_cache.conf" else []
+            self._write_config(filename, port, modules)
+
+    def get_cache_modules(self) -> list[Path]:
+        """The modules the cache Redis loads, downloaded when missing."""
+        module = RediSearchModule(self.bench)
+        if not (self.config.redisearch and module.is_supported) or self.has_custom_redisearch:
+            return []
+        module.install()
+        return [module.path]
+
+    @property
+    def has_custom_redisearch(self) -> bool:
+        """Whether the cache config loads RediSearch outside Pilot's block, as older docs told users to."""
+        before, after = self._split_custom_config(self.bench.config_path / "redis_cache.conf")
+        return self.custom_redisearch.search(before + after) is not None
 
     @contextmanager
     def running(self) -> Iterator[None]:
@@ -107,12 +126,13 @@ class RedisManager:
             for process in processes:
                 process.wait(timeout=10)
 
-    def _write_config(self, filename: str, port: int) -> None:
+    def _write_config(self, filename: str, port: int, modules: list[Path]) -> None:
         """Write one Redis config."""
         self.bench.config_path.mkdir(parents=True, exist_ok=True)
         path = self.bench.config_path / filename
         before, after = self._split_custom_config(path)
-        block = f'{self.block_start}\nport {port}\nbind 127.0.0.1\nsave ""\n{self.block_end}\n'
+        loads = "".join(f"loadmodule {module}\n" for module in modules)
+        block = f'{self.block_start}\nport {port}\nbind 127.0.0.1\nsave ""\n{loads}{self.block_end}\n'
         path.write_text(before + block + after)
 
     @staticmethod
@@ -128,6 +148,77 @@ class RedisManager:
         if not end:
             raise ConfigError(f"{path} has no '{RedisManager.block_end}' line. Restore it or delete the file.")
         return before, after.removeprefix("\n")
+
+
+class RediSearchModule:
+    """The RediSearch module the cache Redis loads, for the search of apps such as Helpdesk."""
+
+    # Published by .github/workflows/redisearch.yml, one file per machine.
+    registry = "https://ghcr.io"
+    package = "frappe/pilot/redisearch"
+    machines: ClassVar[tuple[str, ...]] = ("x86_64", "aarch64")
+    # The workflow builds RediSearch v2.6, which loads on Redis 6.0 and later, and on Valkey.
+    minimum_redis_major = 6
+
+    def __init__(self, bench: "Bench") -> None:
+        self.bench = bench
+
+    @property
+    def path(self) -> Path:
+        """Where the bench keeps the module: a folder that workloads cannot write."""
+        return self.bench.config_path / "redis-modules" / "redisearch.so"
+
+    @property
+    def is_supported(self) -> bool:
+        """Whether a build exists for this host and its Redis can load it."""
+        if not HostPlatform().is_linux or platform.machine() not in self.machines:
+            return False
+        major = RedisManager.installed_version().partition(".")[0]
+        return major.isdigit() and int(major) >= self.minimum_redis_major
+
+    def install(self) -> None:
+        """Download the latest module unless the bench has it."""
+        if self.path.exists():
+            return
+        try:
+            content = self.get_latest_build()
+        except (OSError, ValueError) as error:
+            raise BenchError(
+                f"Could not download RediSearch from {self.registry}/{self.package}: {error}. "
+                "To run Redis without it, set redisearch = false under [redis] in bench.toml."
+            ) from error
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        partial = self.path.with_name(f"{self.path.name}.partial")
+        partial.write_bytes(content)
+        # Redis refuses a module without the execute bit.
+        partial.chmod(0o755)
+        partial.replace(self.path)
+
+    def get_latest_build(self) -> bytes:
+        """The module for this machine from the package's latest tag."""
+        scope = f"repository:{self.package}:pull"
+        token = json.loads(self._fetch(f"{self.registry}/token?scope={scope}"))["token"]
+        manifest = json.loads(
+            self._fetch(
+                f"{self.registry}/v2/{self.package}/manifests/latest",
+                token,
+                accept="application/vnd.oci.image.manifest.v1+json",
+            )
+        )
+        suffix = f"-linux-{platform.machine()}.so"
+        for layer in manifest["layers"]:
+            if layer.get("annotations", {}).get("org.opencontainers.image.title", "").endswith(suffix):
+                return self._fetch(f"{self.registry}/v2/{self.package}/blobs/{layer['digest']}", token)
+        raise ValueError(f"the latest tag has no file for {platform.machine()}")
+
+    @staticmethod
+    def _fetch(url: str, token: str = "", accept: str = "") -> bytes:
+        """The body of a registry response."""
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if accept:
+            headers["Accept"] = accept
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as response:
+            return response.read()
 
 
 def wait_until_serving(port: int, timeout: float = 10.0) -> None:

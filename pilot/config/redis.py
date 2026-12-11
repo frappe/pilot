@@ -12,6 +12,7 @@ class RedisConfig:
     cache_port: int = 13000
     queue_port: int = 11000
     version: str | None = None
+    redisearch: bool = True
 
     @classmethod
     def from_dict(cls, data: dict) -> "RedisConfig":
@@ -20,6 +21,7 @@ class RedisConfig:
             cache_port=data.get("cache_port", 13000),
             queue_port=data.get("queue_port", 11000),
             version=data.get("version"),
+            redisearch=data.get("redisearch", True),
         )
 
     def validate(self) -> None:

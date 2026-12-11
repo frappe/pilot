@@ -43,3 +43,11 @@ def _no_privileged_certificate_reads(monkeypatch):
     monkeypatch.setattr("pilot.managers.nginx.NginxManager.has_cert", lambda self, site: False)
     monkeypatch.setattr("pilot.managers.nginx.cert_files_exist", lambda domain: False)
     monkeypatch.setattr("pilot.core.bench.certificates.read_certificate", lambda cert_file: (None, []))
+
+
+@pytest.fixture(autouse=True)
+def _no_redisearch_download(monkeypatch):
+    """Writing a bench's Redis config downloads RediSearch; tests that need it set the machines themselves."""
+    from pilot.managers.redis import RediSearchModule
+
+    monkeypatch.setattr(RediSearchModule, "machines", ())
