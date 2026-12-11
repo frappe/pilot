@@ -26,5 +26,4 @@ fi
 
 name="redisearch-$version-linux-$arch.so"
 cp "$module" "$out_dir/$name"
-(cd "$out_dir" && sha256sum "$name" > "$name.sha256")
 echo "built $out_dir/$name"
