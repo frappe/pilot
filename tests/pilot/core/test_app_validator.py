@@ -629,6 +629,31 @@ def test_frappe_compatibility_leaves_another_apps_unreadable_pyproject_to_its_ow
     FrappeCompatibilityCheck().run(_make_whatsapp_revision(tmp_path, "2.1.0"))
 
 
+@pytest.mark.parametrize(
+    "crm_pyproject",
+    [
+        '[project]\nname = "crm"\n\n[tool]\nbench = "oops"\n',
+        '[project]\nname = "crm"\n\n[tool]\nbench = ["oops"]\n',
+        'tool = "oops"\n',
+        'project = "crm"\n',
+    ],
+)
+def test_frappe_compatibility_leaves_another_apps_malformed_tables_to_its_own_validation(
+    tmp_path: Path, crm_pyproject: str
+) -> None:
+    """A table of the wrong type in CRM's pyproject.toml must not block updating whatsapp."""
+    _make_app(tmp_path, "crm", crm_pyproject, {"crm/hooks.py": "app_name = 'crm'\n"})
+    FrappeCompatibilityCheck().run(_make_whatsapp_revision(tmp_path, "2.1.0"))
+
+
+def test_frappe_compatibility_reports_the_apps_own_malformed_bench_table(tmp_path: Path) -> None:
+    app = _make_app(
+        tmp_path, "myapp", '[project]\nname = "myapp"\n\n[tool]\nbench = "oops"\n', {"myapp/hooks.py": ""}
+    )
+    with pytest.raises(AppValidationError, match=r"invalid \[tool\.bench\]"):
+        FrappeCompatibilityCheck().run(app)
+
+
 def test_fixtures_pass_when_every_file_parses(tmp_path: Path) -> None:
     app = _make_app(
         tmp_path,

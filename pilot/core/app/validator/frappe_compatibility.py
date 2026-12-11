@@ -6,7 +6,7 @@ import typing
 from pilot._vendor.packaging.requirements import InvalidRequirement, Requirement
 from pilot._vendor.packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pilot._vendor.packaging.version import InvalidVersion, Version
-from pilot.core.app.validator.base import get_bench_python, module_path, read_pyproject
+from pilot.core.app.validator.base import bench_table, get_bench_python, module_path, read_pyproject
 from pilot.core.app.validator.utils.bench_runner import run_in_bench
 from pilot.exceptions import AppValidationError, BenchError
 
@@ -63,7 +63,7 @@ print(json.dumps({"version": version}))
         """Raise when the app and the other apps on the bench don't support each other's versions."""
         problems = [
             problem
-            for name, specifier in get_declared_ranges(read_pyproject(app) or {})
+            for name, specifier in get_declared_ranges(app)
             if (problem := self._mismatch(app, name, specifier))
         ]
         problems += self._dependent_mismatches(app)
@@ -151,13 +151,13 @@ print(json.dumps({"version": version}))
         return None
 
 
-def get_declared_ranges(pyproject: dict) -> list[tuple[str, str]]:
+def get_declared_ranges(app: "App") -> list[tuple[str, str]]:
     """Each app named in `frappe-dependencies` or `[project.optional-dependencies]`, with its range."""
-    declared = pyproject.get("tool", {}).get("bench", {}).get("frappe-dependencies", {})
+    declared = bench_table(app).get("frappe-dependencies", {})
     if not isinstance(declared, dict):
         declared = {}  # DependencyDeclarationsCheck reports a malformed table on install
     required = [(name, str(specifier)) for name, specifier in declared.items()]
-    return required + get_optional_ranges(pyproject)
+    return required + get_optional_ranges(read_pyproject(app) or {})
 
 
 def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:
@@ -165,7 +165,8 @@ def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:
 
     An unreadable entry is skipped: VersionSpecifiersCheck reports it.
     """
-    groups = pyproject.get("project", {}).get("optional-dependencies", {})
+    project = pyproject.get("project")
+    groups = project.get("optional-dependencies") if isinstance(project, dict) else None
     if not isinstance(groups, dict):
         return []
 
@@ -184,7 +185,7 @@ def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:
 def _readable_ranges(app: "App") -> list[tuple[str, str]]:
     """The app's declared ranges, or none when its own validation would reject its pyproject.toml."""
     try:
-        return get_declared_ranges(read_pyproject(app) or {})
+        return get_declared_ranges(app)
     except AppValidationError:
         return []
 
