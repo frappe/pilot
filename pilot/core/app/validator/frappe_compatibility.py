@@ -3,10 +3,9 @@ from __future__ import annotations
 import contextlib
 import typing
 
-from pilot._vendor.packaging.requirements import InvalidRequirement, Requirement
 from pilot._vendor.packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pilot._vendor.packaging.version import InvalidVersion, Version
-from pilot.core.app.validator.base import bench_table, get_bench_python, module_path, read_pyproject
+from pilot.core.app.validator.base import bench_table, get_bench_python, module_path
 from pilot.core.app.validator.utils.bench_runner import run_in_bench
 from pilot.exceptions import AppValidationError, BenchError
 
@@ -24,9 +23,9 @@ class FrappeCompatibilityCheck:
     bench runs. An app that declares nothing is left alone, so an app older
     than the rule still updates.
 
-    An app the bench has that is named in `[project.optional-dependencies]`
+    An app the bench has that is named in `[tool.bench.optional-frappe-dependencies]`
     is held to its range too: that is how an app supports another without
-    requiring it. Pilot never installs those groups, so nothing comes from PyPI.
+    requiring it. Pilot never installs that table.
 
     The ranges the other apps on the bench declare for this app are checked
     against its revision too: only the app being updated moves, so its own
@@ -106,11 +105,11 @@ print(json.dumps({"version": version}))
             # Without prereleases the bench's own dev build matches nothing.
             allowed = SpecifierSet(specifier, prereleases=True)
         except InvalidSpecifier as exc:
-            # Nothing else reads this table on update: VersionSpecifiersCheck
+            # Nothing else reads these tables on update: VersionSpecifiersCheck
             # covers [project], and DependencyDeclarationsCheck is install-only.
             raise AppValidationError(
                 f"'{app.config.name}' declares an unreadable version for '{name}' in "
-                f"pyproject.toml's [tool.bench.frappe-dependencies]: {specifier!r} ({exc}).\n"
+                f"pyproject.toml's [tool.bench]: {specifier!r} ({exc}).\n"
                 'Use comma-separated PEP 440 ranges, e.g. frappe = ">=16.0.0,<17.0.0"'
             ) from exc
 
@@ -152,34 +151,19 @@ print(json.dumps({"version": version}))
 
 
 def get_declared_ranges(app: "App") -> list[tuple[str, str]]:
-    """Each app named in `frappe-dependencies` or `[project.optional-dependencies]`, with its range."""
-    declared = bench_table(app).get("frappe-dependencies", {})
+    """Each app named in `frappe-dependencies` or `optional-frappe-dependencies`, with its range."""
+    table = bench_table(app)
+    declared = table.get("frappe-dependencies", {})
     if not isinstance(declared, dict):
         declared = {}  # DependencyDeclarationsCheck reports a malformed table on install
-    required = [(name, str(specifier)) for name, specifier in declared.items()]
-    return required + get_optional_ranges(read_pyproject(app) or {})
-
-
-def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:
-    """Each `[project.optional-dependencies]` entry with a version range, as (app name, range).
-
-    An unreadable entry is skipped: VersionSpecifiersCheck reports it.
-    """
-    project = pyproject.get("project")
-    groups = project.get("optional-dependencies") if isinstance(project, dict) else None
-    if not isinstance(groups, dict):
-        return []
-
-    entries = [entry for group in groups.values() if isinstance(group, list) for entry in group]
-    ranges = []
-    for entry in entries:
-        try:
-            requirement = Requirement(entry)
-        except (InvalidRequirement, TypeError):
-            continue
-        if requirement.specifier:
-            ranges.append((requirement.name.replace("-", "_"), str(requirement.specifier)))
-    return ranges
+    optional = table.get("optional-frappe-dependencies", {})
+    if not isinstance(optional, dict):
+        raise AppValidationError(
+            f"'{app.config.name}' has an invalid [tool.bench.optional-frappe-dependencies] in "
+            f"pyproject.toml: expected a table of versions, got {type(optional).__name__}.\n"
+            'Use one entry per app, e.g. whatsapp = ">=1.7.0,<2.0.0"'
+        )
+    return [(name, str(specifier)) for table in (declared, optional) for name, specifier in table.items()]
 
 
 def _readable_ranges(app: "App") -> list[tuple[str, str]]:

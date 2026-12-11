@@ -52,28 +52,28 @@ that declares it stops at 16 is held to it rather than silently running on 17.
 
 ### Optional apps
 
-An app that works with another app but does not need it names it in a standard
-`[project.optional-dependencies]` group:
+An app that works with another app but does not need it names it in
+`[tool.bench.optional-frappe-dependencies]`:
 
 ```toml
-[project.optional-dependencies]
-whatsapp = ["whatsapp>=1.7.0,<2.0.0"]
+[tool.bench.optional-frappe-dependencies]
+whatsapp = ">=1.7.0,<2.0.0"
 ```
 
-Pilot never installs this group. Where the bench has the app, its installed version is held to the
-range, as for `frappe-dependencies`. Where it does not, nothing is checked. Packages that are not
-apps on the bench, like a `dev` group's test tools, are skipped.
+Pilot never installs these apps. Where the bench has the app, its installed version is held to the
+range, as for `frappe-dependencies`. Where it does not, nothing is checked.
+
+The table holds Frappe apps only. `[project.optional-dependencies]` is not read for this: its
+entries are PyPI packages, and a package can share a name with an unrelated app on the bench, as
+the `raven` Sentry client does with the Raven app.
 
 Both tables are checked in both directions. Updating whatsapp to `2.0.0` on a bench whose CRM
 declares the range above fails on the whatsapp update, not later when CRM moves:
 
 ```
 'whatsapp' doesn't fit the app versions on this bench:
-  crm supports whatsapp <2.0.0,>=1.7.0, but this revision is 2.0.0
+  crm supports whatsapp >=1.7.0,<2.0.0, but this revision is 2.0.0
 ```
-
-Keep app names out of the `dev` group: a dev bench installs it, and the name would be looked up on
-PyPI.
 
 ### Resolution
 

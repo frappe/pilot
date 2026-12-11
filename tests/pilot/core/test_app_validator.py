@@ -538,11 +538,11 @@ def test_frappe_compatibility_ignores_an_app_that_is_not_installed(tmp_path: Pat
     FrappeCompatibilityCheck().run(app)
 
 
-def _make_app_supporting(bench_root: Path, group: str) -> App:
+def _make_app_supporting(bench_root: Path, entry: str) -> App:
     return _make_app(
         bench_root,
         "myapp",
-        f'[project]\nname = "myapp"\n\n[project.optional-dependencies]\n{group}\n',
+        f'[project]\nname = "myapp"\n\n[tool.bench.optional-frappe-dependencies]\n{entry}\n',
         {"myapp/hooks.py": "app_name = 'myapp'\n"},
     )
 
@@ -555,25 +555,51 @@ def _make_whatsapp_at(bench_root: Path, version: str) -> None:
 
 def test_frappe_compatibility_passes_an_optional_app_in_range(tmp_path: Path) -> None:
     _make_whatsapp_at(tmp_path, "1.7.2")
-    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ["whatsapp>=1.7.0,<2.0.0"]'))
+    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ">=1.7.0,<2.0.0"'))
 
 
 def test_frappe_compatibility_fails_an_optional_app_out_of_range(tmp_path: Path) -> None:
     _make_whatsapp_at(tmp_path, "2.1.0")
-    app = _make_app_supporting(tmp_path, 'whatsapp = ["whatsapp>=1.7.0,<2.0.0"]')
+    app = _make_app_supporting(tmp_path, 'whatsapp = ">=1.7.0,<2.0.0"')
 
-    with pytest.raises(AppValidationError, match=r"needs whatsapp <2\.0\.0,>=1\.7\.0, but 2\.1\.0"):
+    with pytest.raises(AppValidationError, match=r"needs whatsapp >=1\.7\.0,<2\.0\.0, but 2\.1\.0"):
         FrappeCompatibilityCheck().run(app)
 
 
 def test_frappe_compatibility_skips_an_optional_app_the_bench_lacks(tmp_path: Path) -> None:
     """Optional means a bench without the app is fine."""
-    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ["whatsapp>=1.7.0,<2.0.0"]'))
+    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ">=1.7.0,<2.0.0"'))
 
 
-def test_frappe_compatibility_skips_optional_packages_that_are_not_apps(tmp_path: Path) -> None:
-    """A dev group lists PyPI tools, which are not on the bench as apps."""
-    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'dev = ["pytest>=8.0", "ruff"]'))
+def test_frappe_compatibility_rejects_an_optional_table_of_the_wrong_type(tmp_path: Path) -> None:
+    app = _make_app(
+        tmp_path,
+        "myapp",
+        '[project]\nname = "myapp"\n\n[tool.bench]\noptional-frappe-dependencies = ["whatsapp>=1.7.0"]\n',
+        {"myapp/hooks.py": ""},
+    )
+    with pytest.raises(AppValidationError, match=r"invalid \[tool\.bench\.optional-frappe-dependencies\]"):
+        FrappeCompatibilityCheck().run(app)
+
+
+@pytest.mark.parametrize("updated", ["myapp", "raven"])
+def test_frappe_compatibility_ignores_pypi_extras_named_like_an_app(tmp_path: Path, updated: str) -> None:
+    """`raven` on PyPI is the Sentry client at 6.x; the Raven app on the bench is at 2.x."""
+    apps = {
+        "myapp": _make_app(
+            tmp_path,
+            "myapp",
+            '[project]\nname = "myapp"\n\n[project.optional-dependencies]\nsentry = ["raven>=6.10,<7"]\n',
+            {"myapp/hooks.py": ""},
+        ),
+        "raven": _make_app(
+            tmp_path,
+            "raven",
+            '[project]\nname = "raven"\n',
+            {"raven/hooks.py": "", "raven/__init__.py": '__version__ = "2.6.0"\n'},
+        ),
+    }
+    FrappeCompatibilityCheck().run(apps[updated])
 
 
 def _make_crm_supporting(bench_root: Path, tables: str) -> None:
@@ -594,7 +620,7 @@ def _make_whatsapp_revision(bench_root: Path, version: str) -> App:
     )
 
 
-_CRM_SUPPORTS_WHATSAPP_1 = '[project.optional-dependencies]\nwhatsapp = ["whatsapp>=1.7.0,<2.0.0"]\n'
+_CRM_SUPPORTS_WHATSAPP_1 = '[tool.bench.optional-frappe-dependencies]\nwhatsapp = ">=1.7.0,<2.0.0"\n'
 
 
 def test_frappe_compatibility_fails_an_update_past_what_another_app_supports(tmp_path: Path) -> None:
@@ -603,7 +629,7 @@ def test_frappe_compatibility_fails_an_update_past_what_another_app_supports(tmp
     whatsapp = _make_whatsapp_revision(tmp_path, "2.1.0")
 
     with pytest.raises(
-        AppValidationError, match=r"crm supports whatsapp <2\.0\.0,>=1\.7\.0, but this revision is 2\.1\.0"
+        AppValidationError, match=r"crm supports whatsapp >=1\.7\.0,<2\.0\.0, but this revision is 2\.1\.0"
     ):
         FrappeCompatibilityCheck().run(whatsapp)
 
@@ -635,7 +661,7 @@ def test_frappe_compatibility_leaves_another_apps_unreadable_pyproject_to_its_ow
         '[project]\nname = "crm"\n\n[tool]\nbench = "oops"\n',
         '[project]\nname = "crm"\n\n[tool]\nbench = ["oops"]\n',
         'tool = "oops"\n',
-        'project = "crm"\n',
+        '[tool.bench]\noptional-frappe-dependencies = "oops"\n',
     ],
 )
 def test_frappe_compatibility_leaves_another_apps_malformed_tables_to_its_own_validation(
