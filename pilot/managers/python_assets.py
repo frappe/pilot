@@ -365,7 +365,7 @@ class PythonAssetBuilder:
         )
         if not skip_frontend:
             if app.has_page_islands and not prebuilt.has_page_islands:
-                self.build_page_islands()
+                self.build_page_islands(app)
             if app.has_studio_apps and not prebuilt.has_studio_apps:
                 self.build_studio_apps(app)
         else:
@@ -452,9 +452,8 @@ class PythonAssetBuilder:
                 self.merge_json(assets_dir / name, entries, replacing=f"/assets/{app_name}/", keeping=keeping)
         print(f"  Linked {app_link} -> {app_public_dir.resolve()}")
 
-    def build_page_islands(self) -> None:
-        """Build every app's page islands, as Frappe's `after_app_build` hook does. Frappe
-        without them (version-16) has no script."""
+    def build_page_islands(self, app: "App") -> None:
+        """Build the app's page islands, as Frappe's app build does. Frappe without page islands has no script."""
         frappe_path = self.bench.apps_path / "frappe"
         script = self.page_island_script
         if not script.exists():
@@ -464,7 +463,7 @@ class PythonAssetBuilder:
         sys.stdout.flush()
         # Frappe's script runs yarn, which a task's PATH lacks when yarn lives in ~/.local/bin.
         self.run_compiler(
-            ["node", str(script), "--production"],
+            ["node", str(script), "--production", "--apps", app.module_name],
             cwd=frappe_path,
             env=self.manager._build_env(),
             stream_output=True,
