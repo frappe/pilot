@@ -53,6 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+<<<<<<< HEAD
           tag="redisearch-$VERSION"
           # The other architecture's job can create the release first.
           if ! gh release view "$tag" >/dev/null 2>&1; then
@@ -61,3 +62,15 @@ jobs:
               || gh release view "$tag" >/dev/null
           fi
           gh release upload "$tag" dist/* --clobber
+=======
+          echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # A glob with oras's ":<media type>" suffix matches no file, so add the suffix after the glob.
+          files=()
+          for file in redisearch-*.so; do files+=("$file:application/octet-stream"); done
+          # Pilot downloads the file for its machine from the latest tag.
+          oras push "$PACKAGE:$VERSION,latest" \
+            --artifact-type application/vnd.frappe.pilot.redisearch \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.description=RediSearch modules that Pilot downloads" \
+            "${files[@]}"
+>>>>>>> 5d8fe5e (ci(redisearch): Pass each module file to oras push)
