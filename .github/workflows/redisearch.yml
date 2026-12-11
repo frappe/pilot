@@ -1,0 +1,88 @@
+name: RediSearch
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: RediSearch tag to build. v2.8 and later need Redis 7.1, newer than the Redis that Ubuntu and Debian ship.
+        type: string
+        required: true
+        default: v2.6.38
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redisearch-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.version }}
+      # The oldest supported distro: its glibc lets the module load on newer distros, and its Redis is 6.0.
+      IMAGE: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD/scripts:/scripts:ro" -v "$PWD/dist:/out" "$IMAGE" bash -c '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq git ca-certificates make python3 >/dev/null
+            /scripts/build-redisearch.sh "$0" /out' "$VERSION"
+
+      - name: Test on the oldest supported Redis
+        run: |
+          docker run --rm -v "$PWD/dist:/out:ro" "$IMAGE" bash -euc '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq redis-server >/dev/null
+            redis-server --port 6390 --save "" --daemonize yes --loadmodule /out/redisearch-*.so
+            sleep 1
+            redis-cli -p 6390 FT.CREATE tickets ON HASH PREFIX 1 ticket: SCHEMA subject TEXT
+            redis-cli -p 6390 HSET ticket:1 subject "printer is broken"
+            redis-cli -p 6390 FT.SEARCH tickets broken | grep -q "ticket:1"'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: redisearch-${{ matrix.runner }}
+          path: dist/*.so
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ inputs.version }}
+      PACKAGE: ghcr.io/${{ github.repository }}/redisearch
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: oras-project/setup-oras@v1
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # A glob with oras's ":<media type>" suffix matches no file, so add the suffix after the glob.
+          files=()
+          for file in redisearch-*.so; do files+=("$file:application/octet-stream"); done
+          # Pilot downloads the file for its machine from the latest tag.
+          oras push "$PACKAGE:$VERSION,latest" \
+            --artifact-type application/vnd.frappe.pilot.redisearch \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.description=RediSearch modules that Pilot downloads" \
+            "${files[@]}"

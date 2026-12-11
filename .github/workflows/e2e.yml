@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [develop]
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  merge_group:
   # Heavy (pilot init clones the framework); allow manual runs too.
   workflow_dispatch:
 
