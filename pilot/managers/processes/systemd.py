@@ -187,13 +187,14 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
     def get_sandbox_paths(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """Paths every workload unit gets back from the masked home.
 
-        Tier 1 is what Pilot needs and linked apps; tier 2 is what the active apps declare."""
+        Tier 1 is what Pilot needs, linked apps and the history clones borrow; tier 2 is what the active apps declare."""
         read = PilotSandboxPaths(self.bench).read
         write: list[str] = []
         active = self.bench.processes.active_apps
         for app in self.bench.apps():
             if app.is_linked:
                 read.append(str(app.path.resolve()))
+            read += PilotSandboxPaths.get_borrowed_objects(app.path)
             if app.module_name in active:
                 declared = app.processes.get_sandbox_paths()
                 read += declared.read
