@@ -97,12 +97,13 @@ def test_a_systemd_bench_moves_to_the_daemon_once(host: Host) -> None:
     monitor = "pilot-monitor.service"
     assert host.take_commands() == [
         ["prepare"],
-        ["disable", "--now", monitor],
-        ["daemon-reload"],
-        ["reset-failed", monitor],
+        ["is-active", "one-admin.socket"],
         ["write_config"],
         ["install_config"],
         ["is-active", "one-admin.service"],
+        ["disable", "--now", monitor],
+        ["daemon-reload"],
+        ["reset-failed", monitor],
     ]
     assert list(host.unit_dir.iterdir()) == []
     assert not host.monitor_unit.exists()
@@ -127,21 +128,47 @@ def test_a_unit_that_an_earlier_patch_wrote_still_restarts_the_admin(
 
     run(host.benches_root)
 
-    assert host.take_commands()[-3:] == [
+    commands = host.take_commands()
+    assert commands[commands.index(["install_config"]) :][:3] == [
         ["install_config"],
         ["restart_admin"],
         ["is-active", "one-admin.service"],
     ]
 
 
-def test_an_admin_that_does_not_run_fails_the_patch(host: Host) -> None:
+def test_an_admin_that_does_not_run_fails_the_patch_and_keeps_the_monitor(host: Host) -> None:
     one = host.add_bench("one")
-    host.is_active = False
+    host.inactive_units = {"one-admin.service"}
 
     with pytest.raises(BenchError, match=r"one: one-admin.service did not start.*admin.log.error.log"):
         run(host.benches_root)
 
     assert not is_applied(one, PATCH_NAME)
+    assert (host.unit_dir / "pilot-monitor.service").is_symlink()
+
+
+def test_a_stopped_admin_gets_the_daemon_unit_and_stays_stopped(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        SystemdProcessManager, "link_units", lambda self: host.commands.append(["link_units"])
+    )
+    one = host.add_bench("one")
+    host.is_active = False
+
+    run(host.benches_root)
+
+    commands = host.take_commands()
+    assert commands[: commands.index(["disable", "--now", "pilot-monitor.service"])] == [
+        ["prepare"],
+        ["is-active", "one-admin.socket"],
+        ["is-active", "one-admin.service"],
+        ["write_config"],
+        ["link_units"],
+        ["daemon-reload"],
+    ]
+    assert is_applied(one, PATCH_NAME)
+    assert not (one / "config" / "admin-gunicorn.conf.py").exists()
 
 
 def test_an_admin_that_does_not_run_leaves_the_next_bench_moved(host: Host) -> None:
