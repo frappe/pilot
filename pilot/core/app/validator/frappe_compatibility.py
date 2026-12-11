@@ -28,9 +28,9 @@ class FrappeCompatibilityCheck:
     is held to its range too: that is how an app supports another without
     requiring it. Pilot never installs those groups, so nothing comes from PyPI.
 
-    The ranges other apps on the bench declare for this app are checked
-    against its revision too, so updating whatsapp past what CRM supports is
-    caught on the whatsapp update.
+    The ranges the other apps on the bench declare for this app are checked
+    against its revision too: only the app being updated moves, so its own
+    ranges alone would let whatsapp move past what CRM supports.
     """
 
     version_ast_script = """
@@ -76,11 +76,7 @@ print(json.dumps({"version": version}))
             )
 
     def _dependent_mismatches(self, app: "App") -> list[str]:
-        """The other apps whose range for this app leaves out the revision being validated.
-
-        Without this, updating an app past what another app supports goes
-        unchecked: only the app being updated has its own ranges read.
-        """
+        """The other apps whose range for this app leaves out the revision being validated."""
         name = app.config.name
         dependents = [
             (other.config.name, specifier)
@@ -89,7 +85,9 @@ print(json.dumps({"version": version}))
             for target, specifier in _readable_ranges(other)
             if target == name
         ]
-        version = self._package_version(app, name) if dependents else None
+        if not dependents:
+            return []
+        version = self._package_version(app, name)
         if version is None:
             return []
         return [
@@ -162,6 +160,27 @@ def get_declared_ranges(pyproject: dict) -> list[tuple[str, str]]:
     return required + get_optional_ranges(pyproject)
 
 
+def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:
+    """Each `[project.optional-dependencies]` entry with a version range, as (app name, range).
+
+    An unreadable entry is skipped: VersionSpecifiersCheck reports it.
+    """
+    groups = pyproject.get("project", {}).get("optional-dependencies", {})
+    if not isinstance(groups, dict):
+        return []
+
+    entries = [entry for group in groups.values() if isinstance(group, list) for entry in group]
+    ranges = []
+    for entry in entries:
+        try:
+            requirement = Requirement(entry)
+        except (InvalidRequirement, TypeError):
+            continue
+        if requirement.specifier:
+            ranges.append((requirement.name.replace("-", "_"), str(requirement.specifier)))
+    return ranges
+
+
 def _readable_ranges(app: "App") -> list[tuple[str, str]]:
     """The app's declared ranges, or none when its own validation would reject its pyproject.toml."""
     try:
@@ -176,22 +195,3 @@ def _allows(specifier: str, version: Version) -> bool:
         return version in SpecifierSet(specifier, prereleases=True)
     except InvalidSpecifier:
         return True
-
-
-def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:
-    """Each `[project.optional-dependencies]` entry with a version range, as (app name, range).
-
-    An unreadable entry is skipped: VersionSpecifiersCheck reports it.
-    """
-    groups = pyproject.get("project", {}).get("optional-dependencies", {})
-    if not isinstance(groups, dict):
-        return []
-
-    ranges = []
-    for entries in groups.values():
-        for entry in entries if isinstance(entries, list) else []:
-            with contextlib.suppress(InvalidRequirement, TypeError):
-                requirement = Requirement(entry)
-                if requirement.specifier:
-                    ranges.append((requirement.name.replace("-", "_"), str(requirement.specifier)))
-    return ranges
