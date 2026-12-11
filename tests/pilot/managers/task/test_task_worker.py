@@ -455,3 +455,11 @@ def test_signal_handler_preserves_default_process_termination(
     assert killed.wait(1)
     assert events == ["drain", ("kill", 4321, signal.SIGTERM)]
     assert handlers[signal.SIGTERM] == signal.SIG_DFL
+
+
+def test_a_draining_registry_starts_no_worker(tmp_path):
+    registry = WorkerRegistry()
+    registry.request_drain()
+
+    assert registry.start(tmp_path) is None
+    assert registry.wake(tmp_path) is False
