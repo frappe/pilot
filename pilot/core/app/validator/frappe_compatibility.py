@@ -27,6 +27,10 @@ class FrappeCompatibilityCheck:
     An app the bench has that is named in `[project.optional-dependencies]`
     is held to its range too: that is how an app supports another without
     requiring it. Pilot never installs those groups, so nothing comes from PyPI.
+
+    The ranges other apps on the bench declare for this app are checked
+    against its revision too, so updating whatsapp past what CRM supports is
+    caught on the whatsapp update.
     """
 
     version_ast_script = """
@@ -56,25 +60,43 @@ print(json.dumps({"version": version}))
 """
 
     def run(self, app: "App") -> None:
-        """Raise when the app does not support the bench's Frappe version."""
-        data = read_pyproject(app) or {}
-        declared = data.get("tool", {}).get("bench", {}).get("frappe-dependencies", {})
-        if not isinstance(declared, dict):
-            declared = {}  # DependencyDeclarationsCheck reports a malformed table on install
-
-        ranges = [(name, str(specifier)) for name, specifier in declared.items()]
+        """Raise when the app and the other apps on the bench don't support each other's versions."""
         problems = [
             problem
-            for name, specifier in ranges + get_optional_ranges(data)
+            for name, specifier in get_declared_ranges(read_pyproject(app) or {})
             if (problem := self._mismatch(app, name, specifier))
         ]
+        problems += self._dependent_mismatches(app)
         if problems:
             raise AppValidationError(
-                f"'{app.config.name}' needs app versions this bench doesn't have:\n"
+                f"'{app.config.name}' doesn't fit the app versions on this bench:\n"
                 + "\n".join(f"  {problem}" for problem in problems)
-                + f"\nUpdate the app it needs, or move '{app.config.name}' to a revision that "
-                "supports what is installed."
+                + f"\nUpdate the other app, or move '{app.config.name}' to a revision that "
+                "fits what is installed."
             )
+
+    def _dependent_mismatches(self, app: "App") -> list[str]:
+        """The other apps whose range for this app leaves out the revision being validated.
+
+        Without this, updating an app past what another app supports goes
+        unchecked: only the app being updated has its own ranges read.
+        """
+        name = app.config.name
+        dependents = [
+            (other.config.name, specifier)
+            for other in app.bench.apps()
+            if other.config.name != name
+            for target, specifier in _readable_ranges(other)
+            if target == name
+        ]
+        version = self._package_version(app, name) if dependents else None
+        if version is None:
+            return []
+        return [
+            f"{dependent} supports {name} {specifier}, but this revision is {version}"
+            for dependent, specifier in dependents
+            if not _allows(specifier, version)
+        ]
 
     def _mismatch(self, app: "App", name: str, specifier: str) -> str | None:
         """Why the installed `name` falls outside `specifier`, or None if it fits.
@@ -101,13 +123,21 @@ print(json.dumps({"version": version}))
 
     @staticmethod
     def _installed_version(app: "App", name: str) -> Version | None:
-        """The `__version__` the named app assigns at the top of its package."""
+        """The `__version__` the named app on the bench assigns at the top of its package."""
         try:
             target_app = app.bench.app(name)
-            init_file = module_path(target_app) / "__init__.py"
+        except BenchError:
+            return None
+        return FrappeCompatibilityCheck._package_version(target_app, name)
+
+    @staticmethod
+    def _package_version(app: "App", name: str) -> Version | None:
+        """The `__version__` that `app`'s checkout assigns at the top of its package."""
+        try:
+            init_file = module_path(app) / "__init__.py"
             if not init_file.is_file():
                 return None
-        except (BenchError, OSError):
+        except OSError:
             return None
 
         bench_python = get_bench_python(app)
@@ -121,6 +151,31 @@ print(json.dumps({"version": version}))
             with contextlib.suppress(InvalidVersion):
                 return Version(version_str)
         return None
+
+
+def get_declared_ranges(pyproject: dict) -> list[tuple[str, str]]:
+    """Each app named in `frappe-dependencies` or `[project.optional-dependencies]`, with its range."""
+    declared = pyproject.get("tool", {}).get("bench", {}).get("frappe-dependencies", {})
+    if not isinstance(declared, dict):
+        declared = {}  # DependencyDeclarationsCheck reports a malformed table on install
+    required = [(name, str(specifier)) for name, specifier in declared.items()]
+    return required + get_optional_ranges(pyproject)
+
+
+def _readable_ranges(app: "App") -> list[tuple[str, str]]:
+    """The app's declared ranges, or none when its own validation would reject its pyproject.toml."""
+    try:
+        return get_declared_ranges(read_pyproject(app) or {})
+    except AppValidationError:
+        return []
+
+
+def _allows(specifier: str, version: Version) -> bool:
+    """Whether `version` is in `specifier`; an unreadable range is left to its own app's validation."""
+    try:
+        return version in SpecifierSet(specifier, prereleases=True)
+    except InvalidSpecifier:
+        return True
 
 
 def get_optional_ranges(pyproject: dict) -> list[tuple[str, str]]:

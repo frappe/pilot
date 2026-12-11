@@ -576,6 +576,59 @@ def test_frappe_compatibility_skips_optional_packages_that_are_not_apps(tmp_path
     FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'dev = ["pytest>=8.0", "ruff"]'))
 
 
+def _make_crm_supporting(bench_root: Path, tables: str) -> None:
+    _make_app(
+        bench_root, "crm", f'[project]\nname = "crm"\n\n{tables}', {"crm/hooks.py": "app_name = 'crm'\n"}
+    )
+
+
+def _make_whatsapp_revision(bench_root: Path, version: str) -> App:
+    return _make_app(
+        bench_root,
+        "whatsapp",
+        '[project]\nname = "whatsapp"\n',
+        {
+            "whatsapp/hooks.py": "app_name = 'whatsapp'\n",
+            "whatsapp/__init__.py": f'__version__ = "{version}"\n',
+        },
+    )
+
+
+_CRM_SUPPORTS_WHATSAPP_1 = '[project.optional-dependencies]\nwhatsapp = ["whatsapp>=1.7.0,<2.0.0"]\n'
+
+
+def test_frappe_compatibility_fails_an_update_past_what_another_app_supports(tmp_path: Path) -> None:
+    """Updating whatsapp to 2.x is caught on the whatsapp update, not only when CRM next moves."""
+    _make_crm_supporting(tmp_path, _CRM_SUPPORTS_WHATSAPP_1)
+    whatsapp = _make_whatsapp_revision(tmp_path, "2.1.0")
+
+    with pytest.raises(
+        AppValidationError, match=r"crm supports whatsapp <2\.0\.0,>=1\.7\.0, but this revision is 2\.1\.0"
+    ):
+        FrappeCompatibilityCheck().run(whatsapp)
+
+
+def test_frappe_compatibility_passes_an_update_another_app_supports(tmp_path: Path) -> None:
+    _make_crm_supporting(tmp_path, _CRM_SUPPORTS_WHATSAPP_1)
+    FrappeCompatibilityCheck().run(_make_whatsapp_revision(tmp_path, "1.8.0"))
+
+
+def test_frappe_compatibility_fails_an_update_past_a_required_range(tmp_path: Path) -> None:
+    _make_crm_supporting(tmp_path, '[tool.bench.frappe-dependencies]\nwhatsapp = ">=1.7.0,<2.0.0"\n')
+    whatsapp = _make_whatsapp_revision(tmp_path, "2.1.0")
+
+    with pytest.raises(AppValidationError, match=r"crm supports whatsapp"):
+        FrappeCompatibilityCheck().run(whatsapp)
+
+
+def test_frappe_compatibility_leaves_another_apps_unreadable_pyproject_to_its_own_validation(
+    tmp_path: Path,
+) -> None:
+    """A broken pyproject.toml in CRM must not block updating whatsapp."""
+    _make_app(tmp_path, "crm", "[project\n", {"crm/hooks.py": "app_name = 'crm'\n"})
+    FrappeCompatibilityCheck().run(_make_whatsapp_revision(tmp_path, "2.1.0"))
+
+
 def test_fixtures_pass_when_every_file_parses(tmp_path: Path) -> None:
     app = _make_app(
         tmp_path,

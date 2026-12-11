@@ -64,6 +64,14 @@ Pilot never installs this group. Where the bench has the app, its installed vers
 range, as for `frappe-dependencies`. Where it does not, nothing is checked. Packages that are not
 apps on the bench, like a `dev` group's test tools, are skipped.
 
+Both tables are checked in both directions. Updating whatsapp to `2.0.0` on a bench whose CRM
+declares the range above fails on the whatsapp update, not later when CRM moves:
+
+```
+'whatsapp' doesn't fit the app versions on this bench:
+  crm supports whatsapp <2.0.0,>=1.7.0, but this revision is 2.0.0
+```
+
 Keep app names out of the `dev` group: a dev bench installs it, and the name would be looked up on
 PyPI.
 
