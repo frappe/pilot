@@ -40,7 +40,6 @@ TELEMETRY_INTERVAL = SEND_INTERVAL.total_seconds()
 ALERT_EVENT = "resource_limit_breached"
 
 
-
 class Monitor:
     # Raw MariaDB status counters/gauges + variables logged per cycle; the provider
     # turns consecutive samples into rates.
@@ -406,6 +405,7 @@ def _to_int(value: object) -> int:
 def _production_monitors() -> list[Monitor]:
     """A monitor for each production bench."""
     from pilot.core.bench import Bench
+
     return [
         Monitor(bench=Bench(bench_config, bench_path))
         for bench_path, bench_config in Server().benches.iter_configs()
@@ -499,3 +499,15 @@ def start_monitor_threads(stop: threading.Event) -> list[threading.Thread]:
     for thread in threads:
         thread.start()
     return threads
+
+
+def main() -> None:
+    """The pilot-monitor unit of an older Pilot, which stays until a bench moves to its Pilot daemon. It runs the
+    monitor only while it holds the host's monitor lock, so it never runs beside a daemon's monitor."""
+    from pilot.core.server.daemon.monitor import MonitorLease
+
+    MonitorLease(threading.Event()).hold()
+
+
+if __name__ == "__main__":
+    main()

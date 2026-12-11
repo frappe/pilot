@@ -132,3 +132,18 @@ def test_a_monitor_that_fails_to_start_is_tried_again(monitor_starts: MonitorSta
     assert lease.is_held and monitor_starts.running == [lease.monitor_threads_stop]
     assert all(event.is_set() for event in monitor_starts.events[:-1])
     stop_all(lease)
+
+
+def test_the_old_monitor_unit_runs_the_monitor_only_while_it_holds_the_lock(
+    monitor_starts: MonitorStarts,
+) -> None:
+    from pilot.core.server.monitoring import main
+
+    holder = MonitorLease(threading.Event())
+    holder.try_acquire()
+    threading.Thread(target=main, daemon=True).start()
+    time.sleep(0.1)
+    assert monitor_starts.events == []
+
+    holder.release()
+    assert wait_until(lambda: len(monitor_starts.running) == 1)

@@ -12,9 +12,10 @@ DAEMON_IMPORTS = "import a2wsgi, uvicorn, pilot.core.server.daemon"
 def run(benches_root: Path) -> None:
     """Move each bench's Admin from gunicorn to its Pilot daemon, and remove the host's pilot-monitor service.
 
-    A bench's daemon runs the host monitor, so the monitor unit goes on a host without benches too. Every bench
-    is tried; one that fails stays unapplied, and the patch then fails naming it. An update task that runs this
-    as a child of an old Admin outlives the Admin restart, as the Admin unit has KillMode=process."""
+    A bench's daemon runs the host monitor, so the monitor unit goes once a bench moves, and on a host without
+    benches. When no bench moves, the monitor unit stays. Every bench is tried; one that fails stays unapplied,
+    and the patch then fails naming it. An update task that runs this as a child of an old Admin outlives the
+    Admin restart, as the Admin unit has KillMode=process."""
     from pilot.core.server import Server
     from pilot.exceptions import BenchError
     from pilot.internal.patch_state import is_applied, mark_applied
@@ -28,7 +29,6 @@ def run(benches_root: Path) -> None:
     if bench_dirs:
         # Before anything changes, so a failure leaves the old Admins serving.
         prepare_admin_environment()
-    remove_user_units([Server().root / "system" / "monitor" / "pilot-monitor.service"])
     failures = []
     for bench_dir in bench_dirs:
         try:
@@ -39,6 +39,8 @@ def run(benches_root: Path) -> None:
             failures.append(f"{bench_dir.name}: {error}")
             continue
         mark_applied(bench_dir, PATCH_NAME)
+    if len(failures) < len(bench_dirs) or not bench_dirs:
+        remove_user_units([Server().root / "system" / "monitor" / "pilot-monitor.service"])
     if failures:
         raise BenchError("Could not move the Admin to the Pilot daemon for:\n" + "\n".join(failures))
 
@@ -82,7 +84,8 @@ def move_admin(bench_dir: Path) -> bool:
 
 
 def move_systemd_admin(bench_dir: Path) -> bool:
-    """Rewrite a bench's Admin service, restart it onto the daemon, and fail unless it runs."""
+    """Rewrite a bench's Admin service, restart it onto the daemon, and fail unless it runs. An Admin that
+    `pilot stop` stopped stays stopped, and runs the daemon when it starts."""
     from pilot.core.bench import Bench
     from pilot.exceptions import BenchError
     from pilot.managers.processes.systemd import SystemdProcessManager
@@ -90,7 +93,12 @@ def move_systemd_admin(bench_dir: Path) -> bool:
     manager = SystemdProcessManager(Bench(bench_dir))
     if not manager.is_configured():
         return False
+    is_admin_running = manager.is_admin_running()
     manager.write_config()
+    if not is_admin_running:
+        manager.link_units()
+        subprocess.run(manager._systemctl("daemon-reload"), env=manager._systemctl_env(), check=True)
+        return True
     # install_config restarts the Admin only for a changed unit, and an unchanged one may still run gunicorn.
     is_restart_due = not (manager.admin_service_changed or manager.admin_socket_changed)
     manager.install_config()
