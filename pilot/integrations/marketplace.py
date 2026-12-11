@@ -2,7 +2,7 @@
 
 import typing
 from dataclasses import dataclass, field
-from functools import cache, lru_cache
+from functools import cache, cached_property, lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -136,6 +136,13 @@ class Marketplace:
         """From pip's dist-info; importing frappe in a subprocess cost ~160 ms per request."""
         return self.bench.app("frappe").installed_version
 
+    @cached_property
+    def frappe_branch(self) -> str:
+        """The framework checkout's branch, or "" when detached."""
+        from pilot.internal.git import GitRepo
+
+        return GitRepo(self.bench.app("frappe").path).branch or ""
+
     @staticmethod
     def registry() -> list[dict]:
         """The app index for callers without a Marketplace/bench (e.g. tasks), reread when
@@ -236,7 +243,7 @@ class Marketplace:
 
         for app in self._registry:
             releases = self.releases(app["name"])
-            compatible = self._preferred_channel(
+            compatible = self._preferred_releases(
                 [r for r in releases if self._is_compatible(r, current_frappe)]
             )
             best_match = compatible[0] if compatible else None
@@ -253,9 +260,13 @@ class Marketplace:
             resolver._registry = dependency_lookup
         return resolvers
 
-    @staticmethod
-    def _preferred_channel(compatible: list[dict]) -> list[dict]:
-        """Stable releases, falling back to nightly ones when no stable release fits."""
+    def _preferred_releases(self, compatible: list[dict]) -> list[dict]:
+        """The releases on the bench's own hotfix branch when the app has any.
+        Otherwise stable releases, falling back to nightly ones when no stable release fits."""
+        hotfix = [r for r in compatible if str(r.get("branch", "")).endswith("-hotfix")]
+        same_branch = [r for r in hotfix if r["branch"] == self.frappe_branch] if hotfix else []
+        if same_branch:
+            return same_branch
         stable = [r for r in compatible if r.get("channel") != "nightly"]
         return stable or compatible
 
