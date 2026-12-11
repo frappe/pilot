@@ -553,8 +553,11 @@ def _make_whatsapp_at(bench_root: Path, version: str) -> None:
     (package / "__init__.py").write_text(f'__version__ = "{version}"\n')
 
 
-def test_frappe_compatibility_passes_an_optional_app_in_range(tmp_path: Path) -> None:
-    _make_whatsapp_at(tmp_path, "1.7.2")
+@pytest.mark.parametrize("installed", ["1.7.2", None], ids=["in range", "not on the bench"])
+def test_frappe_compatibility_passes_an_optional_app(tmp_path: Path, installed: str | None) -> None:
+    """Optional means a bench without the app is fine."""
+    if installed:
+        _make_whatsapp_at(tmp_path, installed)
     FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ">=1.7.0,<2.0.0"'))
 
 
@@ -566,19 +569,23 @@ def test_frappe_compatibility_fails_an_optional_app_out_of_range(tmp_path: Path)
         FrappeCompatibilityCheck().run(app)
 
 
-def test_frappe_compatibility_skips_an_optional_app_the_bench_lacks(tmp_path: Path) -> None:
-    """Optional means a bench without the app is fine."""
-    FrappeCompatibilityCheck().run(_make_app_supporting(tmp_path, 'whatsapp = ">=1.7.0,<2.0.0"'))
-
-
-def test_frappe_compatibility_rejects_an_optional_table_of_the_wrong_type(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("bench_tables", "message"),
+    [
+        ('[tool]\nbench = "oops"\n', r"invalid \[tool\.bench\]"),
+        (
+            '[tool.bench]\noptional-frappe-dependencies = ["whatsapp>=1.7.0"]\n',
+            r"invalid \[tool\.bench\.optional-frappe-dependencies\]",
+        ),
+    ],
+)
+def test_frappe_compatibility_reports_the_apps_own_malformed_tables(
+    tmp_path: Path, bench_tables: str, message: str
+) -> None:
     app = _make_app(
-        tmp_path,
-        "myapp",
-        '[project]\nname = "myapp"\n\n[tool.bench]\noptional-frappe-dependencies = ["whatsapp>=1.7.0"]\n',
-        {"myapp/hooks.py": ""},
+        tmp_path, "myapp", f'[project]\nname = "myapp"\n\n{bench_tables}', {"myapp/hooks.py": ""}
     )
-    with pytest.raises(AppValidationError, match=r"invalid \[tool\.bench\.optional-frappe-dependencies\]"):
+    with pytest.raises(AppValidationError, match=message):
         FrappeCompatibilityCheck().run(app)
 
 
@@ -602,9 +609,12 @@ def test_frappe_compatibility_ignores_pypi_extras_named_like_an_app(tmp_path: Pa
     FrappeCompatibilityCheck().run(apps[updated])
 
 
-def _make_crm_supporting(bench_root: Path, tables: str) -> None:
+def _make_crm_supporting_whatsapp_1(bench_root: Path, table: str = "optional-frappe-dependencies") -> None:
     _make_app(
-        bench_root, "crm", f'[project]\nname = "crm"\n\n{tables}', {"crm/hooks.py": "app_name = 'crm'\n"}
+        bench_root,
+        "crm",
+        f'[project]\nname = "crm"\n\n[tool.bench.{table}]\nwhatsapp = ">=1.7.0,<2.0.0"\n',
+        {"crm/hooks.py": "app_name = 'crm'\n"},
     )
 
 
@@ -620,12 +630,12 @@ def _make_whatsapp_revision(bench_root: Path, version: str) -> App:
     )
 
 
-_CRM_SUPPORTS_WHATSAPP_1 = '[tool.bench.optional-frappe-dependencies]\nwhatsapp = ">=1.7.0,<2.0.0"\n'
-
-
-def test_frappe_compatibility_fails_an_update_past_what_another_app_supports(tmp_path: Path) -> None:
+@pytest.mark.parametrize("table", ["optional-frappe-dependencies", "frappe-dependencies"])
+def test_frappe_compatibility_fails_an_update_past_what_another_app_supports(
+    tmp_path: Path, table: str
+) -> None:
     """Updating whatsapp to 2.x is caught on the whatsapp update, not only when CRM next moves."""
-    _make_crm_supporting(tmp_path, _CRM_SUPPORTS_WHATSAPP_1)
+    _make_crm_supporting_whatsapp_1(tmp_path, table)
     whatsapp = _make_whatsapp_revision(tmp_path, "2.1.0")
 
     with pytest.raises(
@@ -635,49 +645,26 @@ def test_frappe_compatibility_fails_an_update_past_what_another_app_supports(tmp
 
 
 def test_frappe_compatibility_passes_an_update_another_app_supports(tmp_path: Path) -> None:
-    _make_crm_supporting(tmp_path, _CRM_SUPPORTS_WHATSAPP_1)
+    _make_crm_supporting_whatsapp_1(tmp_path)
     FrappeCompatibilityCheck().run(_make_whatsapp_revision(tmp_path, "1.8.0"))
-
-
-def test_frappe_compatibility_fails_an_update_past_a_required_range(tmp_path: Path) -> None:
-    _make_crm_supporting(tmp_path, '[tool.bench.frappe-dependencies]\nwhatsapp = ">=1.7.0,<2.0.0"\n')
-    whatsapp = _make_whatsapp_revision(tmp_path, "2.1.0")
-
-    with pytest.raises(AppValidationError, match=r"crm supports whatsapp"):
-        FrappeCompatibilityCheck().run(whatsapp)
-
-
-def test_frappe_compatibility_leaves_another_apps_unreadable_pyproject_to_its_own_validation(
-    tmp_path: Path,
-) -> None:
-    """A broken pyproject.toml in CRM must not block updating whatsapp."""
-    _make_app(tmp_path, "crm", "[project\n", {"crm/hooks.py": "app_name = 'crm'\n"})
-    FrappeCompatibilityCheck().run(_make_whatsapp_revision(tmp_path, "2.1.0"))
 
 
 @pytest.mark.parametrize(
     "crm_pyproject",
     [
+        "[project\n",
         '[project]\nname = "crm"\n\n[tool]\nbench = "oops"\n',
         '[project]\nname = "crm"\n\n[tool]\nbench = ["oops"]\n',
         'tool = "oops"\n',
         '[tool.bench]\noptional-frappe-dependencies = "oops"\n',
     ],
 )
-def test_frappe_compatibility_leaves_another_apps_malformed_tables_to_its_own_validation(
+def test_frappe_compatibility_leaves_another_apps_broken_pyproject_to_its_own_validation(
     tmp_path: Path, crm_pyproject: str
 ) -> None:
-    """A table of the wrong type in CRM's pyproject.toml must not block updating whatsapp."""
+    """Invalid TOML or a table of the wrong type in CRM must not block updating whatsapp."""
     _make_app(tmp_path, "crm", crm_pyproject, {"crm/hooks.py": "app_name = 'crm'\n"})
     FrappeCompatibilityCheck().run(_make_whatsapp_revision(tmp_path, "2.1.0"))
-
-
-def test_frappe_compatibility_reports_the_apps_own_malformed_bench_table(tmp_path: Path) -> None:
-    app = _make_app(
-        tmp_path, "myapp", '[project]\nname = "myapp"\n\n[tool]\nbench = "oops"\n', {"myapp/hooks.py": ""}
-    )
-    with pytest.raises(AppValidationError, match=r"invalid \[tool\.bench\]"):
-        FrappeCompatibilityCheck().run(app)
 
 
 def test_fixtures_pass_when_every_file_parses(tmp_path: Path) -> None:
