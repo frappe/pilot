@@ -304,7 +304,9 @@ def test_sandbox_paths_gather_tier_one_linked_apps_and_active_app_declarations(
         processes=SimpleNamespace(get_sandbox_paths=lambda: SandboxPaths(read=("/idle",))),
     )
     manager.bench = SimpleNamespace(
-        apps=lambda: [linked, declared, idle], processes=SimpleNamespace(active_apps={"mail"})
+        path=tmp_path / "benches" / "test-bench",
+        apps=lambda: [linked, declared, idle],
+        processes=SimpleNamespace(active_apps={"mail"}),
     )
     monkeypatch.setattr(systemd.PilotSandboxPaths, "read", ["/tier-one"])
 
@@ -312,6 +314,48 @@ def test_sandbox_paths_gather_tier_one_linked_apps_and_active_app_declarations(
 
     assert read == ("/tier-one", str((tmp_path / "linked").resolve()), "/r")
     assert write == ("/w",)
+
+
+def test_sandbox_paths_keep_the_history_a_clone_borrows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sandbox masks the benches directory, which holds the shared history stores."""
+    from pilot.managers.processes import systemd
+
+    manager = _sandboxed_manager(tmp_path, monkeypatch, probe_error="")
+    monkeypatch.undo()
+    store = tmp_path / "benches" / ".pilot" / "git-reference" / "frappe.git" / "objects"
+    store.mkdir(parents=True)
+    (tmp_path / "frappe" / ".git" / "objects" / "info").mkdir(parents=True)
+    (tmp_path / "frappe" / ".git" / "objects" / "info" / "alternates").write_text(f"{store}\n")
+    frappe = SimpleNamespace(is_linked=False, path=tmp_path / "frappe", module_name="frappe", processes=None)
+    manager.bench = SimpleNamespace(
+        path=tmp_path / "benches" / "test-bench",
+        apps=lambda: [frappe],
+        processes=SimpleNamespace(active_apps=set()),
+    )
+    monkeypatch.setattr(systemd.PilotSandboxPaths, "read", [])
+
+    read, _ = manager.get_sandbox_paths()
+
+    assert read == (str(store),)
+
+
+def test_sandbox_paths_bind_only_the_shared_stores_a_clone_borrows(tmp_path: Path) -> None:
+    """Git takes any path in alternates; a bench must not get the rest of the masked home back."""
+    from pilot.managers.processes.sandbox import PilotSandboxPaths
+
+    stores = tmp_path / "benches" / ".pilot" / "git-reference"
+    (stores / "frappe.git" / "objects").mkdir(parents=True)
+    info = tmp_path / "benches" / "bench" / "apps" / "frappe" / ".git" / "objects" / "info"
+    info.mkdir(parents=True)
+    (info / "alternates").write_text(
+        f"# a comment\n\n{tmp_path}\n../../../../../.pilot/git-reference/frappe.git/objects\n"
+    )
+
+    borrowed = PilotSandboxPaths.get_borrowed_objects(info.parent.parent.parent, stores)
+
+    assert borrowed == [str(stores / "frappe.git" / "objects")]
 
 
 def test_the_workload_gets_its_own_logs_folder() -> None:

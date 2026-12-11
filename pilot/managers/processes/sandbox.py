@@ -84,6 +84,22 @@ class PilotSandboxPaths:
         return list(dict.fromkeys([alias, release]))
 
     @staticmethod
+    def get_borrowed_objects(app_path: Path, stores: Path) -> list[str]:
+        """Object folders in the shared history stores that the app's clone borrows from.
+
+        Git takes any path in alternates, so an entry outside the stores is not bound back."""
+        objects = app_path / ".git" / "objects"
+        alternates = objects / "info" / "alternates"
+        if not alternates.is_file():
+            return []
+        entries = [
+            line for line in alternates.read_text().splitlines() if line.strip() and not line.startswith("#")
+        ]
+        borrowed = [Path(os.path.abspath(objects / entry)) for entry in entries]
+        stores_root = Path(os.path.realpath(stores))
+        return [str(path) for path in borrowed if Path(os.path.realpath(path)).is_relative_to(stores_root)]
+
+    @staticmethod
     def create_entries(bench: Bench, declared_paths: Iterable[str] = ()) -> None:
         """Make the workload folders, the folders the apps declare in the bench, and the protected folders
         exist before the units start.
