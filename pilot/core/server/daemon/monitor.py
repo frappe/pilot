@@ -42,12 +42,13 @@ class MonitorLease:
     def hold(self) -> None:
         """Try the lock until this process holds it and the monitor starts, then run the monitor until `stop`."""
         while not self.stop.is_set():
-            if self.try_acquire() and self.run_monitor():
-                return
+            self.try_acquire()
+            if self.is_held:
+                self.run_monitor()
             self.stop.wait(self.retry_seconds)
 
-    def run_monitor(self) -> bool:
-        """Run the monitor threads until `stop` is set. False, with the lock released, when they fail to start."""
+    def run_monitor(self) -> None:
+        """Run the monitor threads until `stop` is set. Release the lock when they fail to start."""
         self.monitor_threads_stop = threading.Event()
         try:
             self.monitor_threads = start_monitor_threads(self.monitor_threads_stop)
@@ -55,10 +56,9 @@ class MonitorLease:
             logger.exception("cannot start the monitor")
             self.monitor_threads_stop.set()
             self.release()
-            return False
+            return
         self.stop.wait()
         self.monitor_threads_stop.set()
-        return True
 
     def release(self) -> None:
         """Release the monitor lock."""
@@ -66,26 +66,24 @@ class MonitorLease:
             self.handle.close()
             self.handle = None
 
-    def try_acquire(self) -> bool:
-        """Take the monitor lock without waiting. A lock that fails for another reason is logged."""
+    def try_acquire(self) -> None:
+        """Take the monitor lock if it is free, without waiting. A lock that fails for another reason is logged."""
         path = monitor_lock_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             handle = PrivateFile(path).open("a")
         except OSError:
             logger.exception("cannot open the monitor lock %s", path)
-            return False
+            return
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             handle.close()
-            return False
         except OSError:
             handle.close()
             logger.exception("cannot take the monitor lock %s", path)
-            return False
-        self.handle = handle
-        return True
+        else:
+            self.handle = handle
 
     def join(self, timeout: float) -> None:
         """Wait for the lease thread and the monitor threads, for at most `timeout` seconds in all."""
