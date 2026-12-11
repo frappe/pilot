@@ -1,0 +1,63 @@
+name: RediSearch
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: RediSearch tag to build. v2.8 and later need Redis 7.1, newer than the Redis that Ubuntu and Debian ship.
+        type: string
+        required: true
+        default: v2.6.38
+
+permissions:
+  contents: write
+
+concurrency:
+  group: redisearch-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.version }}
+      # The oldest supported distro: its glibc lets the module load on newer distros, and its Redis is 6.0.
+      IMAGE: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD/scripts:/scripts:ro" -v "$PWD/dist:/out" "$IMAGE" bash -c '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq git ca-certificates make >/dev/null
+            /scripts/build-redisearch.sh "$0" /out' "$VERSION"
+
+      - name: Test on the oldest supported Redis
+        run: |
+          docker run --rm -v "$PWD/dist:/out:ro" "$IMAGE" bash -euc '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq redis-server >/dev/null
+            redis-server --port 6390 --save "" --daemonize yes --loadmodule /out/redisearch-*.so
+            sleep 1
+            redis-cli -p 6390 FT.CREATE tickets ON HASH PREFIX 1 ticket: SCHEMA subject TEXT
+            redis-cli -p 6390 HSET ticket:1 subject "printer is broken"
+            redis-cli -p 6390 FT.SEARCH tickets broken | grep -q "ticket:1"'
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="redisearch-$VERSION"
+          # The other architecture's job can create the release first.
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --prerelease --target "$GITHUB_SHA" \
+              --title "RediSearch $VERSION" --notes "RediSearch modules that Pilot downloads. Built by the RediSearch workflow. Do not edit." \
+              || gh release view "$tag" >/dev/null
+          fi
+          gh release upload "$tag" dist/* --clobber
