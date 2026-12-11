@@ -262,11 +262,9 @@ def test_the_archive_tells_whether_it_has_the_app_s_page_islands(
     assert prebuilt.has_page_islands is has_page_islands
 
 
-def test_a_frappe_archive_with_its_own_page_islands_leaves_the_shared_build_behind(
-    tmp_path: Path, release: Path
-) -> None:
-    """Newer Frappe builds each app's pages into the app's dist, so nothing carries over."""
-    app = _frappe_with_islands(tmp_path, release, other_app_has_islands=True)
+def _frappe_archive_with_own_page_islands(tmp_path: Path, release: Path, other_app_has_islands: bool) -> SimpleNamespace:
+    """A newer Frappe archive, with its pages in island/pages, on a bench with the shared build."""
+    app = _frappe_with_islands(tmp_path, release, other_app_has_islands=other_app_has_islands)
     manifest = {"app": "frappe", "commit": app.installed_hash, "paths": ["frappe/public/dist"]}
     _release_archive(
         release,
@@ -276,6 +274,13 @@ def test_a_frappe_archive_with_its_own_page_islands_leaves_the_shared_build_behi
             "frappe/public/dist/island/pages/frappe.page.setup.island.A.js": "frappe page",
         },
     )
+    return app
+
+
+def test_a_frappe_archive_with_its_own_page_islands_drops_a_shared_build_of_only_frappe_pages(
+    tmp_path: Path, release: Path
+) -> None:
+    app = _frappe_archive_with_own_page_islands(tmp_path, release, other_app_has_islands=False)
     prebuilt = PrebuiltAssets(app)
 
     assert prebuilt.install() is True
@@ -283,6 +288,21 @@ def test_a_frappe_archive_with_its_own_page_islands_leaves_the_shared_build_behi
     dist = app.path / "frappe" / "public" / "dist"
     assert prebuilt.has_page_islands is True
     assert not (dist / "page-island").exists()
+    assert (dist / "island" / "pages" / "frappe.page.setup.island.A.js").exists()
+
+
+def test_a_frappe_archive_with_its_own_page_islands_keeps_other_apps_shared_build_for_the_rebuild(
+    tmp_path: Path, release: Path
+) -> None:
+    """Frappe's page build finds the shared build, removes it and builds every app's pages."""
+    app = _frappe_archive_with_own_page_islands(tmp_path, release, other_app_has_islands=True)
+    prebuilt = PrebuiltAssets(app)
+
+    assert prebuilt.install() is True
+
+    dist = app.path / "frappe" / "public" / "dist"
+    assert prebuilt.has_page_islands is False
+    assert (dist / "page-island" / "crm.page.board.js").read_text() == "crm island"
     assert (dist / "island" / "pages" / "frappe.page.setup.island.A.js").exists()
 
 

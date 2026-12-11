@@ -136,7 +136,13 @@ class PrebuiltAssets:
         self._validate_asset_files(extracted, paths)
         self.has_studio_apps = Path(self.app.module_name, "public", "app_builds") in paths
         has_own = (extracted / self.app.module_name / APP_PAGE_ISLAND_DIR).is_dir()
-        self.has_page_islands = has_own or self._carry_over_page_islands(extracted, paths)
+        # Other apps' pages still live in the shared build: keep it, so Frappe's page build moves them.
+        is_leaving_shared_build = (
+            has_own and (self.app.path / PAGE_ISLAND_DIR).is_dir() and self.has_other_page_islands
+        )
+        self.has_page_islands = (has_own and not is_leaving_shared_build) or self._carry_over_page_islands(
+            extracted, paths
+        )
         for path in paths:
             self._replace(extracted / path, self.app.path / path)
 
