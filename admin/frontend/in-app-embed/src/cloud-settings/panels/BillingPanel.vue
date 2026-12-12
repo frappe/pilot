@@ -43,6 +43,9 @@ const load = async () => {
   paymentSetupError.value = ''
   store.loadAccountLinks()
   await store.loadBilling(true)
+  // Someone else manages billing, so there is nothing more to load.
+  if (store.state.billingManagedBy) return
+
   // A trial has no invoices yet.
   if (!store.isOnTrial()) store.loadInvoices()
 
@@ -63,10 +66,15 @@ watch(
 )
 
 const billing = computed(() => store.state.billing)
+const managedBy = computed(() => store.state.billingManagedBy)
 const error = computed(() => store.state.billingError)
 const loadFailed = computed(() => Boolean(error.value) && !billing.value)
 const plan = computed(() => billing.value?.plan)
 const trial = computed(() => billing.value?.trial)
+const description = computed(() => {
+  if (managedBy.value) return __('Plan and payments for this site.')
+  return trial.value ? __('Your free trial and plan.') : __('Your plan, next payment and invoices.')
+})
 const daysLeft = computed(() => {
   const days = trial.value?.days_left ?? 0
   if (days <= 0) return __('Ends today')
@@ -164,14 +172,33 @@ const invoicePayment = useInvoicePayment(async () => {
 <template>
   <Panel
     :title="__('Billing')"
-    :description="trial ? __('Your free trial and plan.') : __('Your plan, next payment and invoices.')"
-    :loading="!billing && !error"
+    :description="description"
+    :loading="!billing && !managedBy && !error"
     :error="loadFailed ? error : ''"
     :error-title="__(`Couldn't load billing`)"
     @retry="load"
   >
     <div
-      v-if="!plan"
+      v-if="managedBy"
+      class="flex min-h-64 flex-col items-center justify-center rounded-6 border border-dashed border-outline-gray-3 px-6 py-12 text-center"
+    >
+      <div
+        class="flex size-10 items-center justify-center rounded-6 bg-surface-gray-2 text-ink-gray-5"
+      >
+        <span class="lucide-wallet size-4" aria-hidden="true" />
+      </div>
+
+      <p class="mt-4 text-base-medium text-ink-gray-8">
+        {{ __('{0} manages billing for this site', [managedBy]) }}
+      </p>
+
+      <p class="mt-1 max-w-sm text-p-sm text-ink-gray-5">
+        {{ __('Your plan, payments and invoices are handled by {0}. Contact them to make a change.', [managedBy]) }}
+      </p>
+    </div>
+
+    <div
+      v-else-if="!plan"
       class="flex min-h-64 flex-col items-center justify-center rounded-6 border border-dashed border-outline-gray-3 px-6 py-12 text-center"
     >
       <div

@@ -35,6 +35,12 @@ export interface TaskStatus {
   error?: string | null
 }
 
+/** Someone else, such as a partner, pays for this site's server, so the site cannot reach its billing. */
+export interface ManagedBilling {
+  /** The name of the team that manages billing. */
+  managed_by: string
+}
+
 export interface BillingSummary {
   currency: string
   plan: { name: string; subtitle: string; specs: Record<string, string> } | null
