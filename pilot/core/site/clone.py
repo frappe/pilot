@@ -39,8 +39,8 @@ class SiteClone:
         self.validate_names()
         if not self.source.exists:
             raise BenchError("Source site does not exist.")
-        if self.source.db_type not in ("mariadb", "postgres"):
-            raise BenchError("Site cloning currently supports MariaDB and PostgreSQL.")
+        if self.source.db_type not in ("mariadb", "postgres", "sqlite"):
+            raise BenchError("Site cloning currently supports MariaDB, PostgreSQL, and SQLite.")
         if not self.password.strip():
             raise BenchError("Administrator password must not be empty.")
         if (self.bench.sites_path / self.name).exists():
@@ -162,26 +162,35 @@ class SiteClone:
         original = json.loads((self.source.path / "site_config.json").read_text())
         database = f"_{secrets.token_hex(8)}"
         engine = self.source.db_type
-        settings = getattr(self.bench.config, engine)
         config = {
             "db_type": engine,
             "db_name": database,
-            "db_user": database,
-            "db_password": secrets.token_urlsafe(24),
-            "db_host": settings.host,
-            "db_port": settings.port,
             "pause_scheduler": 1,
             "mute_emails": 1,
             "maintenance_mode": 1,
             "host_name": f"http://{self.name}:{self.bench.config.http_port}",
+            **self.server_config_fields(engine, database),
         }
         if original.get("encryption_key"):
             config["encryption_key"] = original["encryption_key"]
+        return config
+
+    def server_config_fields(self, engine: str, database: str) -> dict:
+        """Database server credentials and address for server-backed engines."""
+        if engine == "sqlite":
+            return {}
+        settings = getattr(self.bench.config, engine)
+        host = settings.host
         if engine == "mariadb":
             from pilot.managers.database import MariaDBManager
 
-            config["db_host"] = MariaDBManager(settings).site_host
-        return config
+            host = MariaDBManager(settings).site_host
+        return {
+            "db_user": database,
+            "db_password": secrets.token_urlsafe(24),
+            "db_host": host,
+            "db_port": settings.port,
+        }
 
     def copy_files(self, site) -> None:
         """Copy the site's files, backups and other directories."""
