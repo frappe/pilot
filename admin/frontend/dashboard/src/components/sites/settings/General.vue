@@ -74,7 +74,7 @@ const toggle = async (s: GeneralSetting, value: boolean) => {
       :key="s.key"
       class="flex justify-between items-center gap-x-2.5 py-4"
     >
-      <div class="flex flex-col gap-1 min-w-0">
+      <div class="flex flex-col gap-0.5 min-w-0">
         <p class="font-medium text-ink-gray-8">{{ s.label }}</p>
         <p class="text-ink-gray-6 text-p-sm">{{ s.description }}</p>
       </div>

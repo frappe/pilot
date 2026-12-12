@@ -7,6 +7,7 @@ import ConsoleHistory from '@/components/console/ConsoleHistory.vue'
 import PythonCodeEditor from '@/components/console/PythonCodeEditor.vue'
 import ResizableEditor from '@/components/console/ResizableEditor.vue'
 import { useConsoleCompletions } from '@/composables/console/useConsoleCompletions'
+import { useLastBackup } from '@/composables/console/useLastBackup'
 import type { AuditEntry } from '@/types/audit'
 import type { ConsoleErrorEvent, ConsoleExitEvent, ConsoleOutputEvent } from '@/types/siteConsole'
 import { copyText } from '@/utils/clipboard'
@@ -29,6 +30,7 @@ let startedAt = 0
 const code = ref('')
 const isReadWrite = ref(false)
 const showConfirm = ref(false)
+const lastBackup = useLastBackup(site, showConfirm)
 const runState = ref<RunState | null>(null)
 const output = ref('')
 const notice = ref('')
@@ -272,17 +274,27 @@ onBeforeUnmount(stopScript)
     </Transition>
   </div>
 
-  <Dialog v-model="showConfirm" title="Run in Read/Write mode">
-    <p class="text-ink-gray-7 text-p-base">
-      Changes this script makes will be saved to the database.
-    </p>
+  <Dialog v-model="showConfirm" title="Run in Read/Write mode" size="sm">
+    <div class="flex flex-col gap-3">
+      <div class="flex items-center gap-3">
+        <span class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
+          <span class="lucide-globe size-4 text-ink-gray-5" aria-hidden="true" />
+        </span>
 
-    <pre
-      class="bg-surface-gray-1 mt-3 p-3 border rounded-4 border-outline-gray-2 max-h-40 overflow-auto font-mono text-ink-gray-8 text-sm leading-relaxed whitespace-pre-wrap break-words"
-    >{{ code }}</pre>
+        <div class="flex min-w-0 flex-col">
+          <span class="truncate text-base-medium text-ink-gray-8">{{ site }}</span>
+          <span v-if="lastBackup" class="truncate text-sm text-ink-gray-5">{{ lastBackup }}</span>
+        </div>
+      </div>
+
+      <p class="text-p-sm text-ink-gray-6">
+        Changes this script makes will be saved to the database.
+      </p>
+    </div>
+
     <template #actions>
       <div class="flex justify-end gap-2">
-        <Button variant="outline" @click="showConfirm = false">Cancel</Button>
+        <Button variant="subtle" @click="showConfirm = false">Cancel</Button>
         <Button variant="solid" @click="confirmRun">Execute</Button>
       </div>
     </template>

@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { Button, Dialog, ErrorMessage, LoadingIndicator, Select, TextInput } from 'frappe-ui'
 
+import CodeBlock from '@/components/common/CodeBlock.vue'
+
 import { apiErrorMessage, hasApiError } from '@/api/client'
 import { authApi } from '@/api/auth'
 import { benchesApi } from '@/api/benches'
@@ -276,9 +278,7 @@ const createBench = async () => {
           line :
         </p>
 
-        <pre
-          class="bg-surface-gray-2 px-3 py-2.5 rounded-6 text-ink-gray-8 text-base select-all"
-        >pilot new my-bench</pre>
+        <CodeBlock code="pilot new my-bench" />
       </div>
 
       <!-- Production bench: a process manager is configured, so we create the

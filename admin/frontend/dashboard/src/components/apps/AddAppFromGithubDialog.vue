@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import {
-  Alert,
+  Avatar,
   Button,
   Combobox,
   Dialog,
-  ErrorMessage,
-  LoadingText,
+  Radio,
+  RadioGroup,
+  Skeleton,
   Spinner,
-  TabButtons,
   TextInput,
 } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
@@ -32,10 +32,6 @@ const open = defineModel<boolean>('open')
 const router = useRouter()
 
 const tab = ref('public')
-const tabOptions = [
-  { label: 'Public repository', value: 'public', class: 'flex-1' },
-  { label: 'Your GitHub account', value: 'private', class: 'flex-1' },
-]
 const repo = ref('')
 const branch = ref('')
 const fetched = ref(false)
@@ -57,6 +53,10 @@ const reposLoading = ref(false)
 const repoOptions = computed(() =>
   repos.value.map((r) => ({ label: r.full_name, value: r.clone_url })),
 )
+const pickedRepo = computed(() => repos.value.find((r) => r.clone_url === repo.value))
+
+const ownerAvatar = (cloneUrl: string) =>
+  repos.value.find((r) => r.clone_url === cloneUrl)?.owner_avatar_url
 
 const adding = ref(false)
 const error = ref('')
@@ -72,15 +72,16 @@ const goToGithubSettings = () => {
 
 const resolving = ref(false)
 const foundName = ref('')
+const foundDescription = ref('')
 const commit = ref<BranchCommit | null>(null)
 const canSubmit = computed(() =>
   Boolean(repo.value.trim() && branch.value.trim() && foundName.value && !resolving.value),
 )
 
-watch(open, (isOpen) => {
-  if (isOpen) reset()
+watch(tab, () => {
+  reset()
+  loadRepos()
 })
-watch(tab, () => reset())
 // Accepts scheme-less URLs; every API call goes through normalizedRepo.
 const normalizedRepo = computed(() => {
   const url = repo.value.trim().replace(/\/+$/, '')
@@ -97,6 +98,7 @@ watch(repo, (value) => {
   fetched.value = false
   branches.value = []
   foundName.value = ''
+  foundDescription.value = ''
   commit.value = null
   if (tab.value !== 'public') return
   clearTimeout(repoDebounce)
@@ -112,9 +114,9 @@ const reset = () => {
   fetched.value = false
   branches.value = []
   foundName.value = ''
+  foundDescription.value = ''
   commit.value = null
   error.value = ''
-  if (tab.value === 'private' && !gitStatus.value) loadGitStatus()
 }
 
 const loadBranchesFor = async (url: string) => {
@@ -136,17 +138,20 @@ const loadBranchesFor = async (url: string) => {
   }
 }
 
+const loadRepos = async () => {
+  if (tab.value !== 'private' || !gitConnected.value || repos.value.length) return
+
+  reposLoading.value = true
+  try {
+    const d = await gitApi.repos()
+    if (Array.isArray(d)) repos.value = d
+  } finally {
+    reposLoading.value = false
+  }
+}
+
 const loadGitStatus = async () => {
   gitStatus.value = await gitApi.status()
-  if (gitConnected.value) {
-    reposLoading.value = true
-    try {
-      const d = await gitApi.repos()
-      if (Array.isArray(d)) repos.value = d
-    } finally {
-      reposLoading.value = false
-    }
-  }
 }
 
 watch(
@@ -163,12 +168,14 @@ watch(branch, () => {
 const resolveApp = async () => {
   resolving.value = true
   foundName.value = ''
+  foundDescription.value = ''
   commit.value = null
   error.value = ''
   try {
     const d = await gitApi.resolve(normalizedRepo.value, branch.value.trim())
     if (d.name) {
       foundName.value = d.name
+      foundDescription.value = d.description
       commit.value = d.commit
     } else error.value = apiErrorMessage(d, 'Could not find a Frappe app in this repository.')
   } catch (e) {
@@ -198,104 +205,186 @@ const submit = async () => {
     adding.value = false
   }
 }
+
+watch(
+  open,
+  (isOpen) => {
+    if (!isOpen) return
+
+    reset()
+    loadGitStatus().then(loadRepos)
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <Dialog v-model="open" title="Import app from GitHub" size="md">
-    <TabButtons v-model="tab" :options="tabOptions" size="md" class="mb-4" />
-
-    <div v-if="tab === 'public'" class="flex items-end gap-2">
-      <TextInput
-        label="Repository URL"
-        v-model="repo"
-        class="flex-1"
-        placeholder="https://github.com/frappe/crm"
-      />
-      <Combobox
-        v-if="fetched"
-        label="Branch"
-        v-model="branch"
-        :options="manualBranchOptions"
-        :loading="fetching"
-        trigger="button"
-        placeholder="Search or type a branch…"
-        emptyText="No matching branch. Type one to use it."
-        class="w-40 shrink-0"
+    <div class="space-y-4">
+      <RadioGroup
+        v-model="tab"
+        orientation="horizontal"
+        size="sm"
+        class="flex-nowrap items-stretch"
       >
-        <template #item-typed-branch="{ query }"> Use branch “{{ query }}” </template>
-      </Combobox>
-    </div>
+        <Radio
+          value="public"
+          class="min-w-0 flex-1 basis-0 self-stretch rounded-5 border border-outline-gray-2 px-3 py-2 hover:border-outline-gray-4 data-[state=checked]:border-outline-gray-5"
+        >
+          <template #label>
+            <span class="text-base-medium text-ink-gray-8">Public repository</span>
+          </template>
+        </Radio>
 
-    <template v-else>
-      <p v-if="!gitStatus" class="text-ink-gray-5 text-sm">Loading…</p>
+        <Radio
+          value="private"
+          class="-ml-1 min-w-0 flex-1 basis-0 self-stretch rounded-5 border border-outline-gray-2 px-3 py-2 hover:border-outline-gray-4 data-[state=checked]:border-outline-gray-5"
+        >
+          <template #label>
+            <span class="text-base-medium text-ink-gray-8">Your GitHub account</span>
+          </template>
+        </Radio>
+      </RadioGroup>
 
-      <Alert
-        v-else-if="!gitConnected"
-        class="border border-outline-gray-2"
-        theme="amber"
-        title="No GitHub account connected"
-        :dismissible="false"
-      />
+      <template v-if="tab === 'public'">
+        <TextInput
+          label="Repository URL"
+          v-model="repo"
+          placeholder="https://github.com/frappe/crm"
+        />
+
+        <Combobox
+          label="Branch"
+          v-model="branch"
+          :options="manualBranchOptions"
+          :disabled="!fetched"
+          :loading="fetching"
+          trigger="button"
+          placeholder="Search or type a branch…"
+          emptyText="No matching branch. Type one to use it."
+        >
+          <template #item-typed-branch="{ query }"> Use branch “{{ query }}” </template>
+        </Combobox>
+      </template>
+
+      <div v-else-if="!gitStatus || reposLoading" class="space-y-4">
+        <div v-for="row in 2" :key="row" class="space-y-1.5">
+          <Skeleton class="h-3 w-20 rounded-4" />
+          <Skeleton class="h-7 rounded-4" />
+        </div>
+      </div>
+
+      <div v-else-if="!gitConnected" class="flex flex-col items-center py-6 text-center">
+        <span class="lucide-folder-git-2 size-5 text-ink-gray-4" aria-hidden="true" />
+        <p class="mt-3 text-base-medium text-ink-gray-8">No GitHub account connected</p>
+        <p class="mt-1.5 text-p-sm text-ink-gray-6">Connect one to pick from your repositories.</p>
+      </div>
 
       <template v-else>
-        <div
-          class="flex items-center justify-between gap-2 bg-surface-gray-1 py-1.5 pr-1.5 pl-3 border rounded-6 border-outline-gray-2 text-ink-gray-7 text-base"
+        <Combobox
+          label="Repository"
+          v-model="repo"
+          :options="repoOptions"
+          placeholder="Search repositories…"
+          emptyText="No repositories found."
         >
-          <p class="min-w-0 truncate">
-            Connected as
-            <span class="font-medium text-ink-gray-9">{{ gitStatus.username }}</span>
-          </p>
-          <Button size="sm" variant="ghost" label="Manage" @click="goToGithubSettings" />
-        </div>
+          <template v-if="pickedRepo" #prefix>
+            <Avatar
+              size="xs"
+              shape="square"
+              :image="pickedRepo.owner_avatar_url"
+              :label="pickedRepo.full_name"
+            />
+          </template>
 
-        <LoadingText v-if="reposLoading" class="justify-center h-32" />
+          <template #item-prefix="{ item }">
+            <Avatar
+              size="xs"
+              shape="square"
+              :image="ownerAvatar(String(item.value))"
+              :label="item.label"
+            />
+          </template>
+        </Combobox>
 
-        <div v-else class="flex items-end gap-2 mt-2">
-          <Combobox
-            label="Repository"
-            v-model="repo"
-            :options="repoOptions"
-            class="flex-1"
-            placeholder="Search repositories…"
-            emptyText="No repositories found."
-          />
-          <Combobox
-            v-if="fetched"
-            label="Branch"
-            v-model="branch"
-            :options="branchOptions"
-            :loading="fetching"
-            placeholder="Search branches…"
-            class="w-40 shrink-0"
-          />
-        </div>
+        <Combobox
+          label="Branch"
+          v-model="branch"
+          :options="branchOptions"
+          :disabled="!fetched"
+          :loading="fetching"
+          placeholder="Search branches…"
+        />
       </template>
-    </template>
 
-    <ErrorMessage v-if="error" :message="error" class="mt-1.5" />
-
-    <div v-else class="flex items-start gap-1.5 mt-2 min-h-5">
-      <Spinner v-if="fetching || resolving" class="mt-0.5" />
-      <span v-else-if="foundName" class="mt-0.5 size-3.5 shrink-0 text-ink-green-7 lucide-check" />
-
-      <p v-if="fetching" class="text-p-sm text-ink-gray-5">Loading branches…</p>
-      <p v-else-if="resolving" class="text-p-sm text-ink-gray-5">Checking repository…</p>
-      <div v-else-if="foundName" class="min-w-0 text-p-base">
-        <p class="text-ink-green-7">
-          Found {{ foundName }}
-          <template v-if="siteName">, will be installed on {{ siteName }}</template>
+      <div
+        v-if="
+          !needsGithubConnection &&
+          (tab === 'public' || (gitConnected && !reposLoading)) &&
+          (error || fetching || resolving || foundName)
+        "
+        class="space-y-1"
+      >
+        <p v-if="error" class="flex items-start gap-2 text-p-sm text-ink-gray-7">
+          <span class="lucide-x mt-1 size-3.5 shrink-0 text-ink-red-4" aria-hidden="true" />
+          {{ error }}
         </p>
 
-        <p v-if="commit" class="text-ink-gray-5">
-          <span class="font-mono text-ink-gray-7">{{ commit.sha.slice(0, 7) }}</span>
-          {{ commit.message }}
+        <p
+          v-else-if="fetching || resolving"
+          class="flex items-center gap-2 text-base text-ink-gray-5"
+        >
+          <Spinner class="size-3.5" />
+          {{ fetching ? 'Loading branches…' : 'Checking repository…' }}
         </p>
+
+        <div v-else-if="foundName" class="rounded-5 border border-outline-gray-1.5">
+          <div class="flex items-start gap-3 p-3">
+            <span class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
+              <span class="lucide-package size-4 text-ink-gray-6" aria-hidden="true" />
+            </span>
+
+            <div class="min-w-0 flex-1">
+              <p class="text-base-medium text-ink-gray-8">{{ foundName }}</p>
+              <p v-if="foundDescription" class="text-p-sm text-ink-gray-6">
+                {{ foundDescription }}
+              </p>
+            </div>
+          </div>
+
+          <p
+            v-if="commit"
+            class="flex items-start gap-2 border-t border-outline-gray-1.5 px-3 py-2.5 text-p-sm text-ink-gray-5"
+          >
+            <span
+              class="lucide-git-commit-horizontal mt-1 size-3.5 shrink-0 text-ink-gray-4"
+              aria-hidden="true"
+            />
+            {{ commit.message }}
+          </p>
+        </div>
       </div>
     </div>
 
     <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button @click="open = false">Cancel</Button>
+      <div class="flex items-center gap-2">
+        <Button
+          v-if="tab === 'private' && gitConnected"
+          variant="ghost"
+          @click="goToGithubSettings"
+        >
+          <span class="flex items-center gap-0.5">
+            Manage
+            <span class="lucide-arrow-up-right size-3.5 text-ink-gray-5" aria-hidden="true" />
+          </span>
+        </Button>
+
+        <span v-if="siteName" class="flex min-w-0 items-center gap-1.5 text-sm text-ink-gray-6">
+          <span class="lucide-globe size-3.5 shrink-0 text-ink-gray-4" aria-hidden="true" />
+          {{ siteName }}
+        </span>
+
+        <Button class="ml-auto" @click="open = false">Cancel</Button>
         <Button v-if="needsGithubConnection" variant="solid" @click="goToGithubSettings"
           >Connect GitHub</Button
         >

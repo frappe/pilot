@@ -14,7 +14,6 @@ import type {
   PerformanceSection,
   SlowQueryReport,
   TableSchema,
-  TableSize,
   UnsupportedDatabaseDiagnostics,
 } from '@/types/database'
 import type { TaskPayload } from '@/types/tasks'
@@ -51,9 +50,6 @@ export const databaseApi = {
 
   size: (site = ''): Promise<DatabaseSize> =>
     request.get('database/size', { searchParams: site ? { site } : {} }).json(),
-
-  tableSizes: (site: string): Promise<TableSize[]> =>
-    request.get('database/table-sizes', { searchParams: { site } }).json(),
 
   performanceReport: (
     reportType: string,

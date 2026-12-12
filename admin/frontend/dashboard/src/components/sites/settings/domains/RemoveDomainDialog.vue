@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { Button, Dialog, ErrorMessage } from 'frappe-ui'
+import { computed, ref, watch } from 'vue'
 
 import { apiErrorMessage } from '@/api/client'
 import { sitesApi } from '@/api/sites'
+import ActionDialog from '@/components/common/ActionDialog.vue'
 import { errorMessage } from '@/utils/error'
 
 interface Props {
@@ -17,6 +17,12 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits(['removed'])
 
 const show = defineModel({ default: false })
+
+const subject = computed(() => ({
+  label: props.domain,
+  description: props.siteName,
+  icon: 'lucide-globe-lock',
+}))
 
 const error = ref('')
 const removing = ref(false)
@@ -45,20 +51,16 @@ const confirmRemove = async () => {
 </script>
 
 <template>
-  <Dialog v-model="show" title="Remove domain" size="md">
-    <p class="text-ink-gray-7 text-p-base">
-      Remove <span class="font-semibold text-ink-gray-8 break-all">{{ domain }}</span> from this
-      site? It will stop serving this domain.
-    </p>
-
-    <ErrorMessage v-if="error" :message="error" class="mt-2" />
-    <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button variant="outline" @click="show = false">Cancel</Button>
-        <Button variant="solid" theme="red" :loading="removing" @click="confirmRemove"
-          >Remove</Button
-        >
-      </div>
-    </template>
-  </Dialog>
+  <ActionDialog
+    v-model:open="show"
+    title="Remove domain"
+    :subject="subject"
+    :error="error"
+    confirm-label="Remove domain"
+    confirm-theme="red"
+    :loading="removing"
+    @confirm="confirmRemove"
+  >
+    <p class="text-p-base text-ink-gray-6">The site stops serving this domain.</p>
+  </ActionDialog>
 </template>

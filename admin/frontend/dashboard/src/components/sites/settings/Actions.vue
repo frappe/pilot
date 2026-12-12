@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { Button, Dialog, ErrorMessage, TextInput } from 'frappe-ui'
+import { Button, ErrorMessage, TextInput } from 'frappe-ui'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-
-import SettingsCard from '@/components/sites/settings/SettingsCard.vue'
-
 import { apiErrorMessage } from '@/api/client'
 import { sitesApi } from '@/api/sites'
+import ActionDialog from '@/components/common/ActionDialog.vue'
+import SettingsCard from '@/components/sites/settings/SettingsCard.vue'
 import { useSite } from '@/composables/sites/useSite'
 import { errorMessage } from '@/utils/error'
 import { openTaskDetailPage } from '@/utils/taskRoute'
@@ -157,7 +156,7 @@ const rows = computed(() => Actions.filter((row) => row.condition()))
       :key="row.key"
       class="flex justify-between items-center gap-x-2.5 py-4"
     >
-      <div class="flex flex-col gap-1">
+      <div class="flex flex-col gap-0.5">
         <p class="font-medium text-ink-gray-8">{{ row.label }}</p>
         <p class="text-ink-gray-6 text-p-sm">{{ row.description }}</p>
       </div>
@@ -171,38 +170,22 @@ const rows = computed(() => Actions.filter((row) => row.condition()))
   </SettingsCard>
 
   <!-- Let's Encrypt email dialog -->
-  <Dialog v-model="showSslEmail" title="Enable SSL" size="md">
-    <p class="text-ink-gray-7 text-p-base">
-      A Let's Encrypt email is required to issue and renew certificates.
-    </p>
-
+  <ActionDialog
+    v-model:open="showSslEmail"
+    title="Enable SSL"
+    :error="sslEmailError"
+    confirm-label="Enable SSL"
+    :loading="sslLoading"
+    :disabled="!sslEmail"
+    @confirm="enableSsl(sslEmail)"
+  >
     <TextInput
       v-model="sslEmail"
       type="email"
+      label="Let's Encrypt email"
+      description="Used to issue and renew certificates."
       placeholder="you@example.com"
-      class="mt-4 w-full"
       @keydown.enter="enableSsl(sslEmail)"
-    >
-      <template #label>
-        <span class="text-base">Let's Encrypt email</span>
-      </template>
-    </TextInput>
-
-    <ErrorMessage v-if="sslEmailError" :message="sslEmailError" class="mt-2" />
-
-    <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button variant="outline" @click="showSslEmail = false">Cancel</Button>
-
-        <Button
-          variant="solid"
-          :loading="sslLoading"
-          :disabled="!sslEmail"
-          @click="enableSsl(sslEmail)"
-        >
-          Enable SSL
-        </Button>
-      </div>
-    </template>
-  </Dialog>
+    />
+  </ActionDialog>
 </template>

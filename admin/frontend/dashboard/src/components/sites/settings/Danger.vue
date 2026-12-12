@@ -2,13 +2,11 @@
 import { Button, Checkbox, TextInput } from 'frappe-ui'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-
+import { apiErrorMessage } from '@/api/client'
+import { sitesApi } from '@/api/sites'
 import ActionDialog from '@/components/common/ActionDialog.vue'
 import RestoreSiteDialog from '@/components/sites/RestoreSiteDialog.vue'
 import SettingsCard from '@/components/sites/settings/SettingsCard.vue'
-
-import { apiErrorMessage } from '@/api/client'
-import { sitesApi } from '@/api/sites'
 import { errorMessage } from '@/utils/error'
 import { openTaskDetailPage } from '@/utils/taskRoute'
 
@@ -199,7 +197,7 @@ const confirmDrop = async () => {
       :key="d.key"
       class="flex justify-between items-center gap-x-2.5 py-4"
     >
-      <div class="flex flex-col gap-1 min-w-0">
+      <div class="flex flex-col gap-0.5 min-w-0">
         <p class="font-medium text-ink-gray-8">{{ d.label }}</p>
 
         <p class="text-ink-gray-6 text-p-sm line-clamp-2 sm:line-clamp-none">
@@ -229,39 +227,30 @@ const confirmDrop = async () => {
 
   <ActionDialog
     v-model:open="showRename"
-    title="Rename Site"
+    title="Rename site"
     :error="renameError"
     confirm-label="Rename"
     :loading="renaming"
     :disabled="!newName.trim() || newName.trim() === siteName"
     @confirm="confirmRename"
   >
-    <p class="text-ink-gray-6 text-p-sm">
-      The site will be offline for a moment while it is renamed.
-    </p>
+    <TextInput
+      v-model="newName"
+      label="New name"
+      description="The site goes offline for a moment while it renames."
+      placeholder="prod.example.com"
+    />
 
-    <div>
-      <TextInput v-model="newName" placeholder="prod.example.com" class="w-full">
-        <template #label>
-          <span class="text-base">New name</span>
-        </template>
-      </TextInput>
-
-      <Checkbox
-        v-model="keepOldHostname"
-        class="mt-3"
-        :label="`Keep ${siteName} working as well`"
-      />
-    </div>
+    <Checkbox v-model="keepOldHostname" :label="`Keep ${siteName} working as well`" />
   </ActionDialog>
 
   <ActionDialog
     v-model:open="showReset"
-    title="Reset Site"
+    title="Reset site"
     :subject="siteSubject"
     :warning="{
       title: `This can't be undone.`,
-      message: `Every record on ${siteName} is wiped and the database goes back to a fresh install. Installed apps stay.`,
+      message: 'Every record is wiped back to a fresh install. Installed apps stay.',
     }"
     :error="resetError"
     confirm-label="Reset site"
@@ -271,21 +260,22 @@ const confirmDrop = async () => {
     @confirm="confirmReset"
   >
     <template #after-warning>
-      <TextInput v-model="confirmName" :placeholder="siteName" class="w-full">
-        <template #label>
-          <span class="text-base">Type the site name to confirm</span>
-        </template>
-      </TextInput>
+      <TextInput
+        v-model="confirmName"
+        :placeholder="siteName"
+        label="Type the site name to confirm"
+        class="w-full"
+      />
     </template>
   </ActionDialog>
 
   <ActionDialog
     v-model:open="showDrop"
-    title="Drop Site"
+    title="Drop site"
     :subject="siteSubject"
     :warning="{
       title: `This can't be undone.`,
-      message: `The database and every file belonging to ${siteName} will be deleted. Existing backups are kept for 30 days.`,
+      message: 'The database and all files go. Existing backups are kept for 30 days.',
     }"
     :error="dropError"
     confirm-label="Drop site"
@@ -295,11 +285,12 @@ const confirmDrop = async () => {
     @confirm="confirmDrop"
   >
     <template #after-warning>
-      <TextInput v-model="confirmName" :placeholder="siteName" class="w-full">
-        <template #label>
-          <span class="text-base">Type the site name to confirm</span>
-        </template>
-      </TextInput>
+      <TextInput
+        v-model="confirmName"
+        :placeholder="siteName"
+        label="Type the site name to confirm"
+        class="w-full"
+      />
 
       <Checkbox v-model="takeBackup" label="Take a backup before dropping" />
     </template>

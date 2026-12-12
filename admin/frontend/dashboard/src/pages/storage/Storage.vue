@@ -205,7 +205,7 @@ const segments = computed(() => {
     },
     {
       key: 'sites',
-      icon: 'lucide-pilot-site',
+      icon: 'lucide-globe',
       label: 'Sites',
       note: 'Databases and files',
       bytes: sitesBytes,
@@ -620,7 +620,7 @@ onMounted(() => {
     <div class="flex-1 grid md:grid-cols-2 xl:grid-cols-3 border border-outline-gray-1.5 rounded-6">
       <section class="flex flex-col gap-2 md:border-r border-outline-gray-1.5 p-5">
         <span class="flex items-center gap-2">
-          <span class="size-4 text-ink-gray-5 lucide-pilot-site" />
+          <span class="size-4 text-ink-gray-5 lucide-globe" />
           <span class="text-ink-gray-8 text-base-medium">Sites</span>
           <span class="text-ink-gray-5 text-sm">{{ sites.length }}</span>
           <Badge :label="formatBytes(sitesBytes)" class="-my-0.5 ml-auto tabular-nums" />
@@ -762,7 +762,7 @@ onMounted(() => {
             >
               <span
                 class="size-4 text-ink-gray-4 shrink-0"
-                :class="row.site ? 'lucide-pilot-site' : 'lucide-database'"
+                :class="row.site ? 'lucide-globe' : 'lucide-database'"
               />
               <span
                 class="transition-colors duration-150"

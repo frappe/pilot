@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import { Radio, RadioGroup } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { apiErrorMessage } from '@/api/client'
 import { sitesApi } from '@/api/sites'
 import ActionDialog from '@/components/common/ActionDialog.vue'
-import SiteRow from '@/components/sites/SiteRow.vue'
 import type { SiteResource } from '@/types/sites'
 import { errorMessage } from '@/utils/error'
 import { openTaskDetailPage } from '@/utils/taskRoute'
@@ -63,18 +63,24 @@ const uninstallWarning = computed(() =>
       },
 )
 
+const title = computed(() => {
+  if (!props.siteName) return `Uninstall ${appLabel.value}`
+
+  return `${props.canDisable ? 'Remove' : 'Uninstall'} ${appLabel.value}`
+})
+
 const options = computed(() => [
   {
     value: 'disable',
     label: 'Disable',
     icon: 'lucide-circle-slash',
-    description: `${appLabel.value} stops working on the site. Its doctypes and records stay, so installing it again brings the data back.`,
+    description: 'Data stays. Installing again brings it back.',
   },
   {
     value: 'uninstall',
     label: 'Uninstall',
     icon: 'lucide-trash-2',
-    description: `${appLabel.value} stops working, and every doctype it owns is dropped with its records. This can't be undone.`,
+    description: `Drops every doctype and its records. Can't be undone.`,
   },
 ])
 
@@ -118,8 +124,7 @@ const uninstallApp = async () => {
 <template>
   <ActionDialog
     v-model:open="open"
-    :title="siteName ? (canDisable ? 'Remove App' : 'Uninstall App') : `Uninstall ${appLabel} from`"
-    :subject="siteName ? { name: app?.name, label: appLabel, badge: app?.label, description: app?.description, logo: app?.logo_url } : null"
+    :title="title"
     :warning="canDisable ? null : uninstallWarning"
     :error="error"
     :confirm-label="mode === 'disable' ? 'Disable' : 'Uninstall'"
@@ -128,33 +133,19 @@ const uninstallApp = async () => {
     :disabled="!targetSite"
     @confirm="confirmRemoval"
   >
-    <div v-if="!siteName" class="gap-1.5 grid max-h-80 overflow-y-auto">
-      <SiteRow
-        v-for="site in sitesWithApp"
-        :key="site.name"
-        :label="site.name"
-        :selected="selectedSite === site.name"
-        @click="selectedSite = site.name"
-      />
-    </div>
+    <RadioGroup v-if="!siteName" v-model="selectedSite" label="From site" padded size="md">
+      <Radio v-for="site in sitesWithApp" :key="site.name" :value="site.name" :label="site.name" />
+    </RadioGroup>
 
-    <div v-if="canDisable" class="gap-1.5 grid">
-      <button
+    <RadioGroup v-if="canDisable" v-model="mode" padded size="sm" class="-mx-3 -mt-2">
+      <Radio
         v-for="option in options"
         :key="option.value"
-        type="button"
-        class="flex items-start gap-2.5 p-2.5 rounded-4 text-left transition duration-150 ease-[var(--ease-out)] active:scale-[0.98]"
-        :class="mode === option.value ? 'bg-surface-gray-3' : 'hover:bg-surface-gray-2'"
-        @click="mode = option.value"
-      >
-        <span class="mt-0.5 size-4 text-ink-gray-6 shrink-0" :class="option.icon" />
-        <span class="min-w-0">
-          <span class="block text-ink-gray-8">{{ option.label }}</span>
-          <span class="block mt-0.5 text-ink-gray-5 text-p-sm leading-5"
-            >{{ option.description }}</span
-          >
-        </span>
-      </button>
-    </div>
+        :value="option.value"
+        :label="option.label"
+        :description="option.description"
+        class="px-3 py-2"
+      />
+    </RadioGroup>
   </ActionDialog>
 </template>

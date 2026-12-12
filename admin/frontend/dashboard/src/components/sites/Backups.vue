@@ -1,17 +1,9 @@
 <script setup lang="ts">
-import {
-  Alert,
-  Badge,
-  Button,
-  Dialog,
-  Dropdown,
-  type DropdownItem,
-  ErrorMessage,
-  Select,
-} from 'frappe-ui'
+import { Alert, Badge, Button, Dropdown, type DropdownItem, ErrorMessage, Select } from 'frappe-ui'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import ActionDialog from '@/components/common/ActionDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ListSkeleton from '@/components/common/ListSkeleton.vue'
 import Table from '@/components/common/Table.vue'
@@ -203,6 +195,16 @@ const restoreTarget = ref<Backup | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
 
+const deleteSubject = computed(() => {
+  const set = deleteTarget.value
+
+  return {
+    label: set ? fmtDateTime(set.created_at) : '',
+    description: set ? `Database ${fmtSize(fileOf(set, 'database')?.size_bytes)}` : '',
+    icon: 'lucide-archive',
+  }
+})
+
 const confirmDelete = async () => {
   if (!deleteTarget.value) return
 
@@ -317,25 +319,18 @@ onMounted(() => {
     </div>
   </template>
 
-  <Dialog v-model="showDelete" title="Delete Backup" size="sm">
-    <p class="text-ink-gray-7 text-p-base">
-      Delete the backup from
-      <strong>{{ deleteTarget ? fmtDateTime(deleteTarget.created_at) : '' }}</strong>? This cannot
-      be undone.
-    </p>
-
-    <ErrorMessage v-if="deleteError" :message="deleteError" class="mt-2" />
-
-    <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button variant="ghost" @click="showDelete = false">Cancel</Button>
-
-        <Button variant="solid" theme="red" :loading="deleting" @click="confirmDelete">
-          Delete
-        </Button>
-      </div>
-    </template>
-  </Dialog>
+  <ActionDialog
+    v-model:open="showDelete"
+    title="Delete backup"
+    :subject="deleteSubject"
+    :error="deleteError"
+    confirm-label="Delete backup"
+    confirm-theme="red"
+    :loading="deleting"
+    @confirm="confirmDelete"
+  >
+    <p class="text-p-base text-ink-gray-6">It can't be restored after this.</p>
+  </ActionDialog>
 
   <RestoreBackupDialog v-model:open="showRestore" :site-name="siteName" :backup="restoreTarget" />
 </template>

@@ -1,13 +1,14 @@
 <script setup lang="ts">
+import { Combobox, Select, Textarea, TextInput } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
-import { Button, Combobox, Dialog, ErrorMessage, Select, Textarea, TextInput } from 'frappe-ui'
 
+import ActionDialog from '@/components/common/ActionDialog.vue'
 import { errorMessage } from '@/utils/error'
 import {
-  castConfigValue,
   CONFIG_TYPES,
   type ConfigKey,
   type ConfigType,
+  castConfigValue,
   formatConfigValue,
   inferConfigType,
   SECRET_MASK,
@@ -52,6 +53,15 @@ const inputType = computed(() => {
   if (type.value === 'Number') return 'number'
   return type.value === 'Password' ? 'password' : 'text'
 })
+
+const valueHint = computed(() =>
+  [
+    known.value?.description,
+    type.value === 'Password' && 'Write-only. The saved value is never shown.',
+  ]
+    .filter(Boolean)
+    .join(' '),
+)
 
 const keyOptions = computed(() => [
   ...KNOWN_KEYS.filter(
@@ -114,68 +124,69 @@ const submit = async () => {
 </script>
 
 <template>
-  <Dialog v-model="open" :title="isNew ? 'Add config' : `Edit ${known?.title ?? editKey}`" size="xl">
-    <div class="space-y-4">
-      <Combobox
-        v-if="isNew"
-        label="Config name"
-        :options="keyOptions"
-        :model-value="choice"
-        placeholder="Search config keys…"
-        @update:model-value="choose"
+  <ActionDialog
+    v-model:open="open"
+    :title="isNew ? 'Add config' : `Edit ${known?.title ?? editKey}`"
+    size="xl"
+    :error="error"
+    confirm-label="Save"
+    :loading="saving"
+    :disabled="!choice"
+    @confirm="submit"
+  >
+    <Combobox
+      v-if="isNew"
+      label="Config name"
+      :options="keyOptions"
+      :model-value="choice"
+      placeholder="Search config keys…"
+      @update:model-value="choose"
+    />
+
+    <template v-if="choice">
+      <TextInput
+        label="Key"
+        v-model="key"
+        placeholder="config_key"
+        :disabled="choice !== CUSTOM_KEY || !isNew"
       />
 
-      <template v-if="choice">
-        <TextInput
-          label="Key"
-          v-model="key"
-          placeholder="config_key"
-          :disabled="choice !== CUSTOM_KEY || !isNew"
-          class="w-full"
-        />
-        <Select
-          label="Type"
-          :model-value="type"
-          :options="isTypeFixed ? TYPE_OPTIONS : CUSTOM_TYPE_OPTIONS"
-          :disabled="isTypeFixed"
-          @update:model-value="(selected) => (customType = selected as ConfigType)"
-        />
-        <Select
-          v-if="type === 'Boolean'"
-          label="Value"
-          v-model="value"
-          :options="BOOLEAN_OPTIONS"
-          placeholder="Choose a value"
-        />
-        <Textarea
-          v-else-if="type === 'JSON'"
-          label="Value"
-          v-model="value"
-          :rows="4"
-          placeholder='{"key": "value"}'
-        />
-        <TextInput
-          v-else
-          label="Value"
-          v-model="value"
-          :type="inputType"
-          :placeholder="type === 'Password' ? 'Enter a new value' : ''"
-          class="w-full"
-        />
-        <p v-if="known?.description" class="text-ink-gray-5 text-p-sm">{{ known.description }}</p>
-        <p v-if="type === 'Password'" class="text-ink-gray-5 text-p-sm">
-          Write-only: the saved value is never shown.
-        </p>
-      </template>
+      <Select
+        side="bottom"
+        label="Type"
+        :model-value="type"
+        :options="isTypeFixed ? TYPE_OPTIONS : CUSTOM_TYPE_OPTIONS"
+        :disabled="isTypeFixed"
+        @update:model-value="(selected) => (customType = selected as ConfigType)"
+      />
 
-      <ErrorMessage v-if="error" :message="error" />
-    </div>
+      <Select
+        v-if="type === 'Boolean'"
+        side="bottom"
+        label="Value"
+        :description="valueHint"
+        v-model="value"
+        :options="BOOLEAN_OPTIONS"
+        placeholder="Choose a value"
+      />
 
-    <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button variant="ghost" @click="open = false">Cancel</Button>
-        <Button variant="solid" :loading="saving" :disabled="!choice" @click="submit">Save</Button>
-      </div>
+      <Textarea
+        v-else-if="type === 'JSON'"
+        label="Value"
+        :description="valueHint"
+        v-model="value"
+        :rows="4"
+        placeholder='{"key": "value"}'
+      />
+
+      <TextInput
+        v-else
+        label="Value"
+        :description="valueHint"
+        v-model="value"
+        :type="inputType"
+        :placeholder="type === 'Password' ? 'Enter a new value' : ''"
+      />
     </template>
-  </Dialog>
+  </ActionDialog>
 </template>

@@ -154,7 +154,7 @@ onUnmounted(() => {
 <template>
   <section class="flex flex-col gap-3">
     <header class="flex items-center gap-2 h-7">
-      <span class="size-4 text-ink-gray-5 lucide-globe" />
+      <span class="size-4 text-ink-gray-5 lucide-globe-lock" />
       <h2 class="text-base-medium text-ink-gray-8">Domains</h2>
       <span class="text-ink-gray-5 text-sm">{{ domainRows.length }}</span>
 
