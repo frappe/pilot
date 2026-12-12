@@ -342,7 +342,7 @@ def _publish(entry: dict | None) -> None:
     publish([entry] if entry else [])
 
 
-def test_app_has_marketplace_update_false_when_advertised_commit_is_checked_out(
+def test_app_has_update_false_when_advertised_commit_is_checked_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app_on_branch(tmp_path, "https://github.com/frappe/myapp")
@@ -355,10 +355,10 @@ def test_app_has_marketplace_update_false_when_advertised_commit_is_checked_out(
 
     _publish(entry)
 
-    assert app.has_marketplace_update() is False
+    assert app.has_update is False
 
 
-def test_app_has_marketplace_update_false_when_advertised_commit_is_unrelated(
+def test_app_has_update_false_when_advertised_commit_is_unrelated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A commit git cannot fetch or relate to HEAD is not proof of an update."""
@@ -372,7 +372,7 @@ def test_app_has_marketplace_update_false_when_advertised_commit_is_unrelated(
 
     _publish(entry)
 
-    assert app.has_marketplace_update() is False
+    assert app.has_update is False
 
 
 def _shallow_app(tmp_path: Path) -> tuple[App, Path, list[str]]:
@@ -545,7 +545,7 @@ def _app_on_branch(tmp_path: Path, repo: str, branch: str = "main") -> App:
     return app
 
 
-def test_app_has_marketplace_update_falls_back_to_branch_tip_on_repo_mismatch(
+def test_app_has_update_falls_back_to_branch_tip_on_repo_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A fork with a different repo URL isn't the marketplace's app; detection
@@ -560,10 +560,10 @@ def test_app_has_marketplace_update_falls_back_to_branch_tip_on_repo_mismatch(
 
     _publish(entry)
 
-    assert app.has_marketplace_update() is True
+    assert app.has_update is True
 
 
-def test_app_has_marketplace_update_false_when_branch_tip_matches(
+def test_app_has_update_false_when_branch_tip_matches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _app_on_branch(tmp_path, "https://github.com/frappe/myapp")
@@ -572,7 +572,7 @@ def test_app_has_marketplace_update_false_when_branch_tip_matches(
     )
     _publish(None)
 
-    assert app.has_marketplace_update() is False
+    assert app.has_update is False
 
 
 def test_app_update_target_offers_a_release_ahead_of_head(
@@ -609,7 +609,7 @@ def test_app_update_target_ignores_a_release_behind_head(
     _publish(entry)
 
     assert app.update_target() is None
-    assert app.has_marketplace_update() is False
+    assert app.has_update is False
 
 
 def test_app_update_target_ignores_a_newer_release_on_another_branch(
