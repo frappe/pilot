@@ -365,7 +365,7 @@ def test_admin_proxy_port_under_systemd(tmp_path: Path) -> None:
 
 
 def test_admin_proxy_port_under_supervisor(tmp_path: Path) -> None:
-    """Supervisor runs the same admin gunicorn config, bound to the internal port."""
+    """Under supervisor the Admin also serves on the internal port."""
     data = copy.deepcopy(_ADMIN_DATA)
     data["production"]["process_manager"] = "supervisor"
     config = _renderer(tmp_path, data).generate_bench_config([], admin_ssl=False)

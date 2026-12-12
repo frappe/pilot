@@ -81,7 +81,7 @@ class AdminConfig:
 
     @property
     def internal_port(self) -> int:
-        """Localhost-only Gunicorn port behind nginx."""
+        """Localhost-only port behind nginx, where the bench's Pilot daemon serves the Admin."""
         return self.port + 1
 
     @property

@@ -12,7 +12,6 @@ from pilot.exceptions import BenchError
 from pilot.internal.command import run_command
 from pilot.managers.cron import CronManager
 from pilot.managers.environment import AdminEnvManager
-from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.processes.base import (
     ManagedProcessManager,
     ServiceRenderer,
@@ -190,7 +189,6 @@ class SupervisorProcessManager(ManagedProcessManager):
         AdminEnvManager(Server().root).ensure()
         self._ensure_redis_config()
         self._ensure_gunicorn_config()
-        GunicornManager(self.bench).generate_admin_config()
         self.supervisor_dir.mkdir(parents=True, exist_ok=True)
         self.supervisor_include_dir.mkdir(parents=True, exist_ok=True)
         self.supervisor_conf_path.write_text(self.get_config_text())

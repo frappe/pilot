@@ -219,7 +219,6 @@ def test_setup_monitoring_runs_privileged_setup_at_provision_time(tmp_path: Path
     cmd = ProductionSetup(bench)
 
     called = []
-    monkeypatch.setattr(MonitorConfigurator, "install", lambda self: None)
     monkeypatch.setattr(SiteStorageConfigurator, "install", lambda self: None)
     monkeypatch.setattr(MonitorConfigurator, "setup", lambda self: called.append("monitor"))
     monkeypatch.setattr(UptimeMonitorConfigurator, "setup", lambda self: called.append("uptime"))
@@ -245,7 +244,6 @@ def test_setup_monitoring_runs_without_psutil(tmp_path: Path, monkeypatch) -> No
     cmd = ProductionSetup(bench)
 
     monkeypatch.setattr(SiteStorageConfigurator, "install", lambda self: None)
-    monkeypatch.setattr(MonitorConfigurator, "install", lambda self: None)
     for configurator in (MonitorConfigurator, UptimeMonitorConfigurator):
         monkeypatch.setattr(configurator, "setup", lambda self: None)
 

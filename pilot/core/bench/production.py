@@ -77,6 +77,7 @@ class BenchProduction:
         self.bench.ensure_no_sites()
         if not self.bench.config.production.enabled:
             self._ensure_dev_bench_stopped()
+            self._remove_setup_wizard_admin()
         self.remove_production(on_progress)
         self._release_admin_domain()
 
@@ -96,6 +97,13 @@ class BenchProduction:
         if manager.is_running() or manager.is_admin_running():
             name = self.bench.config.name
             raise BenchError(f"Bench '{name}' is running. Stop it with 'pilot -b {name} stop', then retry.")
+
+    def _remove_setup_wizard_admin(self) -> None:
+        """A bench in the setup wizard of a production host runs its Admin under the process manager.
+        That Admin is a Pilot daemon, which would outlive its deleted bench."""
+        process_manager = self.bench.config.production.process_manager
+        if process_manager:
+            self._remove_process_manager(process_manager)
 
     def setup_nginx(self, on_progress: Callable[[str], None]) -> None:
         """Write, install and reload the nginx config."""

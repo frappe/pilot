@@ -346,3 +346,115 @@ def test_systemd_restart_waits_for_the_default_stop_timeout(bench):
     with patch.object(systemd_module, "run_command") as run:
         manager.restart_processes([workers])
     assert run.call_args.kwargs["timeout"] == 210
+
+
+def test_removing_a_bench_leaves_the_units_of_a_bench_named_after_it_alone(tmp_path: Path) -> None:
+    """systemd's `lab-*` glob also lists the units of bench `lab-2`."""
+    unit_dir = tmp_path / "user_units"
+    unit_dir.mkdir()
+    benches = {}
+    for name in ("lab", "lab-2"):
+        benches[name] = make_bench(tmp_path / name)
+        benches[name].config.name = name
+    for name, unit in (
+        ("lab", "lab-admin.service"),
+        ("lab-2", "lab-2-admin.service"),
+        ("lab-2", "lab-2-web.socket"),
+    ):
+        services = SystemdProcessManager(benches[name]).systemd_conf_dir
+        services.mkdir(parents=True, exist_ok=True)
+        (services / unit).write_text("")
+        (unit_dir / unit).symlink_to(services / unit)
+    listed = ["lab-admin.service", "lab-old.service", "lab-2-admin.service", "lab-2-web.socket"]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[2:])
+        return subprocess.CompletedProcess(
+            argv, 0, stdout="".join(f"{unit} loaded active running x\n" for unit in listed)
+        )
+
+    with (
+        patch("pilot.managers.systemd_user.user_unit_dir", return_value=unit_dir),
+        patch.object(systemd_module.subprocess, "run", side_effect=run),
+    ):
+        SystemdProcessManager(benches["lab"]).remove_units()
+
+    stopped = {call[1] for call in calls if call[0] == "stop"}
+    assert stopped == {"lab.target", "lab-admin.service", "lab-old.service"}
+    assert not any("lab-2" in argument for call in calls for argument in call)
+    assert sorted(path.name for path in unit_dir.iterdir()) == ["lab-2-admin.service", "lab-2-web.socket"]
+
+
+def _fake_systemctl(active: set[str], calls: list[list[str]]):
+    """A `systemctl --user` whose is-active succeeds for the units in `active`."""
+
+    def run(argv, **kwargs):
+        calls.append(argv[2:])
+        is_down = argv[2] == "is-active" and argv[3] not in active
+        return subprocess.CompletedProcess(argv, 3 if is_down else 0, stdout="")
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("active", "expected"),
+    [
+        ({"test-bench.target", "test-bench-admin.service"}, SystemdProcessManager),
+        ({"test-bench-admin.socket"}, SystemdProcessManager),
+        (set(), ProcessManager),
+    ],
+    ids=["running", "admin only", "stopped"],
+)
+def test_a_setup_wizard_bench_runs_under_the_manager_of_its_admin(bench, active, expected) -> None:
+    bench.config.production.enabled = False
+    bench.config.production.process_manager = "systemd"
+    with patch.object(systemd_module.subprocess, "run", side_effect=_fake_systemctl(active, [])):
+        assert type(ProcessManager.detect_admin_manager(bench)) is expected
+
+
+def test_a_supervisor_admin_alone_names_its_manager(bench) -> None:
+    bench.config.production.enabled = False
+    manager = SupervisorProcessManager(bench)
+    manager.supervisor_dir.mkdir(parents=True)
+    manager.supervisor_conf_path.write_text("")
+    status = {"test-bench-admin:*": "test-bench-admin  RUNNING  pid 1, uptime 0:01:00\n"}
+
+    def run(argv, **kwargs):
+        """systemctl reports every unit inactive; supervisorctl runs only the admin group."""
+        if argv[0] == "systemctl":
+            return subprocess.CompletedProcess(argv, 3)
+        return subprocess.CompletedProcess(argv, 0, stdout=status.get(argv[-1], ""))
+
+    with (
+        patch.object(SupervisorProcessManager, "is_alive", return_value=True),
+        patch.object(supervisor_module.subprocess, "run", side_effect=run),
+    ):
+        assert type(ProcessManager.detect_admin_manager(bench)) is SupervisorProcessManager
+
+
+def test_a_host_without_systemctl_or_supervisord_falls_back_to_the_bench_setting(bench) -> None:
+    bench.config.production.enabled = False
+    with patch.object(systemd_module.subprocess, "run", side_effect=FileNotFoundError("systemctl")):
+        assert type(ProcessManager.detect_admin_manager(bench)) is ProcessManager
+
+
+def test_stop_stops_the_admin_of_a_setup_wizard_bench(bench) -> None:
+    bench.config.production.enabled = False
+    bench.config.production.process_manager = "systemd"
+    calls: list[list[str]] = []
+    with (
+        patch.object(
+            systemd_module.subprocess, "run", side_effect=_fake_systemctl({"test-bench-admin.service"}, calls)
+        ),
+        patch.object(
+            systemd_module, "run_command", side_effect=lambda argv, **kwargs: calls.append(argv[2:])
+        ),
+    ):
+        bench.stop(lambda message: None)
+
+    assert [call for call in calls if call[0] == "stop"] == [
+        ["stop", "test-bench.target"],
+        ["stop", "test-bench-admin.socket"],
+        ["stop", "test-bench-admin.service"],
+    ]
