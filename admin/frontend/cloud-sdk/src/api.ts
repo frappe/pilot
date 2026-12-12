@@ -1,5 +1,5 @@
 import { call } from './request.ts'
-import type { AccountLinks, Analytics, Backups, BillingProfile, BillingSummary, CloudContext, DnsRecord, DnsRecords, Domains, Invoice, InvoicePdf, Marketplace, PaymentCheckout, PaymentGateway, PaymentMethodSetup, PaymentStatus, PlanChange, PlanOptions, SiteConfiguration, Storage, TaskStatus, TaskSubmission, Uptime } from './types.ts'
+import type { AccountLinks, Analytics, Backups, BillingProfile, BillingSummary, CloudContext, DnsRecord, DnsRecords, Domains, Invoice, InvoicePdf, ManagedBilling, Marketplace, PaymentCheckout, PaymentGateway, PaymentMethodSetup, PaymentStatus, PlanChange, PlanOptions, SiteConfiguration, Storage, TaskStatus, TaskSubmission, Uptime } from './types.ts'
 
 export { CloudSettingsError, isMigrationConflict, isNotConnectedToCentral } from './request.ts'
 export type * from './types.ts'
@@ -9,7 +9,7 @@ export const getContext = () => call<CloudContext>('get_context', {}, 'GET')
 
 export const getAccountUrl = () => call<AccountLinks>('get_account_url', {}, 'GET')
 
-export const getBilling = () => call<BillingSummary>('get_billing', {}, 'GET')
+export const getBilling = () => call<BillingSummary | ManagedBilling>('get_billing', {}, 'GET')
 
 export interface PlanFilters {
   provider?: string

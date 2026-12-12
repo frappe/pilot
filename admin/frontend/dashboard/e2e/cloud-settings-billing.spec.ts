@@ -101,6 +101,19 @@ test('an active trial shows the days left above the plan, with one primary actio
   await expect(page.getByText(/sleeps/)).toHaveCount(0)
 })
 
+test('a site whose billing another team manages names that team and loads nothing else', async ({ page }) => {
+  const calls = await openBilling(page, {
+    get_billing: () => ({ message: { managed_by: 'Acme Partners' } }),
+    get_account_url: accountLinks,
+  })
+
+  await expect(page.getByText('Acme Partners manages billing for this site')).toBeVisible()
+  await expect(page.getByText('Your plan, payments and invoices are handled by Acme Partners. Contact them to make a change.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Change plan' })).toHaveCount(0)
+  expect(calls.map((call) => call.method)).not.toContain('reconcile_payment_setup')
+  expect(calls.map((call) => call.method)).not.toContain('get_invoices')
+})
+
 test('an ended trial names the deletion date', async ({ page }) => {
   await openBilling(page, { get_billing: () => ({ message: billing({ onTrial: 'Ended' }) }), get_account_url: accountLinks })
 
