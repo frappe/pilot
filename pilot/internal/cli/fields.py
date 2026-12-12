@@ -100,9 +100,12 @@ def argument_kwargs(arg_field: ArgField, base_hint: Any) -> dict[str, Any]:
 
 
 def update_list_kwargs(kwargs: dict[str, Any], arg_field: ArgField, base_hint: Any) -> None:
-    """Set nargs and the item type for a list field."""
+    """Set nargs or action and the item type for a list field."""
     (item_type,) = get_args(base_hint)
-    kwargs["nargs"] = "*" if arg_field.has_default else "+"
+    if arg_field.metadata.action == "append":
+        kwargs["action"] = "append"
+    else:
+        kwargs["nargs"] = "*" if arg_field.has_default else "+"
     if item_type is not str:
         kwargs["type"] = item_type
 

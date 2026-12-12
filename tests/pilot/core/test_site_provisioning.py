@@ -406,3 +406,55 @@ def test_skip_assets_refuses_a_production_bench(tmp_path: Path) -> None:
 
     with pytest.raises(BenchError, match="production bench"):
         _provisioner(tmp_path, skip_assets=True)
+
+
+@pytest.mark.parametrize("disable_scheduler", [True, False])
+def test_finish_applies_disable_scheduler_and_site_config(tmp_path: Path, disable_scheduler: bool) -> None:
+    data = {**_BASE_DATA, "production": {"enabled": False}}
+    bench = Bench(BenchConfig._from_dict(data), tmp_path)
+    site_dir = bench.sites_path / "ci.localhost"
+    site_dir.mkdir(parents=True)
+    config_path = site_dir / "site_config.json"
+    config_path.write_text(json.dumps({"db_name": "ci_db"}))
+    site = bench.site("ci.localhost")
+
+    provisioner = SiteProvisioner(
+        bench,
+        "ci.localhost",
+        [],
+        "admin",
+        skip_assets=True,
+        disable_scheduler=disable_scheduler,
+        site_config={"allow_tests": True, "throttle_user_limit": 1000},
+    )
+    with (
+        patch.object(provisioner, "install_apps"),
+        patch.object(provisioner, "write_pilot_communication_config"),
+        patch.object(provisioner, "add_to_hosts"),
+        patch.object(provisioner, "reload_nginx"),
+        patch.object(provisioner.bench, "write_common_site_config"),
+        patch.object(site, "enable_scheduler") as enable_scheduler,
+    ):
+        provisioner.finish(site, lambda _: None)
+
+    assert enable_scheduler.call_count == int(not disable_scheduler)
+    saved = json.loads(config_path.read_text())
+    assert saved["allow_tests"] is True
+    assert saved["throttle_user_limit"] == 1000
+    if disable_scheduler:
+        assert saved["pause_scheduler"] == 1
+    else:
+        assert "pause_scheduler" not in saved
+
+
+def test_provisioner_rejects_conflicting_scheduler_or_protected_site_config(tmp_path: Path) -> None:
+    from pilot.exceptions import BenchError
+
+    data = {**_BASE_DATA, "production": {"enabled": False}}
+    bench = Bench(BenchConfig._from_dict(data), tmp_path)
+    with pytest.raises(BenchError, match="Cannot combine --disable-scheduler"):
+        SiteProvisioner(
+            bench, "ci.localhost", [], "admin", disable_scheduler=True, site_config={"pause_scheduler": 0}
+        )
+    with pytest.raises(BenchError, match="managed by Pilot"):
+        SiteProvisioner(bench, "ci.localhost", [], "admin", site_config={"db_name": "evil"})

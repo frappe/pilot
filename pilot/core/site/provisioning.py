@@ -26,15 +26,29 @@ class SiteProvisioner:
         admin_password: str | None,
         db_type: str | None = None,
         skip_assets: bool = False,
+        *,
+        disable_scheduler: bool = False,
+        site_config: dict | None = None,
     ) -> None:
         if skip_assets and bench.config.production.enabled:
             raise BenchError("Cannot skip assets on a production bench.")
+        config = dict(site_config or {})
+        if config:
+            from pilot.core.site.config.file import SiteConfigFile
+
+            SiteConfigFile.validate_user_keys(config)
+        if disable_scheduler and "pause_scheduler" in config and config["pause_scheduler"] != 1:
+            raise BenchError(
+                "Cannot combine --disable-scheduler with pause_scheduler set to a non-paused value."
+            )
         self.bench = bench
         self.name = name
         self.apps = apps
         self.admin_password = admin_password
         self.db_type = db_type
         self.skip_assets = skip_assets
+        self.disable_scheduler = disable_scheduler
+        self.site_config = config
 
     def provision(self, on_progress: Callable[[str], None], *, schedule_backups: bool = True) -> "Site":
         """Create the site under its creation lock and return it."""
@@ -84,7 +98,13 @@ class SiteProvisioner:
         self.install_apps(site, on_progress)
         self.write_pilot_communication_config(site)
         self.bench.write_common_site_config()
-        site.enable_scheduler()
+        extra_config = dict(self.site_config)
+        if self.disable_scheduler:
+            extra_config["pause_scheduler"] = 1
+        else:
+            site.enable_scheduler()
+        if extra_config:
+            site.config_file.set_values(extra_config)
         if not self.skip_assets:
             self.build_missing_assets()
         self.add_to_hosts(site)
