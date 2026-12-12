@@ -57,6 +57,8 @@ Each workload unit sets `LimitNOFILE=65535`. A systemd user unit gets 1024
 descriptors by default, which is too few for a lite-mode bench process and for
 redis under load.
 
+Each workload unit also sets `OOMScoreAdjust=500`, above the 200 that a user unit, MariaDB's among them, gets by default. When the host runs out of memory, the kernel then kills a bench process, which restarts in seconds, before MariaDB, which would have to recover. A user unit cannot go below its manager's 100, so lowering MariaDB's instead would leave a smaller margin. The `protect_mariadb_from_oom_killer` patch rewrites the units of existing benches; a process takes the new value at its next start.
+
 Runtime commands:
 
 - `pilot start`
