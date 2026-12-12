@@ -118,7 +118,7 @@ const statusTheme = computed(() => {
           class="flex items-center gap-3 mt-auto pt-2 h-7 text-ink-gray-5 text-xs"
         >
           <span v-if="app.stars" class="flex items-center gap-1 shrink-0">
-            <span class="size-3 lucide-star" />
+            <span class="lucide-star size-3.5" aria-hidden="true" />
             {{ compactNumber.format(app.stars) }}
           </span>
 
