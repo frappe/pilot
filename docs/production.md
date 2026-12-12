@@ -95,6 +95,8 @@ On a sandboxed bench, nginx follows no symlinks below the bench (`disable_symlin
 
 Nginx config is rendered from bench and site state. Regenerate it with `pilot setup nginx` or `pilot setup config`.
 
+Every site vhost, serving alias and the Admin vhost compresses responses with gzip: HTML, JavaScript, CSS, JSON and SVG of 1024 bytes or more, also when the response comes from the app (`gzip_proxied any`). nginx always compresses `text/html` when gzip is on. These `server` blocks set `gzip on` themselves, so `gzip off` in the host `nginx.conf` does not turn it off for them. A redirecting alias sends only redirects, so it has no gzip settings.
+
 Pilot does not set `ssl_ecdh_curve`, so nginx uses the key exchange groups of its OpenSSL. With OpenSSL 3.5 or later (`nginx -V`), these include the post-quantum hybrid group `X25519MLKEM768`, and a TLS 1.3 client that supports it gets it with no configuration. An older OpenSSL does not know the group. Check a site with `openssl s_client -groups X25519MLKEM768 -tls1_3 -connect <domain>:443`, which prints `Negotiated TLS1.3 group: X25519MLKEM768`.
 
 All benches on a host share one nginx. A config change holds the host lock `benches/.nginx.lock` from its first write until `nginx -t` passes and nginx reloads, or until Pilot puts back the files that nginx rejected. Another bench's config change waits for the lock, so its `nginx -t` never sees untested files.

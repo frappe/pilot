@@ -126,6 +126,15 @@ def test_proxy_headers_and_error_pages_present(tmp_path: Path) -> None:
     assert "location ^~ /_errors/ {" in config
 
 
+def test_site_vhost_compresses_json_and_assets(tmp_path: Path) -> None:
+    config = _site_config(tmp_path, _BASE_SITE)
+    site_server = next(block for block in config.split("server {") if "location @previous_bundles" in block)
+
+    assert "gzip on;" in site_server
+    assert "gzip_proxied any;" in site_server
+    assert "gzip_types application/javascript text/javascript text/css application/json image/svg+xml;" in site_server
+
+
 def test_socketio_proxies_to_socketio_port(tmp_path: Path) -> None:
     data = copy.deepcopy(_BASE_DATA)
     data["bench"]["socketio_port"] = 9000
@@ -993,6 +1002,20 @@ def test_a_serving_alias_serves_static_files(tmp_path: Path) -> None:
     assert "location ^~ /_pilot/embed/cloud-settings/esm/chunks/ {" in alias_block
     assert f"root {tmp_path}/sites/{_PLACEHOLDER_SITE.name}/public;" in alias_block
     assert "return 301" not in alias_block
+
+
+def test_a_serving_alias_compresses_json_and_assets(tmp_path: Path) -> None:
+    config = _cloud_config(
+        tmp_path,
+        [(_PLACEHOLDER_SITE, False)],
+        hostname_mappings={_SITE_GLOB: _PLACEHOLDER_SITE.name},
+        redirect=False,
+    )
+
+    alias_block = _alias_block(config)
+    assert "gzip on;" in alias_block
+    assert "gzip_proxied any;" in alias_block
+    assert "application/json" in alias_block
 
 
 def test_a_serving_alias_serves_public_files_of_any_extension(tmp_path: Path) -> None:
