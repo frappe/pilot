@@ -196,6 +196,8 @@ class BenchInitializer:
 
     def _install_system_packages(self) -> None:
         """Install the system packages the bench needs."""
+        from pilot.core.bench.production import BenchProduction
+        from pilot.managers.database import PgBouncerManager
         from pilot.managers.environment import PythonEnvManager
         from pilot.managers.packages import get_package_manager
         from pilot.managers.redis import RedisManager
@@ -205,6 +207,10 @@ class BenchInitializer:
         # Provision only the configured database engine.
         if self.bench.config.db_type == "postgres":
             self._provision_or_verify(self._postgres_manager(), "PostgreSQL")
+            pgbouncer = PgBouncerManager(self.bench.config.postgres)
+            if self.bench.config.postgres.pgbouncer and not pgbouncer.has_port_change:
+                production = BenchProduction(self.bench)
+                pgbouncer.provision(production.get_pgbouncer_pool_size(production.postgres_benches))
         elif self.bench.config.db_type == "sqlite":
             pass
         else:

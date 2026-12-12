@@ -406,6 +406,7 @@ class Site:
         except CronError as error:
             on_progress(f"Could not remove the site's backup schedule: {error}")
         self._remove_from_bench_toml()
+        self.bench.resize_pgbouncer_pools(on_progress)
         self._release_domains(provider_domains)
         on_progress(f"\nSite '{self.config.name}' dropped.")
         NginxManager(self.bench).reload_for_site_change()

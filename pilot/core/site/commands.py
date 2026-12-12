@@ -181,12 +181,7 @@ class SiteCommands:
 
     def postgres_db_args(self) -> list[str]:
         """The new-site arguments for the PostgreSQL connection."""
-        postgres = self.site.bench.config.postgres
-        return [
-            "--db-type",
-            "postgres",
-            "--db-host",
-            postgres.host,
-            "--db-port",
-            str(postgres.port),
-        ]
+        from pilot.managers.database import PostgresManager
+
+        host, port = PostgresManager(self.site.bench.config.postgres).site_address
+        return ["--db-type", "postgres", "--db-host", host, "--db-port", str(port)]

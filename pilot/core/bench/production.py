@@ -97,6 +97,89 @@ class BenchProduction:
             name = self.bench.config.name
             raise BenchError(f"Bench '{name}' is running. Stop it with 'pilot -b {name} stop', then retry.")
 
+    def check_pgbouncer(self) -> None:
+        """Fail before setup stops anything when PgBouncer is on but cannot run here."""
+        from pilot.managers.database import PgBouncerManager
+
+        if self.bench.config.db_type == "postgres" and self.bench.config.postgres.pgbouncer:
+            PgBouncerManager(self.bench.config.postgres).check_can_run()
+
+    def setup_pgbouncer(self) -> list[str]:
+        """Start PgBouncer when `postgres.pgbouncer` is on, then point the sites at it or back at the server.
+        PgBouncer serves the whole host, so the sites of every PostgreSQL bench move with it. Turned off,
+        it is removed once the sites have moved. Return the sites whose login PgBouncer refused."""
+        if self.bench.config.db_type != "postgres":
+            return []
+        from pilot.core.bench.config_files import BenchConfigFiles
+        from pilot.managers.database import PgBouncerManager
+
+        manager = PgBouncerManager(self.bench.config.postgres)
+        if not self.bench.config.postgres.pgbouncer and not manager.is_provisioned():
+            return []
+        benches = self.postgres_benches
+        if self.bench.config.postgres.pgbouncer:
+            manager.provision(self.get_pgbouncer_pool_size(benches))
+        ports = manager.ports
+        refused = [
+            name for bench in benches for name in BenchConfigFiles(bench).set_postgres_site_addresses(ports)
+        ]
+        manager.forget_previous_ports()
+        if not self.bench.config.postgres.pgbouncer:
+            self.remove_pgbouncer(benches)
+        return refused
+
+    def remove_pgbouncer(self, benches: list["Bench"]) -> None:
+        """Make the web units require PostgreSQL again, so stopping PgBouncer does not stop them, then remove it."""
+        from pilot.managers.database import PgBouncerManager
+        from pilot.managers.processes.systemd import SystemdProcessManager
+
+        for bench in benches:
+            production = bench.config.production
+            if not production.enabled or production.process_manager != "systemd":
+                continue
+            manager = SystemdProcessManager(bench)
+            if manager.is_configured():
+                manager.write_config()
+                manager.reload_manager_config()
+        PgBouncerManager(self.bench.config.postgres).deprovision()
+
+    def resize_pgbouncer_pools(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
+        """Share PostgreSQL's connections again after a site is added or dropped. A failure keeps the old
+        pool size, so it does not fail, and roll back, the site task."""
+        if self.bench.config.db_type != "postgres":
+            return
+        from pilot.exceptions import BenchError
+        from pilot.managers.database import PgBouncerManager
+
+        manager = PgBouncerManager(self.bench.config.postgres)
+        if not manager.is_enabled:
+            return
+        if manager.has_port_change:
+            on_progress("PgBouncer keeps its pools until 'pilot setup production' moves it to its new port.")
+            return
+        try:
+            manager.provision(self.get_pgbouncer_pool_size(self.postgres_benches))
+        except BenchError as error:
+            on_progress(
+                f"Could not resize the PgBouncer pools ({error}). Run 'pilot setup production' to retry."
+            )
+
+    def get_pgbouncer_pool_size(self, benches: list["Bench"]) -> int:
+        """Each site's pool size, from the sites of every PostgreSQL bench PgBouncer serves."""
+        from pilot.managers.database import PgBouncerManager
+
+        site_count = sum(len(bench.sites()) for bench in benches)
+        return PgBouncerManager(self.bench.config.postgres).get_pool_size(site_count)
+
+    @property
+    def postgres_benches(self) -> list["Bench"]:
+        """This bench and every other PostgreSQL bench on the host."""
+        from pilot.core.bench import Bench
+        from pilot.core.server import Server
+
+        others = [Bench(path) for path in Server().bench_paths if path.resolve() != self.bench.path.resolve()]
+        return [self.bench, *(bench for bench in others if bench.config.db_type == "postgres")]
+
     def setup_nginx(self, on_progress: Callable[[str], None]) -> None:
         """Write, install and reload the nginx config."""
         from pilot.exceptions import ConfigError

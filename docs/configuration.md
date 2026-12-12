@@ -217,6 +217,8 @@ port = 5432
 admin_user = "postgres"
 root_password = ""
 existing = false
+pgbouncer = false
+pgbouncer_port = 6450
 
 [letsencrypt]
 email = "ops@example.com"
@@ -266,6 +268,8 @@ events = ["site_down", "task_failed"]
 [frappe_cloud]
 url = "https://cloud.frappe.io"
 ```
+
+`postgres.pgbouncer = true` puts a host-wide PgBouncer in session mode between the sites and PostgreSQL, on Linux only. It needs PgBouncer 1.19 or newer; Debian 12 ships 1.18, so install PgBouncer there from the PostgreSQL apt repository. PostgreSQL starts one process for each connection, and Frappe connects once for each request, so without a pool every request waits for a new server process with cold caches. PgBouncer keeps those connections open between requests. It runs as the `pilot-pgbouncer.service` user unit, listens on `127.0.0.1:<pgbouncer_port>`, and reads site passwords from `pg_catalog.pg_authid` with `auth_query` as `postgres.admin_user`, and refuses an expired password. So it needs `postgres.root_password`, and on an existing server that user must be a superuser. `pilot init` starts it, and sites created after that use it. `pilot setup production` starts it, logs each site in through it, and then points the sites of every PostgreSQL bench on the host at it, including sites on its previous port. Only `pilot setup production` moves PgBouncer to a new `postgres.pgbouncer_port`; until then it keeps its old port. A site whose login fails stays on the server, and the command fails with its name once the rest of the setup has finished. A port move that stops partway finishes at the next `pilot setup production`. With the setting off, `pilot setup production` points those sites back at the server, makes the web units of every PostgreSQL bench require PostgreSQL again, and then stops and removes the PgBouncer unit. Sites with any other address keep it. Until PgBouncer is set up, sites keep connecting to the server. PgBouncer keeps idle server connections open between requests, and they count against PostgreSQL's `max_connections`. So Pilot shares that limit, less 20 connections for admin work and backups, equally across the PostgreSQL sites on the host, with at least 2 for each site. A request over its site's share waits instead of failing. Creating, cloning or dropping a site reloads PgBouncer with the new share; a reload keeps open connections. Above 40 sites on the default limit of 100, the shares add up to more than the limit, so raise `max_connections` on such hosts.
 
 Shared tables are MariaDB, Postgres, Let's Encrypt, Central, the edge proxy, telemetry, resource limits, webhook endpoints, Frappe Cloud, and the admin JWKS issuer. A bench exposes these values through its own `BenchConfig`; the model merges shared values on read and writes them back to the common file.
 
