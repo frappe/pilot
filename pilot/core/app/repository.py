@@ -223,7 +223,7 @@ class AppRepository:
                 shutil.rmtree(self.app.path, ignore_errors=True)
 
         run_command(
-            ["git", "clone", self.remote_url, str(self.app.path)],
+            ["git", "clone", *self.reference_flags, self.remote_url, str(self.app.path)],
             env=self.git_env,
             stream_output=True,
         )
@@ -262,6 +262,7 @@ class AppRepository:
                     "--branch",
                     branch,
                     *self.depth_flags,
+                    *self.reference_flags,
                     str(self.app.path),
                 ],
                 env=self.git_env,
@@ -281,6 +282,15 @@ class AppRepository:
         from pilot import is_dev_build
 
         return [] if is_dev_build else ["--depth", "1"]
+
+    @property
+    def reference_flags(self) -> list[str]:
+        """Borrow history from the server's shared store of this repository, if it keeps one.
+        Dev installs only: a release bench keeps its own objects, so it does not depend on the store."""
+        from pilot import is_dev_build
+
+        store = self.app.bench.path.parent / ".pilot" / "git-reference" / f"{self.app.config.name}.git"
+        return ["--reference-if-able", str(store)] if is_dev_build and store.is_dir() else []
 
     @staticmethod
     def pack_threads() -> int:

@@ -458,3 +458,61 @@ def test_checking_out_the_current_commit_keeps_the_working_tree(tmp_path: Path) 
 
     assert (path / "file").read_text() == "an uncommitted edit"
     assert GitRepo(path)._text("stash", "list") == ""
+
+
+def _shared_store(remote: Path, benches: Path) -> Path:
+    store = benches / ".pilot" / "git-reference" / "demo.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(remote), str(store)], check=True)
+    return store
+
+
+def _alternates(path: Path) -> Path:
+    return path / ".git" / "objects" / "info" / "alternates"
+
+
+@pytest.mark.parametrize("pinned_to_commit", [False, True])
+def test_a_dev_clone_borrows_the_history_the_shared_store_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned_to_commit: bool
+) -> None:
+    """A full clone per bench stores the same history again, over 1 GB for frappe."""
+    _set_dev_install(monkeypatch, True)
+    remote, _ = _repo_with_two_commits(tmp_path / "remote")
+    store = _shared_store(remote, tmp_path / "benches")
+    app = _repository_of(remote, tmp_path / "benches" / "bench" / "app")
+
+    if pinned_to_commit:
+        app.clone_rev(GitRepo(remote)._run("rev-parse", "HEAD~1").stdout.strip())
+    else:
+        app.clone()
+
+    assert _alternates(app.app.path).read_text().strip() == str(store / "objects")
+    objects = dict(
+        line.split(": ") for line in GitRepo(app.app.path)._text("count-objects", "-v").splitlines()
+    )
+    assert objects["count"] == objects["in-pack"] == "0"
+
+
+def test_a_release_clone_keeps_its_own_history_next_to_a_shared_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A production bench must not depend on a store outside it."""
+    _set_dev_install(monkeypatch, False)
+    remote, _ = _repo_with_two_commits(tmp_path / "remote")
+    _shared_store(remote, tmp_path / "benches")
+    app = _repository_of(remote, tmp_path / "benches" / "bench" / "app")
+
+    app.clone()
+
+    assert not _alternates(app.app.path).exists()
+
+
+def test_a_dev_clone_without_a_shared_store_keeps_its_own_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_dev_install(monkeypatch, True)
+    remote, _ = _repo_with_two_commits(tmp_path / "remote")
+    app = _repository_of(remote, tmp_path / "benches" / "bench" / "app")
+
+    app.clone()
+
+    assert not _alternates(app.app.path).exists()
