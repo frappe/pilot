@@ -268,6 +268,8 @@ def test_provision_user_owned_initialises_and_installs_unit_when_fresh(tmp_path)
         patch.object(m, "_ensure_port_available"),
         patch.object(m, "is_running", return_value=False),
         patch.object(m, "_move_generated_config_into_config_dir"),
+        patch.object(m, "write_memory_sizing") as write_memory_sizing,
+        patch.object(m, "include_memory_sizing") as include_memory_sizing,
         patch.object(m, "_install_unit") as install_unit,
         patch.object(m, "_server_binary", side_effect=lambda name: name),
         patch(f"{MODULE}.run_command") as rc,
@@ -275,6 +277,8 @@ def test_provision_user_owned_initialises_and_installs_unit_when_fresh(tmp_path)
     ):
         m._provision_user_owned()
     install_unit.assert_called_once()
+    write_memory_sizing.assert_called_once()
+    include_memory_sizing.assert_called_once()
     enable_and_start.assert_called_once()
     argv_calls = [c.args[0] for c in rc.call_args_list]
     assert any("initdb" in argv for argv in argv_calls)
@@ -312,6 +316,43 @@ def test_install_unit_uses_explicit_config_file(tmp_path) -> None:
         m._install_unit()
         content = m.unit_path.read_text()
         assert f"--config-file={m.config_dir / 'postgresql.conf'}" in content
+        assert "ExecStartPre=-/usr/bin/env PYTHONPATH=" in content
+        assert " -m pilot.internal.postgres_startup\n" in content
+        assert "Environment=PYTHONPATH" not in content
+
+
+@pytest.mark.parametrize("exec_start", ["ExecStart=", "ExecStart = "])
+def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path, exec_start: str) -> None:
+    m = _mgr(port=5440)
+    unit = f"[Service]\nType=notify\n{exec_start}/usr/lib/postgresql/14/bin/postgres -D data -p 5440\n"
+    with (
+        patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path),
+        patch(f"{MODULE}.run_command") as run_command,
+    ):
+        m.unit_path.write_text(unit)
+        m.add_sizing_hook()
+        m.add_sizing_hook()
+        content = m.unit_path.read_text()
+
+    assert content == unit.replace(exec_start, f"{m.sizing_hook_line}{exec_start}")
+    run_command.assert_called_once()
+
+
+def test_a_unit_without_exec_start_is_refused(tmp_path) -> None:
+    m = _mgr()
+    with patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path):
+        m.unit_path.write_text("[Service]\nType=notify\n")
+        with pytest.raises(DatabaseError, match="no ExecStart line"):
+            m.add_sizing_hook()
+
+
+def test_sizing_hook_keeps_a_root_with_spaces_in_one_argument(tmp_path) -> None:
+    root = tmp_path / "pilot 50%"
+    with patch("pilot.core.server.Server.root", new_callable=PropertyMock, return_value=root):
+        line = _mgr().sizing_hook_line
+
+    assert f" 'PYTHONPATH={root}'".replace("%", "%%") in line
+    assert " -P -m pilot.internal.postgres_startup\n" in line
 
 
 def test_ensure_port_available_raises_when_port_taken() -> None:
@@ -483,6 +524,8 @@ def test_provision_user_owned_creates_socket_dir(tmp_path) -> None:
         patch.object(m, "_ensure_port_available"),
         patch.object(m, "is_running", return_value=False),
         patch.object(m, "_move_generated_config_into_config_dir"),
+        patch.object(m, "write_memory_sizing"),
+        patch.object(m, "include_memory_sizing"),
         patch.object(m, "_install_unit"),
         patch.object(m, "enable_and_start"),
         patch(f"{MODULE}.run_command"),
@@ -502,3 +545,12 @@ def test_client_binary_resolves_versioned_homebrew_install(tmp_path, name) -> No
         patch(f"{MODULE}.subprocess.run", return_value=MagicMock(returncode=0, stdout=str(tmp_path))),
     ):
         assert _mgr().client_binary(name) == str(binary)
+
+
+@pytest.mark.parametrize(("limit", "total"), [(2048, 2048), (16384, 8192), (None, 8192)])
+def test_a_cgroup_limit_below_host_memory_caps_postgres_sizing(limit: int | None, total: int) -> None:
+    with (
+        patch("os.sysconf", side_effect=lambda name: {"SC_PHYS_PAGES": 2097152, "SC_PAGE_SIZE": 4096}[name]),
+        patch(f"{MODULE}.container_memory_limit_mb", return_value=limit),
+    ):
+        assert _mgr().memory_mb == total

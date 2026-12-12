@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -33,6 +34,20 @@ class UserOwnedDBManager(SystemdUserMixin):
     def is_reachable(self) -> bool:
         """Whether the server accepts connections."""
         raise NotImplementedError
+
+    def _total_memory_mb(self) -> int:
+        """The host memory in MB."""
+        try:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError) as exc:
+            raise DatabaseError(
+                f"Could not detect total system memory for {self._DISPLAY_NAME} sizing."
+            ) from exc
+        total_memory_mb = pages * page_size // (1024 * 1024)
+        if total_memory_mb <= 0:
+            raise DatabaseError(f"Could not detect total system memory for {self._DISPLAY_NAME} sizing.")
+        return total_memory_mb
 
     def _wait_until_reachable(self, timeout: float = 30.0) -> None:
         """Wait until the server accepts connections; raise on timeout."""
