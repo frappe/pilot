@@ -4,7 +4,7 @@
 -- resource_type: Virtual Machine
 -- runbook_url: https://github.com/frappe/pilot/blob/develop/beacon/runbooks/pilot-silent.md
 -- interval: 60
--- pending_for: 300
+-- pending_for: 600
 -- resolve_after: 120
 -- Pilot sends pilot_info each 5 minutes from its telemetry thread, and pilot_sites after each round of uptime pings. When one stops for 10 minutes, Pilot or one of its threads stopped, and the Sites SLI has no data for the server.
 -- Only a VM that Atlas expects to run counts, so a stopped or sleeping VM does not alert. The query looks back 2 days, the span of samples_recent.

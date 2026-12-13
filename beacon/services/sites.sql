@@ -2,6 +2,7 @@
 -- description: Sites answer requests on the servers that run them.
 -- scope: Region
 -- slo_target: 99.9
+-- sla_target: 99.5
 -- sort_order: 1
 -- show_on_status_page: 0
 -- Hidden from the status page: a fault of the customer's own app counts as down, and the platform does not control it. Beacon still measures it.
