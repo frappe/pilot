@@ -301,6 +301,101 @@ def test_get_progress_reads_steps_and_the_running_step_progress_bar(tmp_path: Pa
     }
 
 
+def test_get_progress_reads_a_partial_last_line(tmp_path: Path) -> None:
+    task_id = "20260521-143022-aabbcc"
+    task_dir = _make_task_dir(tmp_path / "tasks", task_id, status="running")
+    (task_dir / "output.log").write_text("STEP fetch,100.5 Fetch\nworking 10%")
+
+    progress = TaskReader(tmp_path).get_progress(TaskReader(tmp_path).read_task(task_id))
+
+    assert progress["steps"][0]["key"] == "fetch"
+    assert progress["percent"] == 10
+
+
+def test_read_output_tail_spans_blocks_beyond_the_first_read(tmp_path: Path) -> None:
+    envelope = "<14>1 2026-07-15T12:00:00Z host build 1 - - "
+    task_id = "20260521-143022-aabbcc"
+    task_dir = _make_task_dir(tmp_path / "tasks", task_id)
+    lines = [f"{envelope}líne {i} é" for i in range(3000)]
+    lines.append("")  # interior blank line
+    lines.append(f"{envelope}[10%]\r{envelope}[20%]")
+    lines.append(f"{envelope}{'x' * 70000}")
+    lines += [envelope] * 3000
+    (task_dir / "output.log").write_text("\n".join(lines) + "\n\n")
+
+    reader = TaskReader(tmp_path)
+    full = reader.read_output(task_id)
+
+    assert reader.read_output(task_id, lines=5) == full[-5:]
+    assert reader.read_output(task_id, lines=5)[-2] == "[20%]"
+    assert reader.read_output(task_id, lines=3005) == full[-3005:]
+    assert full[0] == "líne 0 é"
+
+
+def test_read_task_skips_the_queue_scan_unless_queued(tmp_path: Path) -> None:
+    task_id = "20260521-143022-aabbcc"
+    _make_task_dir(tmp_path / "tasks", task_id, status="running")
+    reader = TaskReader(tmp_path)
+
+    with patch.object(reader._queue, "positions", return_value={task_id: 3}) as positions:
+        assert reader.read_task(task_id).queue_position is None
+        assert positions.call_count == 0
+        (tmp_path / "tasks" / task_id / "status").write_text("queued")
+        assert reader.read_task(task_id).queue_position == 3
+        assert positions.call_count == 1
+
+
+def test_get_progress_ignores_step_text_inside_ordinary_lines(tmp_path: Path) -> None:
+    envelope = "<14>1 2026-07-15T12:00:00Z host build 1 - - "
+    task_id = "20260521-143022-aabbcc"
+    task_dir = _make_task_dir(tmp_path / "tasks", task_id, status="running")
+    (task_dir / "output.log").write_text(
+        "xSTEP fake,1.0 Fake\n"
+        f"{envelope}STEP real,2.0,icon Real\n"
+        "notes about STEP-FAILED things\n"
+        "foo\rSTEP crstep,3.0 CR Step\n"
+        "STEP bar,4.0 Bar\rworking 20%\n"
+    )
+    reader = TaskReader(tmp_path)
+
+    progress = reader.get_progress(reader.read_task(task_id))
+
+    assert [step["key"] for step in progress["steps"]] == ["real", "crstep"]
+    assert progress["steps"][0]["status"] == "done"
+    assert progress["activity"] == "working"
+    assert progress["percent"] == 20
+
+
+def test_get_progress_step_done_clears_the_running_activity(tmp_path: Path) -> None:
+    task_id = "20260521-143022-aabbcc"
+    task_dir = _make_task_dir(tmp_path / "tasks", task_id, status="running")
+    (task_dir / "output.log").write_text("STEP fetch,1.0 Fetch\nworking 10%\nSTEP done,2.0\n")
+    reader = TaskReader(tmp_path)
+
+    progress = reader.get_progress(reader.read_task(task_id))
+
+    assert [step["status"] for step in progress["steps"]] == ["done"]
+    assert progress["activity"] is None
+    assert progress["percent"] is None
+
+    (task_dir / "output.log").write_text("STEP fetch,1.0 Fetch\nworking 10%\nSTEP install,2.0 Install\n")
+    progress = reader.get_progress(reader.read_task(task_id))
+    assert [step["status"] for step in progress["steps"]] == ["done", "running"]
+    assert progress["activity"] is None
+    assert progress["percent"] is None
+
+
+def test_get_progress_without_an_output_log(tmp_path: Path) -> None:
+    task_id = "20260521-143022-aabbcc"
+    task_dir = _make_task_dir(tmp_path / "tasks", task_id, status="failed")
+    (task_dir / "output.log").unlink()
+    reader = TaskReader(tmp_path)
+
+    progress = reader.get_progress(reader.read_task(task_id))
+
+    assert progress == {"steps": [], "activity": None, "percent": None, "error": ""}
+
+
 def test_get_progress_marks_the_failed_step_and_keeps_the_last_error_line(tmp_path: Path) -> None:
     task_id = "20260521-143022-aabbcc"
     task_dir = _make_task_dir(tmp_path / "tasks", task_id, status="failed")
