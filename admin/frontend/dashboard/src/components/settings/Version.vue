@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { Badge, Button, Dialog, ErrorMessage, Skeleton, Spinner, Switch, toast } from 'frappe-ui'
+import { Badge, Button, Dialog, ErrorMessage, Skeleton, Switch, toast } from 'frappe-ui'
 import { computed, onMounted, ref } from 'vue'
 import { cliUpdatesApi } from '@/api/settings'
 import { tasksApi } from '@/api/tasks'
 import CopyBtn from '@/components/common/CopyBtn.vue'
 import PilotLogo from '@/components/icons/Pilot.vue'
 import type { TaskPayload } from '@/types/tasks'
-import { isTaskActive } from '@/utils/taskFormat'
 import { errorMessage } from '@/utils/error'
+import { isTaskActive } from '@/utils/taskFormat'
 
 defineProps<{ platform?: string }>()
 
@@ -28,8 +28,6 @@ const status = ref<{
 const latestVersion = ref<string | null>(null)
 const checking = ref(false)
 const updating = ref(false)
-const savingAutoUpdate = ref(false)
-const autoUpdateError = ref('')
 const log = ref('')
 const versionError = ref<string | null>(null)
 const dialogError = ref<string | null>(null)
@@ -41,21 +39,7 @@ const updateAvailable = computed(
   () => Boolean(latestVersion.value) && latestVersion.value !== status.value.current_version,
 )
 
-const toggleAutoUpdate = async (enabled: boolean) => {
-  if (savingAutoUpdate.value) return
-  savingAutoUpdate.value = true
-  autoUpdateError.value = ''
-  try {
-    const result = await cliUpdatesApi.autoUpdate(enabled)
-    status.value.auto_update = result.auto_update
-  } catch (error) {
-    autoUpdateError.value = errorMessage(error, 'Could not save automatic updates.')
-  } finally {
-    savingAutoUpdate.value = false
-  }
-}
-
-onMounted(async () => {
+const loadStatus = async () => {
   try {
     status.value = await cliUpdatesApi.status()
   } catch {
@@ -63,7 +47,7 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
-})
+}
 
 const check = async () => {
   if (checking.value) return
@@ -94,21 +78,6 @@ const check = async () => {
     versionError.value = 'Could not check for updates.'
   } finally {
     checking.value = false
-  }
-}
-
-const update = async () => {
-  if (updating.value) return
-  updating.value = true
-  dialogError.value = null
-  log.value = ''
-  try {
-    const { task_id } = await cliUpdatesApi.install()
-    await pollTask(task_id)
-  } catch (caught) {
-    dialogError.value = errorMessage(caught, 'Update failed. Check the Tasks view for details.')
-  } finally {
-    updating.value = false
   }
 }
 
@@ -150,6 +119,91 @@ const pollTask = async (taskId: string) => {
     return
   }
 }
+
+const update = async () => {
+  if (updating.value) return
+  updating.value = true
+  dialogError.value = null
+  log.value = ''
+  try {
+    const { task_id } = await cliUpdatesApi.install()
+    await pollTask(task_id)
+  } catch (caught) {
+    dialogError.value = errorMessage(caught, 'Update failed. Check the Tasks view for details.')
+  } finally {
+    updating.value = false
+  }
+}
+
+const outputOpen = ref(false)
+
+type StepState = 'idle' | 'running' | 'waiting' | 'failed'
+
+const tileTone: Record<StepState, string> = {
+  idle: 'bg-surface-gray-2 text-ink-gray-6',
+  running: 'bg-surface-gray-2 text-ink-gray-8 status-ring',
+  waiting: 'border border-outline-gray-2 text-ink-gray-4',
+  failed: 'border border-outline-red-2 bg-surface-red-1 text-ink-red-5',
+}
+
+const panelTitle = computed(() => {
+  if (isDev.value) return 'Update from a terminal'
+  if (updating.value) return `Updating to ${latestVersion.value}`
+
+  return 'Update available'
+})
+
+const flowSteps = computed(() => {
+  const failed = Boolean(dialogError.value)
+  const restarts = status.value.restarts_admin !== false
+  const lastLine = log.value.trim().split('\n').at(-1) || 'Starting'
+  const states: StepState[] = failed
+    ? ['failed', 'waiting']
+    : updating.value
+      ? ['running', 'waiting']
+      : ['idle', 'idle']
+  const idleDetail = restarts ? 'Benches keep running' : 'Stop it and run it again yourself'
+
+  return [
+    {
+      label: 'Update Pilot',
+      icon: 'lucide-git-branch',
+      state: states[0],
+      detail: failed
+        ? dialogError.value
+        : updating.value
+          ? lastLine
+          : `${status.value.current_version} → ${latestVersion.value}`,
+    },
+    {
+      label: restarts ? 'Restart admin services' : 'Restart pilot start',
+      icon: restarts ? 'lucide-refresh-cw' : 'lucide-terminal',
+      state: states[1],
+      detail: failed ? 'Skipped' : updating.value ? 'Waiting' : idleDetail,
+    },
+  ]
+})
+
+const savingAutoUpdate = ref(false)
+const autoUpdateError = ref('')
+
+const toggleAutoUpdate = async (enabled: boolean) => {
+  if (savingAutoUpdate.value) return
+  savingAutoUpdate.value = true
+  autoUpdateError.value = ''
+  try {
+    const result = await cliUpdatesApi.autoUpdate(enabled)
+    status.value.auto_update = result.auto_update
+  } catch (error) {
+    autoUpdateError.value = errorMessage(error, 'Could not save automatic updates.')
+  } finally {
+    savingAutoUpdate.value = false
+  }
+}
+
+onMounted(loadStatus)
+
+onMounted(loadStatus)
 </script>
 
 <template>
@@ -166,7 +220,12 @@ const pollTask = async (taskId: string) => {
       <Skeleton v-else class="rounded-1 w-44 h-3" />
     </div>
 
-    <Button class="max-sm:w-full shrink-0" label="Update" :loading="checking" @click="check" />
+    <Button
+      class="max-sm:w-full shrink-0"
+      label="Check for updates"
+      :loading="checking"
+      @click="check"
+    />
   </div>
 
   <ErrorMessage v-if="versionError" :message="versionError" />
@@ -188,25 +247,7 @@ const pollTask = async (taskId: string) => {
     </template>
   </Switch>
 
-  <Dialog
-    v-model="dialogOpen"
-    :title="isDev ? 'Update from a terminal' : updating ? `Updating to ${latestVersion}` : 'Update available'"
-    icon="lucide-arrow-up"
-    size="md"
-  >
-    <p class="mb-4 text-ink-gray-6 text-p-sm">
-      <template v-if="isDev">
-        This is a development install. The last step restarts the admin service.
-      </template>
-      <template v-else-if="updating">This takes a minute. Keep this window open.</template>
-      <template v-else-if="status.restarts_admin !== false">
-        Pilot updates itself and restarts the admin service. Your benches keep running.
-      </template>
-      <template v-else>
-        Pilot updates itself. Then stop <code>pilot start</code> and run it again.
-      </template>
-    </p>
-
+  <Dialog v-model="dialogOpen" :title="panelTitle" size="md">
     <div
       v-if="isDev"
       class="relative bg-surface-gray-1 py-2.5 border border-outline-gray-1 rounded-6"
@@ -225,29 +266,72 @@ const pollTask = async (taskId: string) => {
       />
     </div>
 
-    <template v-else-if="updating">
-      <div v-if="!log" class="flex justify-center items-center py-6">
-        <Spinner size="lg" class="text-ink-gray-4" />
+    <ol v-else>
+      <li
+        v-for="(step, index) in flowSteps"
+        :key="step.label"
+        class="relative gap-x-3 grid grid-cols-[36px_minmax(0,1fr)] pb-8 last:pb-0 step-thread step-thread-open"
+      >
+        <span
+          class="relative place-items-center grid rounded-5 size-9"
+          :class="tileTone[step.state]"
+        >
+          <span class="size-4" :class="step.icon" aria-hidden="true" />
+        </span>
+
+        <div class="min-w-0">
+          <div class="flex justify-between items-center gap-2 min-h-9">
+            <span class="min-w-0">
+              <span
+                class="block text-base-medium truncate"
+                :class="step.state === 'waiting' ? 'text-ink-gray-5' : 'text-ink-gray-8'"
+              >
+                {{ step.label }}
+              </span>
+
+              <span
+                class="block text-sm tabular-nums truncate"
+                :class="step.state === 'failed' ? 'text-ink-red-5' : 'text-ink-gray-5'"
+              >
+                {{ step.detail }}
+              </span>
+            </span>
+
+            <Button
+              v-if="index === 0 && log"
+              class="transition-transform duration-150"
+              :class="outputOpen && 'rotate-180'"
+              variant="ghost"
+              size="sm"
+              icon="lucide-chevron-down"
+              aria-label="Toggle output"
+              @click="outputOpen = !outputOpen"
+            />
+          </div>
+
+          <pre
+            v-if="index === 0 && log && outputOpen"
+            class="bg-surface-gray-2 mt-2 p-2.5 rounded-4 max-h-40 overflow-auto font-mono text-ink-gray-7 text-sm leading-6 whitespace-pre-wrap"
+          >{{ log }}</pre>
+        </div>
+      </li>
+    </ol>
+
+    <template #actions>
+      <div class="flex justify-end gap-2">
+        <Button variant="ghost" :disabled="updating" @click="dialogOpen = false">
+          {{ isDev ? 'Close' : 'Later' }}
+        </Button>
+
+        <Button
+          v-if="!isDev && updateAvailable"
+          variant="solid"
+          :loading="updating"
+          @click="update"
+        >
+          Update to {{ latestVersion }}
+        </Button>
       </div>
-
-      <pre
-        v-else
-        class="bg-surface-gray-1 p-3 border border-outline-gray-1 rounded-6 max-h-64 overflow-auto font-mono text-ink-gray-7 text-sm whitespace-pre-wrap"
-      >{{ log }}</pre>
-    </template>
-
-    <div v-else-if="updateAvailable" class="flex justify-center items-center gap-2">
-      <Badge :label="status.current_version || 'Unknown'" size="lg" />
-      <span class="size-4 text-ink-gray-4 lucide-arrow-right" aria-hidden="true" />
-      <Badge :label="latestVersion ?? ''" theme="green" size="lg" />
-    </div>
-
-    <ErrorMessage v-if="dialogError" :message="dialogError" class="mt-3" />
-
-    <template v-if="!isDev && updateAvailable" #actions>
-      <Button variant="solid" class="w-full" :loading="updating" @click="update">
-        Update to {{ latestVersion }}
-      </Button>
     </template>
   </Dialog>
 </template>

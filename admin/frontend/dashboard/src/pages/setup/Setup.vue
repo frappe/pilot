@@ -1,6 +1,21 @@
 <script setup lang="ts">
-import { Button, Combobox, ErrorMessage, LoadingText, Password, Select, TextInput } from 'frappe-ui'
+import { computed } from 'vue'
+import {
+  Button,
+  Combobox,
+  ErrorMessage,
+  Password,
+  Radio,
+  RadioGroup,
+  Select,
+  Skeleton,
+  Spinner,
+  TextInput,
+} from 'frappe-ui'
+
+import CodeBlock from '@/components/common/CodeBlock.vue'
 import TaskStream from '@/components/tasks/TaskStream.vue'
+
 import { useSetup } from '@/composables/setup/useSetup'
 
 const {
@@ -12,7 +27,6 @@ const {
   pilotCommand,
   streamUrl,
   streamStatus,
-  showStreamDetails,
   dbType,
   dbUser,
   dbPassword,
@@ -42,223 +56,206 @@ const {
   goToPreviousStep,
   startSetup,
   backToConfiguration,
-  toggleStreamDetails,
   updateStreamStatus,
   onStreamDone,
   failInstall,
 } = useSetup()
+
+const activeDot = computed(() => (isConfiguring.value ? stepNumber.value - 1 : 3))
+
+const dotClass = (index: number) => {
+  if (index === activeDot.value) return 'w-5 bg-surface-gray-7'
+
+  return index < activeDot.value ? 'w-1.5 bg-surface-gray-5' : 'w-1.5 bg-surface-gray-3'
+}
+
+const submit = () => (isLastConfigStep.value ? startSetup() : goToNextStep())
 </script>
 
 <template>
-  <div class="flex justify-center items-center p-4 h-screen">
-    <div
-      class="flex flex-col bg-surface-base shadow-sm border rounded-7 border-outline-gray-2 w-full"
-      :class="modalWidthClass"
-      style="max-height: calc(100vh - 2rem)"
-    >
-      <!-- Header -->
-      <div class="px-5 py-4 border-b border-outline-gray-2">
-        <p v-show="isConfiguring" class="mb-1 text-ink-gray-4 text-xs">
-          Step {{ stepNumber }} of {{ stepSequence.length }}
-        </p>
-
-        <h1 class="text-lg-semibold">{{ stepTitle }}</h1>
-        <p v-show="stepSubtitle" class="mt-0.5 text-ink-gray-5 text-p-base">{{ stepSubtitle }}</p>
-      </div>
-
-      <div class="flex-1 p-5 overflow-y-auto">
-        <LoadingText v-show="currentStep === 'loading'" class="justify-center py-10" />
-
-        <div v-show="currentStep === 'country'" class="flex flex-col gap-4">
-          <Combobox
-            label="Country"
-            v-model="country"
-            :options="countryOptions"
-            placeholder="Search countries…"
-          />
-          <ErrorMessage v-show="errorMessage" :message="errorMessage" />
-        </div>
-
-        <div v-show="currentStep === 'database'" class="flex flex-col gap-4">
-          <Select side="bottom" label="Database engine" v-model="dbType" :options="dbTypeOptions" />
-          <Select side="bottom" label="Database setup" v-model="dbMode" :options="dbModeOptions" />
-          <template v-if="dbMode === 'external'">
-            <div class="flex gap-4">
-              <TextInput
-                class="flex-1"
-                label="Host"
-                v-model="dbHost"
-                placeholder="db.example.com"
-              />
-              <TextInput
-                class="w-28"
-                label="Port"
-                v-model="dbPort"
-                :placeholder="dbPortPlaceholder"
-              />
-            </div>
-
-            <TextInput label="Root username" v-model="dbUser" :placeholder="rootUserPlaceholder" />
-            <Password
-              label="Root user password"
-              v-model="dbPassword"
-              placeholder="password"
-              autocomplete="off"
-              data-lpignore="true"
-              data-1p-ignore
-              data-bwignore
-              @keydown.enter="goToNextStep"
-            />
-          </template>
-
-          <ErrorMessage v-show="errorMessage" :message="errorMessage" />
-        </div>
-
-        <div v-show="currentStep === 'customize'" class="flex flex-col gap-4">
-          <Combobox
-            label="Frappe branch"
-            v-model="appBranch"
-            :options="branchOptions"
-            trigger="button"
-            placeholder="Search or type a branch…"
-          >
-            <template #item-typed-branch="{ query }"> Use branch “{{ query }}” </template>
-          </Combobox>
-          <TextInput label="Frappe repository" v-model="appRepo" />
-          <ErrorMessage v-if="errorMessage" :message="errorMessage" />
-          <p v-else-if="validatingFramework" class="text-ink-gray-5 text-p-sm">
-            Checking repository…
-          </p>
-          <p v-else-if="frameworkIsValid" class="flex items-center gap-1 text-ink-green-7 text-base">
-            <span class="size-3.5 shrink-0 lucide-check" />
-            Found frappe
-          </p>
-        </div>
-
-        <div v-show="isInstalling" class="flex flex-col gap-4">
-          <p class="text-ink-gray-7 text-base">{{ streamStatus }}</p>
-          <button
-            type="button"
-            class="flex items-center self-start gap-1 text-ink-gray-5 hover:text-ink-gray-7 text-sm"
-            @click="toggleStreamDetails"
-          >
-            <span
-              class="size-4"
-              :class="showStreamDetails ? 'lucide-chevron-down' : 'lucide-chevron-right'"
-            />
-            {{ showStreamDetails ? 'Hide details' : 'Show details' }}
-          </button>
-
-          <TaskStream
-            v-show="showStreamDetails"
-            ref="terminal"
-            :url="streamUrl"
-            :guard-hidden-tab="true"
-            @line="updateStreamStatus"
-            @done="onStreamDone"
-            @error="failInstall('Lost connection to the setup process.')"
-          />
-
-          <ErrorMessage v-show="errorMessage" :message="errorMessage" />
-        </div>
-
-        <!-- Done: production hand-off already ran the production setup, so just wait for it to come up -->
-        <div
-          v-show="isDone && isProductionHandoff"
-          class="flex flex-col justify-center items-center gap-3 py-10"
-        >
-          <LoadingText />
-          <p class="text-ink-gray-6 text-p-sm text-center">
-            Finishing production setup. This page will reload automatically once your bench is live.
-          </p>
-        </div>
-
-        <!-- Done: plain dev bench, production is a deliberate step the user runs later -->
-        <div v-show="isDone && !isProductionHandoff" class="flex flex-col gap-4 py-2">
-          <p class="text-ink-gray-7 text-p-base">
-            Your bench is ready. Run one of these in your terminal:
-          </p>
-
-          <div>
-            <p class="font-medium text-ink-gray-6 text-xs">Develop locally</p>
-            <code
-              class="block bg-surface-gray-2 mt-1 px-2 py-1.5 rounded-4 font-mono text-ink-gray-8 text-sm select-all"
-              >{{ pilotCommand }}
-              start</code
-            >
-          </div>
-
-          <div>
-            <p class="font-medium text-ink-gray-6 text-xs">Deploy to production</p>
-            <code
-              class="block bg-surface-gray-2 mt-1 px-2 py-1.5 rounded-4 font-mono text-ink-gray-8 text-sm select-all"
-              >{{ pilotCommand }}
-              setup production --admin-domain &lt;your-domain&gt; --tls --letsencrypt-email
-              &lt;you@example.com&gt;</code
-            >
-          </div>
-
-          <p class="text-ink-gray-5 text-xs">
-            <code class="font-mono">{{ pilotCommand }} start</code>
-            reloads this page automatically once the bench is back.
-          </p>
-        </div>
-      </div>
-
-      <!-- Footer -->
-      <div v-show="isConfiguring || (isInstalling && errorMessage)" class="flex gap-2 px-5 py-4">
-        <Button v-show="isInstalling && errorMessage" class="w-full" @click="backToConfiguration">
-          Back to configuration
-        </Button>
-
-        <Button
-          v-show="isConfiguring && stepNumber > 1"
-          variant="subtle"
-          class="flex-1"
-          @click="goToPreviousStep"
-        >
-          Back
-        </Button>
-
-        <Button
-          v-show="isConfiguring && currentStep === 'database' && dbMode === 'external'"
-          variant="solid"
-          :loading="isSubmitting"
-          class="flex-1"
-          @click="goToNextStep"
-        >
-          Verify credentials
-        </Button>
-
-        <Button
-          v-show="isConfiguring && currentStep === 'database' && dbMode !== 'external'"
-          variant="solid"
-          class="flex-1"
-          @click="goToNextStep"
-        >
-          Next
-        </Button>
-
-        <Button
-          v-show="isConfiguring && currentStep !== 'database' && !isLastConfigStep"
-          variant="solid"
-          class="flex-1"
-          @click="goToNextStep"
-        >
-          Next
-        </Button>
-
-        <Button
-          v-show="isConfiguring && currentStep !== 'database' && isLastConfigStep"
-          variant="solid"
-          :loading="isSubmitting"
-          :disabled="!frameworkIsValid"
-          class="flex-1"
-          @click="startSetup"
-        >
-          Set up bench
-        </Button>
-      </div>
+  <form
+    class="flex flex-col mx-auto px-4 pt-[12vh] pb-10 w-full"
+    :class="modalWidthClass"
+    @submit.prevent="submit"
+  >
+    <div class="flex items-center gap-1.5">
+      <span
+        v-for="index in 4"
+        :key="index"
+        class="rounded-full h-1.5 transition-all duration-200"
+        :class="dotClass(index - 1)"
+      />
     </div>
-  </div>
+
+    <h1 class="mt-8 text-3xl-semibold text-ink-gray-9">{{ stepTitle }}</h1>
+    <p v-if="stepSubtitle" class="mt-2 text-ink-gray-6 text-p-base">{{ stepSubtitle }}</p>
+
+    <div v-if="currentStep === 'loading'" class="mt-8 flex flex-col gap-4">
+      <Skeleton class="rounded-4 w-16 h-3" />
+      <Skeleton class="rounded-4 h-7" />
+    </div>
+
+    <div v-if="currentStep === 'country'" class="mt-8 flex flex-col gap-4">
+      <Combobox
+        v-model="country"
+        label="Country"
+        :options="countryOptions"
+        placeholder="Search countries…"
+      />
+      <ErrorMessage v-show="errorMessage" :message="errorMessage" />
+    </div>
+
+    <div v-else-if="currentStep === 'database'" class="mt-8 flex flex-col gap-5">
+      <Select v-model="dbType" side="bottom" label="Engine" :options="dbTypeOptions" />
+
+      <RadioGroup v-model="dbMode" padded size="md" class="-mx-3">
+        <Radio
+          v-for="option in dbModeOptions"
+          :key="option.value"
+          :value="option.value"
+          :label="option.label"
+          :description="option.description"
+        />
+      </RadioGroup>
+
+      <template v-if="dbMode === 'external'">
+        <div class="flex gap-3">
+          <TextInput
+            v-model="dbHost"
+            class="flex-1"
+            label="Host"
+            required
+            placeholder="db.example.com"
+          />
+
+          <TextInput v-model="dbPort" class="w-24" label="Port" :placeholder="dbPortPlaceholder" />
+        </div>
+
+        <TextInput
+          v-model="dbUser"
+          label="Root username"
+          required
+          :placeholder="rootUserPlaceholder"
+        />
+
+        <Password
+          v-model="dbPassword"
+          label="Root password"
+          required
+          placeholder="password"
+          autocomplete="off"
+          data-lpignore="true"
+          data-1p-ignore
+          data-bwignore
+        />
+      </template>
+
+      <ErrorMessage v-show="errorMessage" :message="errorMessage" />
+    </div>
+
+    <div v-else-if="currentStep === 'customize'" class="mt-8 flex flex-col gap-4">
+      <Combobox
+        v-model="appBranch"
+        label="Frappe branch"
+        :options="branchOptions"
+        trigger="button"
+        placeholder="Search or type a branch…"
+      >
+        <template #item-typed-branch="{ query }">Use branch “{{ query }}”</template>
+      </Combobox>
+
+      <TextInput v-model="appRepo" label="Frappe repository" required />
+
+      <ErrorMessage v-if="errorMessage" :message="errorMessage" />
+
+      <span v-else-if="validatingFramework" class="flex items-center gap-2 text-ink-gray-5 text-sm">
+        <Spinner class="size-3.5" />
+        Checking repository
+      </span>
+
+      <span v-else-if="frameworkIsValid" class="flex items-center gap-1.5 text-ink-green-6 text-sm">
+        <span class="size-3.5 lucide-check" aria-hidden="true" />
+        Found frappe
+      </span>
+    </div>
+
+    <div v-show="isInstalling" class="mt-8 flex flex-col gap-3">
+      <ErrorMessage v-if="errorMessage" :message="errorMessage" />
+
+      <span v-else class="flex items-center gap-2 text-ink-gray-8 text-base">
+        <Spinner class="size-4 text-ink-gray-5" />
+        {{ streamStatus }}
+      </span>
+
+      <TaskStream
+        ref="terminal"
+        :url="streamUrl"
+        :guard-hidden-tab="true"
+        @line="updateStreamStatus"
+        @done="onStreamDone"
+        @error="failInstall('Lost connection to the setup process.')"
+      />
+    </div>
+
+    <div v-if="isDone && isProductionHandoff" class="mt-8 flex flex-col gap-2">
+      <span class="flex items-center gap-2 text-ink-gray-8 text-base">
+        <Spinner class="size-4 text-ink-gray-5" />
+        Finishing production setup
+      </span>
+
+      <p class="text-ink-gray-6 text-p-sm">This page reloads once your bench is live.</p>
+    </div>
+
+    <div v-if="isDone && !isProductionHandoff" class="mt-8 flex flex-col gap-4">
+      <div class="flex flex-col gap-1.5">
+        <span class="text-ink-gray-6 text-sm">Develop locally</span>
+        <CodeBlock :code="`${pilotCommand} start`" />
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <span class="text-ink-gray-6 text-sm">Deploy to production</span>
+        <CodeBlock
+          :code="`${pilotCommand} setup production --admin-domain <your-domain> --tls --letsencrypt-email <you@example.com>`"
+        />
+      </div>
+
+      <p class="text-ink-gray-5 text-p-sm">This page reloads once the bench starts.</p>
+    </div>
+
+    <template v-if="isConfiguring">
+      <Button
+        class="mt-8 w-full"
+        type="submit"
+        variant="solid"
+        size="md"
+        :loading="isSubmitting"
+        :disabled="isLastConfigStep && !frameworkIsValid"
+        :label="
+          isLastConfigStep
+            ? 'Set up bench'
+            : currentStep === 'database' && dbMode === 'external'
+              ? 'Verify credentials'
+              : 'Next'
+        "
+      />
+
+      <Button
+        v-if="stepNumber > 1"
+        class="mt-2 w-full"
+        variant="ghost"
+        size="md"
+        label="Back"
+        @click="goToPreviousStep"
+      />
+    </template>
+
+    <Button
+      v-if="isInstalling && errorMessage"
+      class="mt-8 w-full"
+      variant="subtle"
+      size="md"
+      label="Back to configuration"
+      @click="backToConfiguration"
+    />
+  </form>
 </template>

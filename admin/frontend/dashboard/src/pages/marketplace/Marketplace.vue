@@ -36,11 +36,6 @@ const {
   otherBenchApps,
 } = useMarketplace(initialSiteName)
 
-const siteOptions = computed(() => [
-  { label: 'All sites', value: '' },
-  ...sites.value.map((site) => ({ label: site.name, value: site.name })),
-])
-
 const pillOptions = PILLS.map((pill) => ({ label: pill, value: pill, iconLeft: pillIcons[pill] }))
 
 const isBrowsing = computed(() => !isFiltered.value && !search.value.trim())
@@ -132,15 +127,6 @@ onMounted(load)
       >
         <template #prefix><span class="size-4 text-ink-gray-5 lucide-search" /></template>
       </TextInput>
-
-      <Select
-        v-model="currentSiteName"
-        :options="siteOptions"
-        side="bottom"
-        class="flex-1 md:flex-none md:w-48"
-      >
-        <template #prefix><span class="size-4 text-ink-gray-5 lucide-pilot-site" /></template>
-      </Select>
 
       <Select v-model="sortBy" :options="sortOptions" side="bottom" class="w-36">
         <template #prefix><span class="size-4 text-ink-gray-5 lucide-arrow-down-up" /></template>

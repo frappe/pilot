@@ -1,6 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button, Dialog, ErrorMessage, LoadingIndicator, Select, TextInput } from 'frappe-ui'
+import {
+  Button,
+  Dialog,
+  ErrorMessage,
+  Radio,
+  RadioGroup,
+  Select,
+  Skeleton,
+  Spinner,
+  TextInput,
+} from 'frappe-ui'
+
+import CodeBlock from '@/components/common/CodeBlock.vue'
 
 import { apiErrorMessage, hasApiError } from '@/api/client'
 import { authApi } from '@/api/auth'
@@ -34,6 +46,8 @@ const status = ref('')
 // Post-create waiting state: the bench exists; we poll until its wizard answers.
 const provisioning = ref(false)
 const wizardUrl = ref('')
+const provisionDomain = ref('')
+const gates = ref({ server: false, dns: false, wait: false })
 const elapsed = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | null = null
 
@@ -41,6 +55,55 @@ const elapsedLabel = computed(() => {
   const m = Math.floor(elapsed.value / 60)
   const s = String(elapsed.value % 60).padStart(2, '0')
   return `${m}:${s}`
+})
+
+type StepStatus = 'done' | 'running' | 'waiting'
+
+const stepTone: Record<StepStatus, string> = {
+  done: 'bg-surface-gray-1 text-ink-gray-6',
+  running: 'text-ink-gray-7 status-ring',
+  waiting: 'border border-dashed border-outline-gray-4 text-ink-gray-5',
+}
+
+const checks = computed(() => {
+  const list = provisionDomain.value
+    ? [
+        { label: 'Bench created', icon: 'lucide-layers', done: true, detail: name.value },
+        {
+          label: 'Server routes the domain',
+          icon: 'lucide-server',
+          done: gates.value.server,
+          detail: 'nginx answers for the bench',
+        },
+        {
+          label: 'Domain resolves here',
+          icon: 'lucide-globe',
+          done: gates.value.dns,
+          detail: `${provisionDomain.value} points to this server`,
+        },
+        {
+          label: 'DNS settle time',
+          icon: 'lucide-network',
+          done: gates.value.wait,
+          detail: 'A short wait so your browser sees it too',
+        },
+      ]
+    : [
+        { label: 'Bench created', icon: 'lucide-layers', done: true, detail: name.value },
+        {
+          label: 'Setup answering',
+          icon: 'lucide-server',
+          done: gates.value.server,
+          detail: 'The setup page responds',
+        },
+      ]
+  const running = list.findIndex((check) => !check.done)
+
+  return list.map((check, index) => {
+    const status: StepStatus = check.done ? 'done' : index === running ? 'running' : 'waiting'
+
+    return { ...check, status }
+  })
 })
 
 const openWizard = () => {
@@ -126,8 +189,10 @@ watch(show, (open) => {
   loadWildcardDomains()
 })
 
-const startProvisioning = (url: string) => {
+const startProvisioning = (url: string, domain = '') => {
   provisioning.value = true
+  provisionDomain.value = domain
+  gates.value = { server: false, dns: false, wait: false }
   wizardUrl.value = url
   elapsed.value = 0
   stopElapsed()
@@ -179,6 +244,8 @@ const pollReady = async (params: Record<string, unknown>, domain = '', serverIp 
   const dns = domain ? await dnsResolved(domain, serverIp) : true
   const minWaited = !domain || elapsed.value >= MIN_WAIT_SECONDS
   const dnsOk = dns !== false || elapsed.value >= MAX_WAIT_SECONDS
+
+  gates.value = { server: serverReady, dns: dnsOk, wait: minWaited }
   if (serverReady && minWaited && dnsOk) {
     stopElapsed()
     status.value = 'Ready, opening setup…'
@@ -221,7 +288,7 @@ const createBench = async () => {
       // over whichever scheme nginx reports it's actually serving (http until a
       // cert is in place). Poll until it answers, then redirect to that scheme.
       const scheme = data.scheme || 'http'
-      startProvisioning(`${scheme}://${data.domain}/?sid=${data.setup_link}`)
+      startProvisioning(`${scheme}://${data.domain}/?sid=${data.setup_link}`, data.domain)
       pollReady({ domain: data.domain, scheme }, data.domain, data.server_ip || '')
     } else {
       // Dev parent: standalone wizard on this host's raw port.
@@ -240,139 +307,177 @@ const createBench = async () => {
 <template>
   <Dialog
     v-model="show"
-    :title="provisioning ? 'Setting Up Bench' : 'New Bench'"
+    :title="provisioning ? 'Setting up bench' : 'New bench'"
     :showCloseButton="true"
   >
-    <div class="flex flex-col gap-6">
-      <!-- Provisioning: the bench exists; wait until its wizard answers. -->
-      <div v-if="provisioning" class="flex flex-col items-center gap-5 py-8 text-center">
-        <LoadingIndicator class="w-10 h-10 text-ink-gray-5" />
-        <div class="flex flex-col gap-2">
-          <p class="text-lg-semibold">This may take a few minutes</p>
-          <p class="max-w-xs text-ink-gray-6 text-sm">Opens automatically when ready.</p>
-        </div>
-
+    <ol v-if="provisioning" class="[--step-thread-color:var(--outline-gray-2)]">
+      <li
+        v-for="check in checks"
+        :key="check.label"
+        class="relative gap-x-3 grid grid-cols-[36px_minmax(0,1fr)] pb-6 last:pb-0 step-thread"
+        :class="check.status !== 'done' && 'step-thread-open'"
+      >
         <span
-          class="bg-surface-gray-2 px-2.5 py-1 rounded-full font-medium text-ink-gray-6 text-xs"
+          class="relative place-items-center grid rounded-5 size-9"
+          :class="stepTone[check.status]"
         >
-          Elapsed {{ elapsedLabel }}
+          <span
+            v-if="typeof check.icon === 'string'"
+            class="size-4"
+            :class="check.icon"
+            aria-hidden="true"
+          />
+
+          <component :is="check.icon" v-else class="size-4" />
         </span>
 
-        <Button @click="openWizardInNewTab">Open setup now</Button>
-      </div>
-
-      <div
-        v-else-if="isProduction === null"
-        class="flex flex-col justify-center items-center gap-3 py-16"
-      >
-        <LoadingIndicator class="w-6 h-6 text-ink-gray-5" />
-      </div>
-
-      <!-- Dev bench: guide to the CLI rather than auto-provisioning a
-           managed bench the host probably can't run. -->
-      <div v-else-if="isProduction === false" class="flex flex-col gap-3">
-        <p class="text-ink-gray-7 text-p-base">
-          This bench is running in development mode, so new benches can be created from the command
-          line :
-        </p>
-
-        <pre
-          class="bg-surface-gray-2 px-3 py-2.5 rounded-6 text-ink-gray-8 text-base select-all"
-        >pilot new my-bench</pre>
-      </div>
-
-      <!-- Production bench: a process manager is configured, so we create the
-           bench and route its domain to the setup wizard. -->
-      <template v-else-if="isProduction === true">
-        <TextInput
-          label="Bench name"
-          v-model="name"
-          placeholder="my-bench"
-          @input="error = ''"
-          @keyup.enter="createBench"
-        />
-        <div>
-          <span class="block mb-1.5 text-ink-gray-5 text-xs">Process manager</span>
-          <div class="gap-2 grid grid-cols-2">
-            <button
-              v-for="opt in processManagerOptions"
-              :key="opt.value"
-              type="button"
-              class="px-3 py-2 border rounded-6 text-left transition-colors"
-              :class="processManager === opt.value
-                ? 'border-outline-gray-3 bg-surface-gray-2'
-                : 'border-outline-gray-2 hover:bg-surface-alpha-gray-1'"
-              @click="processManager = opt.value"
+        <span class="flex items-center min-w-0 min-h-9">
+          <span class="min-w-0">
+            <span
+              class="block text-base-medium truncate"
+              :class="check.status === 'waiting' ? 'text-ink-gray-5' : 'text-ink-gray-8'"
             >
-              <span class="block text-base-medium">{{ opt.label }}</span>
-              <span class="block text-ink-gray-5 text-xs">{{ opt.hint }}</span>
-            </button>
-          </div>
+              {{ check.label }}
+            </span>
+
+            <span class="block text-sm text-ink-gray-5 truncate">{{ check.detail }}</span>
+          </span>
+        </span>
+      </li>
+    </ol>
+
+    <div v-else-if="isProduction === null" class="flex flex-col gap-6">
+      <div class="flex flex-col gap-1.5">
+        <Skeleton class="rounded-4 w-20 h-3" />
+        <Skeleton class="rounded-4 h-7" />
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <Skeleton class="rounded-4 w-28 h-3" />
+
+        <div class="gap-3 grid grid-cols-2">
+          <Skeleton class="rounded-4 h-14" />
+          <Skeleton class="rounded-4 h-14" />
         </div>
+      </div>
 
-        <div>
-          <template v-if="wildcardDomains.length === 0">
-            <TextInput
-              label="Admin domain"
-              v-model="adminDomain"
-              placeholder="my-admin.example.com"
-              @input="error = ''"
-              @keyup.enter="createBench"
-            />
-            <p class="bg-surface-gray-2 mt-1.5 px-2.5 py-2 rounded-4 text-ink-gray-6 text-xs">
-              Point this domain's DNS A record to this server <b>before</b> creating the bench. It
-              isn't provisioned automatically, so setup can't be reached until it resolves here.
-            </p>
-          </template>
-
-          <div v-else>
-            <span class="block mb-1.5 text-ink-gray-5 text-xs">Admin domain</span>
-            <div class="flex items-stretch gap-2">
-              <TextInput
-                class="flex-1 min-w-0"
-                v-model="adminPrefix"
-                placeholder="my-admin"
-                @input="error = ''"
-                @keyup.enter="createBench"
-              />
-              <Select
-                side="bottom"
-                v-if="wildcardDomains.length > 1"
-                class="w-48 shrink-0"
-                v-model="selectedSuffix"
-                :options="wildcardDomains.map(d => ({ label: d, value: d }))"
-              />
-              <span
-                v-else
-                class="flex items-center text-ink-gray-6 text-sm whitespace-nowrap shrink-0"
-                >{{ wildcardDomains[0] }}</span
-              >
-            </div>
-          </div>
-
-          <p class="mt-1.5 text-ink-gray-5 text-p-xs">
-            The web address you'll use to open this bench.
-          </p>
-        </div>
-
-        <ErrorMessage v-if="error" :message="error" />
-        <p v-if="status" class="text-ink-gray-6 text-sm">{{ status }}</p>
-      </template>
+      <div class="flex flex-col gap-1.5">
+        <Skeleton class="rounded-4 w-24 h-3" />
+        <Skeleton class="rounded-4 h-7" />
+      </div>
     </div>
 
-    <template #actions v-if="!provisioning">
-      <div class="flex justify-end gap-2">
+    <!-- Dev bench: guide to the CLI rather than auto-provisioning a
+         managed bench the host probably can't run. -->
+    <div v-else-if="isProduction === false" class="flex flex-col gap-3">
+      <p class="text-ink-gray-7 text-p-base">
+        This bench runs in development mode. Create new benches from the command line:
+      </p>
+
+      <CodeBlock code="pilot new my-bench" />
+    </div>
+
+    <!-- Production bench: a process manager is configured, so we create the
+         bench and route its domain to the setup wizard. -->
+    <form
+      v-else-if="isProduction === true"
+      id="new-bench-form"
+      class="flex flex-col gap-6"
+      @submit.prevent="createBench"
+    >
+      <TextInput
+        label="Bench name"
+        required
+        v-model="name"
+        placeholder="my-bench"
+        @input="error = ''"
+      />
+
+      <RadioGroup
+        v-model="processManager"
+        label="Process manager"
+        orientation="horizontal"
+        required
+      >
+        <Radio
+          v-for="option in processManagerOptions"
+          :key="option.value"
+          :value="option.value"
+          :label="option.label"
+          :description="option.hint"
+          class="flex-1 -mr-1 last:mr-0 px-3 py-2 border border-outline-gray-2 data-[state=checked]:border-outline-gray-4"
+        />
+      </RadioGroup>
+
+      <TextInput
+        v-if="!wildcardDomains.length"
+        v-model="adminDomain"
+        label="Admin domain"
+        required
+        placeholder="my-admin.example.com"
+        pattern="([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}"
+        title="A domain like my-admin.example.com"
+        description="Point its DNS A record to this server before you create the bench."
+        @input="error = ''"
+      />
+
+      <div v-else class="flex items-end gap-2">
+        <TextInput
+          v-model="adminPrefix"
+          label="Admin domain"
+          required
+          placeholder="my-admin"
+          pattern="[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?"
+          title="Letters, numbers and hyphens, not starting or ending with a hyphen"
+          class="flex-1 min-w-0"
+          @input="error = ''"
+        />
+
+        <Select
+          v-if="wildcardDomains.length > 1"
+          v-model="selectedSuffix"
+          side="bottom"
+          class="w-48 shrink-0"
+          :options="wildcardDomains.map((domain) => ({ label: domain, value: domain }))"
+        />
+
+        <span v-else class="flex items-center h-7 text-base text-ink-gray-6 shrink-0">
+          {{ wildcardDomains[0] }}
+        </span>
+      </div>
+
+      <ErrorMessage v-if="error" :message="error" />
+      <p v-if="status" class="text-ink-gray-6 text-sm">{{ status }}</p>
+    </form>
+
+    <template #actions>
+      <div v-if="provisioning" class="flex items-center gap-2">
+        <span class="text-sm text-ink-gray-5 tabular-nums">
+          {{ elapsedLabel }} · opens when ready
+        </span>
+
+        <Button
+          class="ml-auto"
+          variant="subtle"
+          icon-right="lucide-arrow-up-right"
+          label="Open setup now"
+          @click="openWizardInNewTab"
+        />
+      </div>
+
+      <div v-else class="flex justify-end gap-2">
         <Button variant="ghost" @click="show = false">
           {{ isProduction === false ? 'Close' : 'Cancel' }}
         </Button>
 
         <Button
           v-if="isProduction === true"
+          type="submit"
+          form="new-bench-form"
           variant="solid"
+          label="Create"
           :loading="creating"
-          @click="createBench"
-          >Create</Button
-        >
+        />
       </div>
     </template>
   </Dialog>

@@ -82,17 +82,17 @@ test('Create a site', async ({ page }) => {
   await page.goto('/sites')
   await page.getByRole('button', { name: 'New site' }).click()
   await page.getByRole('textbox', { name: 'Site name' }).fill(site)
-  await page.getByRole('button', { name: 'Create Site' }).click()
+  await page.getByRole('button', { name: `Create ${site}` }).click()
 
   await waitForTask(page, new RegExp(`/sites/${site}$`))
-  await expect(page.getByRole('banner')).toContainText(site)
+  await expect(page.locator('header')).toContainText(site)
 })
 
 test('Install an app', async ({ page }) => {
   await page.goto(`/sites/${site}`)
   await page.getByRole('button', { name: 'Install app' }).click()
   await appRow(page, 'Blog', 'Install').getByRole('button', { name: 'Install' }).click()
-  await page.getByRole('dialog', { name: 'Install Blog on' }).getByRole('button', { name: 'Install' }).click()
+  await page.getByRole('dialog', { name: 'Install Blog' }).getByRole('button', { name: 'Install' }).click()
 
   await waitForTask(page, new RegExp(`/sites/${site}/apps$`))
   await expect(page.getByRole('img', { name: 'Blog', exact: true })).toBeVisible()
@@ -109,10 +109,10 @@ test('Uninstall the app', async ({ page }) => {
   await expect(action).toBeVisible()
   await action.click()
 
-  const dialog = page.getByRole('dialog', { name: /^(Remove|Uninstall) App$/ })
+  const dialog = page.getByRole('dialog', { name: /^(Remove|Uninstall) Blog$/ })
   await expect(dialog).toBeVisible()
-  if (await page.getByRole('dialog', { name: 'Remove App' }).isVisible()) {
-    await dialog.getByRole('button', { name: /^Uninstall .*stops working, and every doctype/ }).click()
+  if (await page.getByRole('dialog', { name: 'Remove Blog' }).isVisible()) {
+    await dialog.getByRole('radio', { name: /^Uninstall/ }).click()
   }
   await dialog.getByRole('button', { name: 'Uninstall', exact: true }).click()
 
@@ -133,19 +133,19 @@ test('Reset the site', async ({ page }) => {
   await page.goto(`/sites/${site}/settings`)
   await page.getByRole('button', { name: 'Reset', exact: true }).click()
 
-  const dialog = page.getByRole('dialog', { name: 'Reset Site' })
+  const dialog = page.getByRole('dialog', { name: 'Reset site' })
   await dialog.getByRole('textbox').fill(site)
   await dialog.getByRole('button', { name: 'Reset site' }).click()
 
   await expect(page).toHaveURL(/\/insights\/tasks\/.+/)
-  await expect(page.getByRole('banner')).toContainText('Success', { timeout: 240_000 })
+  await expect(page.locator('header')).toContainText('Success', { timeout: 240_000 })
 })
 
 test('Drop the site', async ({ page }) => {
   await page.goto(`/sites/${site}/settings`)
   await page.getByRole('button', { name: 'Drop', exact: true }).click()
 
-  const dialog = page.getByRole('dialog', { name: 'Drop Site' })
+  const dialog = page.getByRole('dialog', { name: 'Drop site' })
   await dialog.getByRole('textbox').fill(site)
   await dialog.getByRole('checkbox', { name: 'Take a backup before dropping' }).uncheck()
 

@@ -18,7 +18,7 @@ test('Shows table sizes for a site', async ({ page }) => {
   const site = await firstSite(page)
 
   await page.goto('/database/analyzer')
-  await page.getByRole('banner').getByRole('combobox').click()
+  await page.getByRole('combobox').filter({ hasText: 'All databases' }).click()
   await page.getByRole('option', { name: site, exact: true }).click()
   await page.getByPlaceholder('Search tables').fill('tabDocType')
 

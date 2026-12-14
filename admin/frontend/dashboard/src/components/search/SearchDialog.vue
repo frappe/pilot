@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 
 import Scrollbar from '@/components/common/Scrollbar.vue'
 
+import { loadSwitchBenches, useAppMenu } from '@/components/navigation/useAppMenu'
 import { useSearchIndex } from '@/components/search/index'
 import type { SearchItem } from '@/components/search/index'
 import { filterIndex, highlightMatch } from '@/components/search/utils'
@@ -18,6 +19,7 @@ const inputRef = useTemplateRef('inputRef')
 const resultsRef = useTemplateRef('resultsRef')
 const searchIndex = useSearchIndex()
 const { load: loadSites } = useSites()
+const { session } = useAppMenu()
 
 const filtered = computed(() => filterIndex(searchIndex.value, query.value))
 const flatItems = computed(() => Object.values(filtered.value).flatMap((group) => group.items))
@@ -29,6 +31,7 @@ watch(filtered, () => {
 watch(open, (isOpen) => {
   if (!isOpen) return
   loadSites()
+  if (session.allowBenchManagement) loadSwitchBenches()
   query.value = ''
   activeIndex.value = -1
   nextTick(() => inputRef.value?.focus())
@@ -102,6 +105,10 @@ const navigate = (delta: number) => {
               <span :class="item.icon" class="size-4 shrink-0 text-ink-gray-6" />
 
               <span class="min-w-0 flex-1 truncate" v-html="highlightMatch(item.name, query)" />
+
+              <span v-if="item.description" class="shrink-0 text-sm text-ink-gray-5">
+                {{ item.description }}
+              </span>
             </div>
           </template>
         </div>
