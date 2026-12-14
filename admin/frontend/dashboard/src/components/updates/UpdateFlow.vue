@@ -295,9 +295,7 @@ const runStages = computed(() => {
 
   if (props.op.kind === 'update' && props.op.apps.length) list.push(appsStage.value)
 
-  list.push(
-    siteStage('migrate', 'Migrate', 'migrate', migratedStatus),
-  )
+  if (props.op.sites.length) list.push(siteStage('migrate', 'Migrate', 'migrate', migratedStatus))
 
   if (isRestoring.value) return list
 

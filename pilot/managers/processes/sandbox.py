@@ -24,6 +24,7 @@ CONTROL_DIRECTORIES = (
     "frappe_cloud",
     "site-renames",
     "site-creations",
+    "redis-modules",
 )
 CONTROL_FILES = (
     "site-aliases.json",

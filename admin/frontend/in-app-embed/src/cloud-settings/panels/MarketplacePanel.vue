@@ -59,6 +59,7 @@ const pending = reactive<Record<string, string>>({})
 const errors = reactive<Record<string, string>>({})
 const showUpdates = ref(false)
 const updatingAll = ref(false)
+const submittingUpdate = ref(false)
 const updateAllError = ref('')
 const blocker = ref<{ message: string; actionLabel: string; actionUrl: string } | null>(null)
 const uninstallTarget = ref<MarketplaceApp | null>(null)
@@ -145,7 +146,8 @@ const sortedApps = computed(() =>
 
 // An app with a progress card shows its state there only, not in its row as well.
 const sections = computed(() => {
-  const listed = sortedApps.value.filter((app) => !cardTasks.value.some((item) => item.name === app.name))
+  const busy = new Set(cardTasks.value.flatMap((item) => item.apps || [item.name]))
+  const listed = sortedApps.value.filter((app) => !busy.has(app.name))
 
   return [
     { label: __('Installed'), apps: listed.filter((app) => app.installed) },
@@ -153,18 +155,31 @@ const sections = computed(() => {
   ].filter((section) => section.apps.length)
 })
 
-// Install and uninstall run as tasks that take minutes, so they get a progress card.
-const isCardVerb = (verb: string) => verb === 'install' || verb === 'uninstall'
+// Install, uninstall and update run as tasks that take minutes, so they get a progress card.
+const isCardVerb = (verb: string) => ['install', 'uninstall', 'update'].includes(verb)
+
+// An update is titled by the apps it lists, such as "CRM and Helpdesk".
+const getCardTitle = (name: string, apps?: string[]) => {
+  if (!apps) return name === '*' ? __('Selected apps') : appTitles.value[name] || name
+
+  return listFormat.format(apps.map((app) => appTitles.value[app] || app))
+}
+
+const getCardLogo = (name: string, apps?: string[]) => {
+  const names = apps || [name]
+
+  return names.length === 1 ? appLogos.value[names[0]] || '' : ''
+}
 
 const cardTasks = computed(() =>
   Object.entries(appTasks)
-    .filter(([name, entry]) => name !== '*' && isCardVerb(entry.verb))
+    .filter(([, entry]) => isCardVerb(entry.verb))
     .map(([name, entry]) => ({
       ...entry,
-      verb: entry.verb as 'install' | 'uninstall',
+      verb: entry.verb as 'install' | 'uninstall' | 'update',
       name,
-      title: appTitles.value[name] || name,
-      logoUrl: appLogos.value[name] || '',
+      title: getCardTitle(name, entry.apps),
+      logoUrl: getCardLogo(name, entry.apps),
     })),
 )
 
@@ -183,9 +198,12 @@ const retryTask = (item: { name: string; title: string; verb: string }) =>
   item.verb === 'uninstall' ? uninstall(item, 'uninstall') : install(item)
 
 // A trial can't open its server, so its failed card offers a copy for support instead.
-const getTaskUrl = (taskId: string) => {
-  const server = store.state.context.server_url
-  return server && !store.isOnTrial() ? `${server.replace(/\/$/, '')}/insights/tasks/${taskId}` : ''
+// A failed update waits on the updates page, where the user retries or restores it.
+const getTaskUrl = ({ taskId, verb }: { taskId: string; verb: string }) => {
+  const server = store.state.context.server_url?.replace(/\/$/, '')
+  if (!server || store.isOnTrial()) return ''
+
+  return verb === 'update' ? `${server}/updates` : `${server}/insights/tasks/${taskId}`
 }
 
 const dismissTask = (name: string) => {
@@ -228,49 +246,58 @@ const toastDone = (label: string, verb: keyof typeof ACTION) =>
   })
 
 // A watch outlives the panel. A reopened panel joins it and leaves the toasts to the first watcher.
-const watchTask = (name: string, taskId: string, verb: keyof typeof ACTION) => {
+const watchTask = (name: string, taskId: string, verb: keyof typeof ACTION, apps?: string[]) => {
   if (!taskId) return undefined
 
-  rememberTask(site, name, { taskId, verb })
-  return watchAppTask(name, taskId, verb)
+  rememberTask(site, name, { taskId, verb, apps })
+  return watchAppTask(name, taskId, verb, apps)
 }
 
-const updateAll = async ({ apps, taskId }: { apps?: string[]; taskId?: string }) => {
-  let finished = false
-  let isJoined = false
-  updatingAll.value = true
+// The dialog only starts the update. Its progress and failure show on the update card.
+const submitUpdate = async ({ apps }: { apps: string[] }) => {
+  submittingUpdate.value = true
   updateAllError.value = ''
   blocker.value = null
 
   try {
-    const { task_id } = taskId ? { task_id: taskId } : await updateApps(apps)
-    const watch = watchTask('*', task_id, 'update')
+    const { task_id } = await updateApps(apps)
+    showUpdates.value = false
+    trackUpdate(task_id, apps)
+  } catch (exception) {
+    blocker.value = asBlocker(exception)
+
+    if (blocker.value) showUpdates.value = false
+    else updateAllError.value = getErrorMessage(exception)
+  } finally {
+    submittingUpdate.value = false
+  }
+}
+
+const trackUpdate = async (taskId: string, apps?: string[]) => {
+  let finished = false
+  let failed = false
+  let isJoined = false
+  updatingAll.value = true
+  const label = getCardTitle('*', apps)
+
+  try {
+    const watch = watchTask('*', taskId, 'update', apps)
     isJoined = Boolean(watch?.isJoined)
 
-    const done = await settle(watch?.outcome, ACTION.update, __('all apps'))
+    const done = await settle(watch?.outcome, ACTION.update, label)
     finished = done === true
 
     await store.loadMarketplace(true)
 
-    if (done && !isJoined) toastDone(__('All apps'), 'update')
-
-    showUpdates.value = false
+    if (done && !isJoined) toastDone(label, 'update')
   } catch (exception) {
-    finished = true
-    blocker.value = asBlocker(exception)
+    finished = failed = true
 
-    if (blocker.value) {
-      showUpdates.value = false
-    } else {
-      updateAllError.value = getErrorMessage(exception)
-
-      if (!showUpdates.value && !isJoined) toast.error(updateAllError.value)
-    }
+    if (!isJoined) toast.error(getErrorMessage(exception), { description: appTasks['*']?.task?.error || undefined })
   } finally {
-    if (finished) {
-      rememberTask(site, '*')
-      delete appTasks['*']
-    }
+    if (finished) rememberTask(site, '*')
+    // A failed card stays until the user dismisses it.
+    if (finished && !failed) delete appTasks['*']
     updatingAll.value = false
   }
 }
@@ -330,7 +357,7 @@ const runAction = async (app: Pick<MarketplaceApp, 'name' | 'title'>, verb: keyo
 const resumeTasks = () => {
   const tasks = getRememberedTasks(site)
 
-  if (tasks['*'] && !updatingAll.value) updateAll({ taskId: tasks['*'].taskId })
+  if (tasks['*'] && !updatingAll.value) trackUpdate(tasks['*'].taskId, tasks['*'].apps)
 
   for (const [name, task] of Object.entries(tasks)) {
     if (name === '*' || pending[name]) continue
@@ -441,9 +468,9 @@ const settle = async (wait: Promise<TaskOutcome> | undefined, action: { verb: st
   <UpdateAppsDialog
     v-model="showUpdates"
     :apps="appsWithUpdates"
-    :updating="updatingAll"
+    :submitting="submittingUpdate"
     :error="updateAllError"
-    @submit="updateAll"
+    @submit="submitUpdate"
   />
 
   <UninstallAppDialog

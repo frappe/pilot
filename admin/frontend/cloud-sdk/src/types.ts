@@ -19,7 +19,8 @@ export interface AccountLinks {
 }
 
 export interface TaskSubmission { task_id: string }
-export interface TaskStep { key: string; label: string; status: 'running' | 'done' | 'failed'; started_at: number }
+/** An update lists its later steps as pending, and sends no start time. */
+export interface TaskStep { key: string; label: string; status: 'pending' | 'running' | 'done' | 'failed'; started_at?: number }
 export interface TaskStatus {
   status?: string
   exit_code?: number | null
@@ -32,6 +33,12 @@ export interface TaskStatus {
   percent?: number | null
   /** The task's last output line, when it failed. */
   error?: string | null
+}
+
+/** Someone else, such as a partner, pays for this site's server, so the site cannot reach its billing. */
+export interface ManagedBilling {
+  /** The name of the team that manages billing. */
+  managed_by: string
 }
 
 export interface BillingSummary {

@@ -236,6 +236,12 @@ def test_redis_version_defaults_to_none() -> None:
     assert config.redis.version is None
 
 
+def test_redisearch_is_on_by_default_and_left_out_of_bench_toml() -> None:
+    config = BenchConfig.from_file(FIXTURES_DIR / "minimal.toml")
+    assert config.redis.redisearch is True
+    assert "redisearch" not in config.dumps()
+
+
 def test_postgres_defaults_when_section_absent() -> None:
     config = load_from_dict(copy.deepcopy(MINIMAL_VALID_DATA))
     assert config.postgres.host == "localhost"
@@ -750,6 +756,7 @@ def test_every_field_survives_a_round_trip(tmp_path: Path) -> None:
     config.redis.cache_port = 13001
     config.redis.queue_port = 11001
     config.redis.version = "7.2"
+    config.redis.redisearch = False
 
     config.workers.groups = [WorkerGroup(queues=["default", "short"], count=3)]
 
