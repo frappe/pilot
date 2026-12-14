@@ -11,10 +11,12 @@ import {
 } from '@/components/settings/sections'
 import { useSession } from '@/composables/auth/useSession'
 import { useSites } from '@/composables/sites/useSites'
+import { benchNote, canOpenBench, isCurrentBench, openBench } from '@/utils/benchLinks'
 
 export interface SearchItem {
   name: string
   icon: string
+  description?: string
   route?: string
   onSelect?: () => void
 }
@@ -24,7 +26,7 @@ export type SearchGroups = Record<string, { items: SearchItem[] }>
 export const useSearchIndex = () => {
   const { session } = useSession()
   const { setColorScheme } = useColorScheme()
-  const { showBenches, showNewBench } = useAppMenu()
+  const { benches, showBenches, showNewBench } = useAppMenu()
   const { sites } = useSites()
 
   return computed((): SearchGroups => {
@@ -46,6 +48,16 @@ export const useSearchIndex = () => {
         })),
       }
 
+    if (session.allowBenchManagement && benches.value.length)
+      groups.Benches = {
+        items: benches.value.map((bench) => ({
+          name: bench.name,
+          icon: isCurrentBench(bench, session.benchName) ? 'lucide-check' : 'lucide-server',
+          description: benchNote(bench, session.benchName),
+          onSelect: canOpenBench(bench, session.benchName) ? () => openBench(bench) : undefined,
+        })),
+      }
+
     const actions: SearchItem[] = [
       { name: 'New site', icon: 'lucide-plus', route: '/sites?new=1' },
       {
@@ -59,8 +71,8 @@ export const useSearchIndex = () => {
         ? [
             { name: 'New bench', icon: 'lucide-plus', onSelect: () => (showNewBench.value = true) },
             {
-              name: 'Switch bench',
-              icon: 'lucide-repeat',
+              name: 'Manage benches',
+              icon: 'lucide-layers',
               onSelect: () => (showBenches.value = true),
             },
           ]
