@@ -76,14 +76,10 @@ const confirm = async () => {
     :disabled="!branch"
     @confirm="confirm"
   >
-    <p class="text-ink-gray-6 text-p-sm">
-      {{ app?.title }}
-      is on {{ app?.branch || 'a detached commit' }}. This applies to every site.
-    </p>
-
     <Combobox
       v-model="branch"
       label="New branch"
+      :description="`${app?.title} is on ${app?.branch || 'a detached commit'}. Applies to every site.`"
       :options="options"
       :placeholder="loadingBranches ? 'Loading branches…' : 'Choose a branch'"
       :disabled="loadingBranches"

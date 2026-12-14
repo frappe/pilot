@@ -77,6 +77,7 @@ class GitHubProvider(GitProvider):
                         "description": r.get("description") or "",
                         "default_branch": r.get("default_branch") or "",
                         "clone_url": r.get("clone_url") or "",
+                        "owner_avatar_url": (r.get("owner") or {}).get("avatar_url") or "",
                     }
                 )
             if len(batch) < 100:

@@ -10,7 +10,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  icon: 'lucide-pilot-site',
+  icon: 'lucide-globe',
   selected: false,
   disabled: false,
   interactive: true,

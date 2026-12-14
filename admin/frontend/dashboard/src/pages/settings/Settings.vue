@@ -18,13 +18,13 @@ const themeModel = computed({
 
 const menuRows = computed(() => [
   {
-    icon: 'lucide-server-cog',
+    icon: 'lucide-settings-2',
     label: 'Server settings',
     onClick: () => router.push({ name: 'Settings' }),
   },
   session.allowBenchManagement && {
-    icon: 'lucide-repeat',
-    label: 'Switch Bench',
+    icon: 'lucide-layers',
+    label: 'Manage benches',
     onClick: () => (showBenches.value = true),
   },
   {

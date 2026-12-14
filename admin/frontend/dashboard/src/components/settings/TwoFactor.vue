@@ -3,6 +3,7 @@ import { Button, Dialog, ErrorMessage, Spinner, TextInput, toast } from 'frappe-
 import QrcodeVue from 'qrcode.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { twoFactorApi } from '@/api/twoFactor'
+import CodeBlock from '@/components/common/CodeBlock.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Table from '@/components/common/Table.vue'
 import SettingsIllustration from '@/components/settings/SettingsIllustration.vue'
@@ -47,6 +48,14 @@ const otp = ref('')
 const enrollment = ref<TwoFactorEnrollment | null>(null)
 const codes = ref<string[]>([])
 const removing = ref<TwoFactorCredential | null>(null)
+
+const isLastDevice = computed(() => devices.value.length === 1)
+
+const removingLastUsed = computed(() => {
+  const lastUsed = removing.value?.last_used_at
+
+  return lastUsed ? `Last used ${fmtDateTime(lastUsed * 1000)}` : 'Never used'
+})
 
 // Dismissing the dialog abandons the pending credential, which would otherwise sit in
 // the store consuming one of the device slots until it expires.
@@ -247,14 +256,13 @@ onMounted(load)
     </Table>
 
     <div v-if="status.enabled" class="pt-2 border-t border-outline-gray-1">
-      <div class="-mx-3">
-        <SettingsRow
-          label="Recovery codes"
-          :description="`${status.recovery_codes_remaining} unused. Use one when no device is available.`"
-        >
-          <Button @click="showRegenerate = true">Regenerate</Button>
-        </SettingsRow>
-      </div>
+      <SettingsRow
+        class="-mx-3"
+        label="Recovery codes"
+        :description="`${status.recovery_codes_remaining} unused. Use one when no device is available.`"
+      >
+        <Button @click="showRegenerate = true">Regenerate</Button>
+      </SettingsRow>
     </div>
   </div>
 
@@ -275,18 +283,16 @@ onMounted(load)
           Scan with Authy, Bitwarden, Microsoft Authenticator or any TOTP app.
         </p>
 
-        <div class="flex justify-center">
-          <QrcodeVue
-            :value="enrollment.provisioning_url"
-            :size="208"
-            :margin="4"
-            background="#ffffff"
-            foreground="#000000"
-            level="M"
-            render-as="svg"
-            class="rounded-6"
-          />
-        </div>
+        <QrcodeVue
+          :value="enrollment.provisioning_url"
+          :size="208"
+          :margin="4"
+          background="#ffffff"
+          foreground="#000000"
+          level="M"
+          render-as="svg"
+          class="mx-auto rounded-6"
+        />
 
         <details class="group">
           <summary class="flex items-center gap-1.5 text-ink-gray-6 cursor-pointer select-none">
@@ -294,12 +300,7 @@ onMounted(load)
             Can't scan? Enter the key by hand
           </summary>
 
-          <div class="bg-surface-gray-2 mt-2 p-3 rounded-6">
-            <p class="font-mono text-ink-gray-8 break-all">{{ enrollment.secret }}</p>
-            <button class="mt-1 text-ink-blue-2 text-base" @click="copy(enrollment.secret)">
-              Copy key
-            </button>
-          </div>
+          <CodeBlock :code="enrollment.secret" class="mt-2" />
         </details>
 
         <TextInput
@@ -353,25 +354,43 @@ onMounted(load)
     </template>
   </Dialog>
 
-  <Dialog v-model="showRemove" title="Remove device" size="md">
-    <p class="text-ink-gray-7 text-p-base">
-      Remove <strong>{{ removing?.name }}</strong>? Its codes stop working. Removing the last device
-      turns two-factor off.
+  <Dialog
+    v-model="showRemove"
+    :title="isLastDevice ? 'Turn off two-factor' : 'Remove device'"
+    size="lg"
+  >
+    <div class="flex items-center gap-3 px-3 py-2.5 border border-outline-gray-1.5 rounded-5">
+      <span class="flex justify-center items-center bg-surface-gray-2 rounded-4 size-8 shrink-0">
+        <span class="size-4 text-ink-gray-5 lucide-key-round" aria-hidden="true" />
+      </span>
+
+      <span class="flex flex-col flex-1 gap-0.5 min-w-0">
+        <span class="text-base-medium text-ink-gray-8 truncate">{{ removing?.name }}</span>
+        <span class="text-ink-gray-5 text-sm">{{ removingLastUsed }}</span>
+      </span>
+    </div>
+
+    <p class="mt-4 text-ink-gray-6 text-p-base">
+      {{ isLastDevice
+          ? 'This is your only device. Two-factor turns off and the recovery codes are deleted.'
+          : 'Codes from this device stop working.' }}
     </p>
 
     <ErrorMessage v-if="error" :message="error" class="mt-2" />
+
     <template #actions>
       <div class="flex justify-end gap-2">
         <Button variant="ghost" @click="showRemove = false">Cancel</Button>
-        <Button variant="solid" theme="red" :loading="busy" @click="confirmRemove">Remove</Button>
+        <Button variant="solid" theme="red" :loading="busy" @click="confirmRemove">
+          {{ isLastDevice ? 'Remove and turn off' : 'Remove device' }}
+        </Button>
       </div>
     </template>
   </Dialog>
 
   <Dialog v-model="showRegenerate" title="Regenerate recovery codes" size="md">
     <p class="text-ink-gray-7 text-p-base">
-      This replaces all existing codes, including unused ones. Anything you saved earlier stops
-      working.
+      Your current codes stop working and you get a new set to save.
     </p>
 
     <ErrorMessage v-if="error" :message="error" class="mt-2" />

@@ -51,7 +51,7 @@ def create_site(page: Page, base_url: str, site_name: str) -> None:
     task_id = run_task_action(
         page,
         "/api/v1/sites",
-        lambda: dialog.get_by_role("button", name="Create Site").click(),
+        lambda: dialog.get_by_role("button", name=f"Create {site_name}").click(),
     )
     wait_for_task(page.request, base_url, task_id)
 
