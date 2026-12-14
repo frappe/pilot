@@ -84,6 +84,14 @@ def test_expired_token_rejected() -> None:
     assert _verify(_mint(exp=int(time.time()) - 10), JWKS_URL, AUDIENCE) is None
 
 
+def test_token_from_a_central_clock_a_little_ahead_verifies() -> None:
+    assert _verify(_mint(iat=int(time.time()) + 3), JWKS_URL, AUDIENCE) is not None
+
+
+def test_token_issued_far_in_the_future_rejected() -> None:
+    assert _verify(_mint(iat=int(time.time()) + 30), JWKS_URL, AUDIENCE) is None
+
+
 def test_token_without_exp_rejected() -> None:
     # A non-expiring token is refused outright (PyJWT does not require exp by
     # default); this also keeps the login endpoint from reading a missing exp.
