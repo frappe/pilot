@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Button, Checkbox, Dialog, ErrorMessage, LoadingText } from 'frappe-ui'
+import { Button, Checkbox, Dialog, ErrorMessage, Skeleton, Switch } from 'frappe-ui'
 
 import AppIcon from '@/components/apps/AppIcon.vue'
 
@@ -57,6 +57,10 @@ const toggle = (name: string) => {
   selected.value = next
 }
 
+const allSelected = computed(() => selected.value.size === appNames.value.length)
+const isCommit = (version = '') => /^[0-9a-f]{7,40}$/.test(version)
+const shortVersion = (version = '') => (isCommit(version) ? version.slice(0, 7) : version)
+
 const toggleAll = () => {
   selected.value =
     selected.value.size === appNames.value.length ? new Set() : new Set(appNames.value)
@@ -82,84 +86,100 @@ const runUpdate = async () => {
 </script>
 
 <template>
-  <Dialog v-model="open" title="Updates" size="md">
-    <div class="flex flex-col gap-4">
-      <LoadingText v-if="checking" class="justify-center py-8" />
-
-      <p v-else-if="!appNames.length" class="py-6 text-ink-gray-5 text-sm text-center">
-        Your bench is up to date.
-      </p>
-
-      <template v-else>
-        <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <span class="text-ink-gray-5 text-sm">
-              {{ selected.size }}
-              of {{ appNames.length }} selected
-            </span>
-
-            <Button variant="ghost" @click="toggleAll">
-              {{ selected.size === appNames.length ? 'Unselect all' : 'Select all' }}
-            </Button>
-          </div>
-
-          <div class="flex flex-col gap-3 max-h-80 overflow-y-auto">
-            <button
-              v-for="name in appNames"
-              :key="name"
-              type="button"
-              role="checkbox"
-              :aria-checked="selected.has(name)"
-              class="flex items-center gap-2.5 pr-2 text-left"
-              @click="toggle(name)"
-            >
-              <AppIcon :name="name" size="xl" />
-              <span class="flex-1 min-w-0">
-                <p class="font-medium text-ink-gray-8 truncate">
-                  {{ titleMap[name] || name }}
-                </p>
-
-                <p
-                  v-if="updates[name]"
-                  class="flex items-center gap-1 mt-0.5 font-mono text-ink-gray-5 text-p-xs truncate"
-                >
-                  {{ updates[name].current }}
-                  <span class="lucide-arrow-right size-3 shrink-0 text-ink-gray-4" />
-                  <span class="text-ink-green-6">{{ updates[name].target }}</span>
-                </p>
-              </span>
-
-              <Checkbox
-                :model-value="selected.has(name)"
-                class="pointer-events-none shrink-0"
-                tabindex="-1"
-                aria-hidden="true"
-              />
-            </button>
-          </div>
-        </div>
-
-        <label v-if="isMigrating" class="flex items-center gap-2 pt-2 cursor-pointer">
-          <Checkbox v-model="safeguard" />
-          <span class="text-ink-gray-7 text-base">Take backup of sites</span>
-        </label>
-      </template>
-
-      <ErrorMessage v-if="error" :message="error" />
+  <Dialog v-model="open" title="Update apps" size="md">
+    <div
+      v-if="!checking && !appNames.length"
+      class="flex flex-col items-center gap-1 py-8 text-center"
+    >
+      <span class="mb-3 size-6 text-ink-gray-4 lucide-circle-check" aria-hidden="true" />
+      <p class="text-base-medium text-ink-gray-8">Bench is up to date</p>
+      <p class="text-ink-gray-6 text-p-sm">Every app is on its latest version.</p>
     </div>
+
+    <template v-else>
+      <div
+        class="flex items-center gap-3 border-b border-outline-gray-1.5 h-8 text-ink-gray-5 text-sm"
+      >
+        <Skeleton v-if="checking" class="rounded-1 size-3.5" />
+
+        <Checkbox
+          v-else
+          :model-value="allSelected"
+          :indeterminate="selected.size > 0 && !allSelected"
+          aria-label="Select all"
+          @update:model-value="toggleAll"
+        />
+
+        <span class="flex-1">Apps</span>
+        <span>Version</span>
+      </div>
+
+      <div class="max-h-80 overflow-y-auto">
+        <template v-if="checking">
+          <div v-for="row in 4" :key="row" class="flex items-center gap-3 h-10">
+            <Skeleton class="rounded-1 size-3.5" />
+            <Skeleton class="rounded-2 size-5" />
+            <Skeleton class="rounded-1 w-24 h-3" />
+            <Skeleton class="ml-auto rounded-1 w-28 h-3" />
+          </div>
+        </template>
+
+        <label
+          v-for="name in appNames"
+          v-show="!checking"
+          :key="name"
+          class="group flex items-center gap-3 h-10 cursor-pointer"
+        >
+          <Checkbox :model-value="selected.has(name)" @update:model-value="toggle(name)" />
+          <AppIcon :name="name" size="sm" />
+
+          <span
+            class="flex-1 text-ink-gray-8 group-hover:text-ink-gray-9 text-base truncate transition-colors duration-150"
+          >
+            {{ titleMap[name] || name }}
+          </span>
+
+          <span
+            v-if="updates[name]"
+            class="flex items-center gap-1.5 text-sm tabular-nums shrink-0"
+            :class="isCommit(updates[name].current) && 'font-mono'"
+          >
+            <span class="text-ink-gray-5">
+              {{ shortVersion(updates[name].current) }}
+            </span>
+            <span class="size-3.5 text-ink-gray-4 lucide-arrow-right" aria-hidden="true" />
+            <span class="text-ink-gray-8">
+              {{ shortVersion(updates[name].target) }}
+            </span>
+          </span>
+        </label>
+      </div>
+
+      <Switch
+        v-model="safeguard"
+        class="mt-2 pt-4 border-t border-outline-gray-1.5"
+        label="Take backup of sites"
+        :description="isMigrating || checking ? 'Before the migrate runs' : 'No migrate in this update'"
+        :disabled="!isMigrating"
+      />
+    </template>
+
+    <ErrorMessage v-if="error" class="mt-4" :message="error" />
 
     <template #actions>
       <div class="flex justify-end gap-2">
-        <Button variant="ghost" @click="open = false">Cancel</Button>
+        <Button variant="subtle" @click="open = false">
+          {{ appNames.length || checking ? 'Cancel' : 'Close' }}
+        </Button>
+
         <Button
-          v-if="appNames.length"
+          v-if="appNames.length || checking"
           variant="solid"
+          :label="updateLabel"
           :loading="updating"
           :disabled="!selected.size"
           @click="runUpdate"
-        >
-          {{ updateLabel }}
-        </Button>
+        />
       </div>
     </template>
   </Dialog>
