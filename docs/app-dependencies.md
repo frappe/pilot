@@ -50,6 +50,31 @@ Version comparison follows PEP 440, which excludes pre-releases from an exclusiv
 bench running frappe `develop` reports `17.0.0-dev`, and that does **not** satisfy `<17.0.0`. An app
 that declares it stops at 16 is held to it rather than silently running on 17.
 
+### Optional apps
+
+An app that works with another app but does not need it names it in
+`[tool.bench.optional-frappe-dependencies]`:
+
+```toml
+[tool.bench.optional-frappe-dependencies]
+whatsapp = ">=1.7.0,<2.0.0"
+```
+
+Pilot never installs these apps. Where the bench has the app, its installed version is held to the
+range, as for `frappe-dependencies`. Where it does not, nothing is checked.
+
+The table holds Frappe apps only. `[project.optional-dependencies]` is not read for this: its
+entries are PyPI packages, and a package can share a name with an unrelated app on the bench, as
+the `raven` Sentry client does with the Raven app.
+
+Both tables are checked in both directions. Updating whatsapp to `2.0.0` on a bench whose CRM
+declares the range above fails on the whatsapp update, not later when CRM moves:
+
+```
+'whatsapp' doesn't fit the app versions on this bench:
+  crm supports whatsapp >=1.7.0,<2.0.0, but this revision is 2.0.0
+```
+
 ### Resolution
 
 Pilot runs the real install command with `--dry-run`, carrying every other app's declared

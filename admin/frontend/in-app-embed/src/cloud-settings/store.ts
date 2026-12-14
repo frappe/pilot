@@ -108,7 +108,8 @@ export const settleTask = async (
   return false
 }
 
-type RememberedTask = { taskId: string; verb: string }
+/** `apps` names the apps an update covers, so a reopened panel can title its card. */
+type RememberedTask = { taskId: string; verb: string; apps?: string[] }
 
 const tasksKey = (site: string) => `cloud-settings:tasks:${site}`
 
@@ -136,6 +137,8 @@ export interface AppTask {
   verb: string
   task?: TaskStatus
   isUnreachable: boolean
+  /** The apps an update covers, when it covers more than the app it is keyed by. */
+  apps?: string[]
 }
 
 // Module state, so an app task keeps its watcher, and its toast, after the dialog closes.
@@ -143,11 +146,11 @@ export const appTasks = reactive<Record<string, AppTask>>({})
 const appTaskWaits = new Map<string, Promise<TaskOutcome>>()
 
 /** Wait for an app task until it ends. A second call for the same task joins the first wait. */
-export const watchAppTask = (name: string, taskId: string, verb: string) => {
+export const watchAppTask = (name: string, taskId: string, verb: string, apps?: string[]) => {
   const joined = appTaskWaits.get(taskId)
   if (joined) return { outcome: joined, isJoined: true }
 
-  appTasks[name] = { taskId, verb, isUnreachable: false }
+  appTasks[name] = { taskId, verb, isUnreachable: false, apps }
   const onUpdate = (task: TaskStatus | null) => {
     const entry = appTasks[name]
     if (entry?.taskId !== taskId) return
@@ -170,6 +173,8 @@ export const createStore =(context?: CloudContext, translator: CloudSettingsTran
     accountLinks: null as AccountLinks | null,
     accountLinksError: '',
     billing: null as BillingSummary | null,
+    /** The team that manages billing when the site cannot reach it, such as a partner. */
+    billingManagedBy: '',
     billingError: '',
     isNotConnectedToCentral: false,
     invoices: null as Invoice[] | null,
@@ -195,10 +200,12 @@ export const createStore =(context?: CloudContext, translator: CloudSettingsTran
   const loadBilling = async (force = false) => {
     state.billingError = ''
 
-    if (state.billing && !force) return
+    if ((state.billing || state.billingManagedBy) && !force) return
 
     try {
-      state.billing = await getBilling()
+      const billing = await getBilling()
+      state.billingManagedBy = 'managed_by' in billing ? billing.managed_by : ''
+      state.billing = 'managed_by' in billing ? null : billing
     } catch (exception) {
       state.isNotConnectedToCentral = isNotConnectedToCentral(exception)
       state.billingError = getErrorMessage(exception, undefined, translator)

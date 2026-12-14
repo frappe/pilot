@@ -728,6 +728,8 @@ class BenchConfig:
         }
         if self.redis.version:
             redis["version"] = self.redis.version
+        if not self.redis.redisearch:
+            redis["redisearch"] = False
         return redis
 
     def _workers_section(self) -> list[ConfigDict]:

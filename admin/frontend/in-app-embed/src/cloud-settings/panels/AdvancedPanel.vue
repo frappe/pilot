@@ -40,13 +40,17 @@ const rows = computed<Row[]>(() => {
       url: links?.server,
       disabled: isTrial,
     },
-    {
-      title: __('Frappe Cloud account'),
-      description: __('Team members, payment methods, all invoices and account settings.'),
-      label: __('Open account'),
-      url: links?.billing,
-    },
   ]
+
+  // Someone else, such as a partner, manages billing, so the site does not open its account.
+  if (props.store.state.billingManagedBy) return rows
+
+  rows.push({
+    title: __('Frappe Cloud account'),
+    description: __('Team members, payment methods, all invoices and account settings.'),
+    label: __('Open account'),
+    url: links?.billing,
+  })
 
   // A trial ends on its own, so only a paid site has a subscription to end.
   if (!isTrial)

@@ -82,7 +82,7 @@ const statusTheme = computed(() => {
             size="xs"
             variant="ghost"
             theme="red"
-            class="-mt-3 -mr-2"
+            class="-mr-1"
             icon="lucide-trash-2"
             :tooltip="`Uninstall ${app.title}`"
             :aria-label="`Uninstall ${app.title}`"
@@ -129,7 +129,7 @@ const statusTheme = computed(() => {
             :key="dependency.name"
             :text="`Needs ${dependency.title}`"
           >
-            <Badge :label="dependency.title" />
+            <Badge :label="dependency.title" size="sm" />
           </Tooltip>
         </div>
       </article>

@@ -118,7 +118,7 @@ const refresh = async () => {
       No config keys.
     </div>
 
-    <Table v-else :columns="columns" :rows="rows" height="max-h-96">
+    <Table v-else :columns="columns" :rows="rows" height="h-auto">
       <template #label="{ row }">
         <span :title="row.label">{{ row.label }}</span>
       </template>
