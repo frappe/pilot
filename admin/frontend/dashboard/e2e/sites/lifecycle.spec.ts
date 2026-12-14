@@ -82,10 +82,10 @@ test('Create a site', async ({ page }) => {
   await page.goto('/sites')
   await page.getByRole('button', { name: 'New site' }).click()
   await page.getByRole('textbox', { name: 'Site name' }).fill(site)
-  await page.getByRole('button', { name: 'Create Site' }).click()
+  await page.getByRole('button', { name: `Create ${site}` }).click()
 
   await waitForTask(page, new RegExp(`/sites/${site}$`))
-  await expect(page.getByRole('banner')).toContainText(site)
+  await expect(page.locator('header')).toContainText(site)
 })
 
 test('Install an app', async ({ page }) => {
@@ -138,7 +138,7 @@ test('Reset the site', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Reset site' }).click()
 
   await expect(page).toHaveURL(/\/insights\/tasks\/.+/)
-  await expect(page.getByRole('banner')).toContainText('Success', { timeout: 240_000 })
+  await expect(page.locator('header')).toContainText('Success', { timeout: 240_000 })
 })
 
 test('Drop the site', async ({ page }) => {
