@@ -310,147 +310,145 @@ const createBench = async () => {
     :title="provisioning ? 'Setting up bench' : 'New bench'"
     :showCloseButton="true"
   >
-    <div class="flex flex-col gap-6">
-      <ol v-if="provisioning" class="[--step-thread-color:var(--outline-gray-2)]">
-        <li
-          v-for="check in checks"
-          :key="check.label"
-          class="relative gap-x-3 grid grid-cols-[36px_minmax(0,1fr)] pb-6 last:pb-0 step-thread"
-          :class="check.status !== 'done' && 'step-thread-open'"
+    <ol v-if="provisioning" class="[--step-thread-color:var(--outline-gray-2)]">
+      <li
+        v-for="check in checks"
+        :key="check.label"
+        class="relative gap-x-3 grid grid-cols-[36px_minmax(0,1fr)] pb-6 last:pb-0 step-thread"
+        :class="check.status !== 'done' && 'step-thread-open'"
+      >
+        <span
+          class="relative place-items-center grid rounded-5 size-9"
+          :class="stepTone[check.status]"
         >
           <span
-            class="relative place-items-center grid rounded-5 size-9"
-            :class="stepTone[check.status]"
-          >
-            <span
-              v-if="typeof check.icon === 'string'"
-              class="size-4"
-              :class="check.icon"
-              aria-hidden="true"
-            />
-
-            <component :is="check.icon" v-else class="size-4" />
-          </span>
-
-          <span class="flex items-center min-w-0 min-h-9">
-            <span class="min-w-0">
-              <span
-                class="block text-base-medium truncate"
-                :class="check.status === 'waiting' ? 'text-ink-gray-5' : 'text-ink-gray-8'"
-              >
-                {{ check.label }}
-              </span>
-
-              <span class="block text-sm text-ink-gray-5 truncate">{{ check.detail }}</span>
-            </span>
-          </span>
-        </li>
-      </ol>
-
-      <div v-else-if="isProduction === null" class="flex flex-col gap-6">
-        <div class="flex flex-col gap-1.5">
-          <Skeleton class="rounded-4 w-20 h-3" />
-          <Skeleton class="rounded-4 h-7" />
-        </div>
-
-        <div class="flex flex-col gap-1.5">
-          <Skeleton class="rounded-4 w-28 h-3" />
-
-          <div class="gap-3 grid grid-cols-2">
-            <Skeleton class="rounded-4 h-14" />
-            <Skeleton class="rounded-4 h-14" />
-          </div>
-        </div>
-
-        <div class="flex flex-col gap-1.5">
-          <Skeleton class="rounded-4 w-24 h-3" />
-          <Skeleton class="rounded-4 h-7" />
-        </div>
-      </div>
-
-      <!-- Dev bench: guide to the CLI rather than auto-provisioning a
-           managed bench the host probably can't run. -->
-      <div v-else-if="isProduction === false" class="flex flex-col gap-3">
-        <p class="text-ink-gray-7 text-p-base">
-          This bench runs in development mode. Create new benches from the command line:
-        </p>
-
-        <CodeBlock code="pilot new my-bench" />
-      </div>
-
-      <!-- Production bench: a process manager is configured, so we create the
-           bench and route its domain to the setup wizard. -->
-      <form
-        v-else-if="isProduction === true"
-        id="new-bench-form"
-        class="flex flex-col gap-6"
-        @submit.prevent="createBench"
-      >
-        <TextInput
-          label="Bench name"
-          required
-          v-model="name"
-          placeholder="my-bench"
-          @input="error = ''"
-        />
-
-        <RadioGroup
-          v-model="processManager"
-          label="Process manager"
-          orientation="horizontal"
-          required
-        >
-          <Radio
-            v-for="option in processManagerOptions"
-            :key="option.value"
-            :value="option.value"
-            :label="option.label"
-            :description="option.hint"
-            class="flex-1 -mr-1 last:mr-0 px-3 py-2 border border-outline-gray-2 data-[state=checked]:border-outline-gray-4"
+            v-if="typeof check.icon === 'string'"
+            class="size-4"
+            :class="check.icon"
+            aria-hidden="true"
           />
-        </RadioGroup>
 
+          <component :is="check.icon" v-else class="size-4" />
+        </span>
+
+        <span class="flex items-center min-w-0 min-h-9">
+          <span class="min-w-0">
+            <span
+              class="block text-base-medium truncate"
+              :class="check.status === 'waiting' ? 'text-ink-gray-5' : 'text-ink-gray-8'"
+            >
+              {{ check.label }}
+            </span>
+
+            <span class="block text-sm text-ink-gray-5 truncate">{{ check.detail }}</span>
+          </span>
+        </span>
+      </li>
+    </ol>
+
+    <div v-else-if="isProduction === null" class="flex flex-col gap-6">
+      <div class="flex flex-col gap-1.5">
+        <Skeleton class="rounded-4 w-20 h-3" />
+        <Skeleton class="rounded-4 h-7" />
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <Skeleton class="rounded-4 w-28 h-3" />
+
+        <div class="gap-3 grid grid-cols-2">
+          <Skeleton class="rounded-4 h-14" />
+          <Skeleton class="rounded-4 h-14" />
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <Skeleton class="rounded-4 w-24 h-3" />
+        <Skeleton class="rounded-4 h-7" />
+      </div>
+    </div>
+
+    <!-- Dev bench: guide to the CLI rather than auto-provisioning a
+         managed bench the host probably can't run. -->
+    <div v-else-if="isProduction === false" class="flex flex-col gap-3">
+      <p class="text-ink-gray-7 text-p-base">
+        This bench runs in development mode. Create new benches from the command line:
+      </p>
+
+      <CodeBlock code="pilot new my-bench" />
+    </div>
+
+    <!-- Production bench: a process manager is configured, so we create the
+         bench and route its domain to the setup wizard. -->
+    <form
+      v-else-if="isProduction === true"
+      id="new-bench-form"
+      class="flex flex-col gap-6"
+      @submit.prevent="createBench"
+    >
+      <TextInput
+        label="Bench name"
+        required
+        v-model="name"
+        placeholder="my-bench"
+        @input="error = ''"
+      />
+
+      <RadioGroup
+        v-model="processManager"
+        label="Process manager"
+        orientation="horizontal"
+        required
+      >
+        <Radio
+          v-for="option in processManagerOptions"
+          :key="option.value"
+          :value="option.value"
+          :label="option.label"
+          :description="option.hint"
+          class="flex-1 -mr-1 last:mr-0 px-3 py-2 border border-outline-gray-2 data-[state=checked]:border-outline-gray-4"
+        />
+      </RadioGroup>
+
+      <TextInput
+        v-if="!wildcardDomains.length"
+        v-model="adminDomain"
+        label="Admin domain"
+        required
+        placeholder="my-admin.example.com"
+        pattern="([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}"
+        title="A domain like my-admin.example.com"
+        description="Point its DNS A record to this server before you create the bench."
+        @input="error = ''"
+      />
+
+      <div v-else class="flex items-end gap-2">
         <TextInput
-          v-if="!wildcardDomains.length"
-          v-model="adminDomain"
+          v-model="adminPrefix"
           label="Admin domain"
           required
-          placeholder="my-admin.example.com"
-          pattern="([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}"
-          title="A domain like my-admin.example.com"
-          description="Point its DNS A record to this server before you create the bench."
+          placeholder="my-admin"
+          pattern="[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?"
+          title="Letters, numbers and hyphens, not starting or ending with a hyphen"
+          class="flex-1 min-w-0"
           @input="error = ''"
         />
 
-        <div v-else class="flex items-end gap-2">
-          <TextInput
-            v-model="adminPrefix"
-            label="Admin domain"
-            required
-            placeholder="my-admin"
-            pattern="[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?"
-            title="Letters, numbers and hyphens, not starting or ending with a hyphen"
-            class="flex-1 min-w-0"
-            @input="error = ''"
-          />
+        <Select
+          v-if="wildcardDomains.length > 1"
+          v-model="selectedSuffix"
+          side="bottom"
+          class="w-48 shrink-0"
+          :options="wildcardDomains.map((domain) => ({ label: domain, value: domain }))"
+        />
 
-          <Select
-            v-if="wildcardDomains.length > 1"
-            v-model="selectedSuffix"
-            side="bottom"
-            class="w-48 shrink-0"
-            :options="wildcardDomains.map((domain) => ({ label: domain, value: domain }))"
-          />
+        <span v-else class="flex items-center h-7 text-base text-ink-gray-6 shrink-0">
+          {{ wildcardDomains[0] }}
+        </span>
+      </div>
 
-          <span v-else class="flex items-center h-7 text-base text-ink-gray-6 shrink-0">
-            {{ wildcardDomains[0] }}
-          </span>
-        </div>
-
-        <ErrorMessage v-if="error" :message="error" />
-        <p v-if="status" class="text-ink-gray-6 text-sm">{{ status }}</p>
-      </form>
-    </div>
+      <ErrorMessage v-if="error" :message="error" />
+      <p v-if="status" class="text-ink-gray-6 text-sm">{{ status }}</p>
+    </form>
 
     <template #actions>
       <div v-if="provisioning" class="flex items-center gap-2">

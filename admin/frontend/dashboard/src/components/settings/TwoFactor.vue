@@ -256,14 +256,13 @@ onMounted(load)
     </Table>
 
     <div v-if="status.enabled" class="pt-2 border-t border-outline-gray-1">
-      <div class="-mx-3">
-        <SettingsRow
-          label="Recovery codes"
-          :description="`${status.recovery_codes_remaining} unused. Use one when no device is available.`"
-        >
-          <Button @click="showRegenerate = true">Regenerate</Button>
-        </SettingsRow>
-      </div>
+      <SettingsRow
+        class="-mx-3"
+        label="Recovery codes"
+        :description="`${status.recovery_codes_remaining} unused. Use one when no device is available.`"
+      >
+        <Button @click="showRegenerate = true">Regenerate</Button>
+      </SettingsRow>
     </div>
   </div>
 
@@ -284,18 +283,16 @@ onMounted(load)
           Scan with Authy, Bitwarden, Microsoft Authenticator or any TOTP app.
         </p>
 
-        <div class="flex justify-center">
-          <QrcodeVue
-            :value="enrollment.provisioning_url"
-            :size="208"
-            :margin="4"
-            background="#ffffff"
-            foreground="#000000"
-            level="M"
-            render-as="svg"
-            class="rounded-6"
-          />
-        </div>
+        <QrcodeVue
+          :value="enrollment.provisioning_url"
+          :size="208"
+          :margin="4"
+          background="#ffffff"
+          foreground="#000000"
+          level="M"
+          render-as="svg"
+          class="mx-auto rounded-6"
+        />
 
         <details class="group">
           <summary class="flex items-center gap-1.5 text-ink-gray-6 cursor-pointer select-none">
