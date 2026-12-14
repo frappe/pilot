@@ -156,6 +156,9 @@ class Session:
     SETUP_SESSION_TTL = 3 * 3600
     # A sign-in on a site's own domain, for its embedded code editor.
     SITE_EDITOR_TTL = 3 * 3600
+    # Central sets iat to its current second, so a host clock a few milliseconds behind would
+    # refuse a fresh token. A woken VM can lag by up to 2 s before time sync catches up.
+    JWKS_CLOCK_LEEWAY_SECONDS = 5
 
     # Asymmetric only: a published JWKS public key must never be accepted as an HMAC secret.
     _JWKS_ALGORITHMS: ClassVar[list[str]] = [
@@ -385,6 +388,7 @@ class Session:
                 signing_key.key,
                 algorithms=self._JWKS_ALGORITHMS,
                 audience=audience,
+                leeway=self.JWKS_CLOCK_LEEWAY_SECONDS,
                 options={"require": ["exp", "aud"], "verify_aud": True},
             )
         except jwt.PyJWTError:
