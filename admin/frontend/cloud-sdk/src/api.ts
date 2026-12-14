@@ -129,4 +129,10 @@ export const updateSiteConfig = (patch: Record<string, unknown>) =>
 
 export const clearCache = () => pilotRequest<TaskSubmission>('POST', 'actions/clear-cache')
 
+/** Gives the server an AI key with the plan's AI credits as its monthly cap. Every site on the server gets the key. */
+export const createAiKey = () => pilotRequest<{ cap: number }>('POST', 'ai-key')
+
+/** Sets the monthly cap of the server's AI key, in whole US dollars. */
+export const setAiCreditCap = (cap: number) => pilotRequest<{ cap: number }>('PATCH', 'ai-key', { cap })
+
 export const migrate = () => pilotRequest<TaskSubmission>('POST', 'actions/migrate')

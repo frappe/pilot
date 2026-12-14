@@ -88,6 +88,19 @@ class BenchConfigFiles:
             config["s3_provider"] = s3_config.provider
             config["s3_region"] = s3_config.region
 
+    def create_ai_key(self, cap: int) -> int:
+        """Mint this server's AI key at Central and give it to every site. Returns its monthly cap."""
+        from pilot.integrations.central import CentralClient
+
+        # A damaged file fails here, before Central mints a key that could not be written.
+        read_common_site_config(self.bench.sites_path)
+        # ponytail: Central shows the secret once. If its answer is lost, the team revokes the key
+        # in Frappe Cloud and creates another. Add a key hand-back at Central if that happens often.
+        key = CentralClient().create_ai_key(cap)
+        with update_common_site_config(self.bench.sites_path) as config:
+            config["ai_keys"] = [{"gateway_url": key["gateway_url"], "api_key": key["api_key"]}]
+        return key["cap"]
+
     @property
     def public_common_site_config(self) -> dict:
         """common_site_config.json with secrets masked and without Pilot-managed keys."""

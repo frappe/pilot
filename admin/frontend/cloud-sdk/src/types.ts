@@ -56,14 +56,18 @@ export interface BillingSummary {
   plan_change?: { plan: string | null; progress_url: string | null } | null
   /** This site's server's share of the team's next bill. Absent before Central sends it. */
   next_bill?: NextBill
-  /** The AI credit of the server's trial key, when it has one and Grove answered. */
+  /** The AI credit of the server's key, when it has one and Grove answered. */
   ai_credits?: AiCredits | null
+  /** The server is paid and has no live AI key of its team, so `createAiKey` can give it one. */
+  can_add_ai_key?: boolean
 }
 
 export interface AiCredits {
+  /** Ended for a trial key whose trial is over, and for a key that the team revoked. */
   state: 'Active' | 'Ended'
-  /** Total for a trial key, Monthly once the trial converts. */
+  /** Total for a trial key, Monthly for a key of the team. */
   window: 'Total' | 'Monthly'
+  /** In US dollars. */
   cap: number
   /** Null once ended. */
   spent: number | null

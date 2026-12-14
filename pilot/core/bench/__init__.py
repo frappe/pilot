@@ -399,6 +399,12 @@ class Bench:
 
         BenchConfigFiles(self).sync_s3_credentials(s3_config)
 
+    def create_ai_key(self, cap: int) -> int:
+        """Mint this server's AI key at Central and give it to every site. Returns its monthly cap."""
+        from pilot.core.bench.config_files import BenchConfigFiles
+
+        return BenchConfigFiles(self).create_ai_key(cap)
+
     def write_common_site_config(self) -> None:
         """Write the managed keys to common_site_config.json."""
         from pilot.core.bench.config_files import BenchConfigFiles
