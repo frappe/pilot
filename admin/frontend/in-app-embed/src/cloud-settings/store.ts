@@ -173,6 +173,8 @@ export const createStore =(context?: CloudContext, translator: CloudSettingsTran
     accountLinks: null as AccountLinks | null,
     accountLinksError: '',
     billing: null as BillingSummary | null,
+    /** The team that manages billing when the site cannot reach it, such as a partner. */
+    billingManagedBy: '',
     billingError: '',
     isNotConnectedToCentral: false,
     invoices: null as Invoice[] | null,
@@ -198,10 +200,12 @@ export const createStore =(context?: CloudContext, translator: CloudSettingsTran
   const loadBilling = async (force = false) => {
     state.billingError = ''
 
-    if (state.billing && !force) return
+    if ((state.billing || state.billingManagedBy) && !force) return
 
     try {
-      state.billing = await getBilling()
+      const billing = await getBilling()
+      state.billingManagedBy = 'managed_by' in billing ? billing.managed_by : ''
+      state.billing = 'managed_by' in billing ? null : billing
     } catch (exception) {
       state.isNotConnectedToCentral = isNotConnectedToCentral(exception)
       state.billingError = getErrorMessage(exception, undefined, translator)
