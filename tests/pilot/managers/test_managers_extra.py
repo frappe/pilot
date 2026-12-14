@@ -515,6 +515,18 @@ def test_systemd_unit_raises_descriptor_limit(tmp_path: Path) -> None:
     assert "LimitNOFILE=65535" in unit
 
 
+def test_systemd_unit_is_killed_before_the_database(tmp_path: Path) -> None:
+    """Out of memory, the kernel kills a workload process, which restarts, before MariaDB at a user unit's 200."""
+    from pilot.managers.processes.local import ProcessDefinition
+    from pilot.managers.processes.systemd import SystemdRenderer
+
+    pd = ProcessDefinition(
+        name="web", argv=["/env/bin/python", "serve"], log_file=tmp_path / "logs" / "web.log"
+    )
+    unit = SystemdRenderer("test-bench").render(pd)
+    assert "OOMScoreAdjust=500" in unit
+
+
 def test_systemd_target_wanted_by_default(tmp_path: Path) -> None:
     from pilot.managers.processes.systemd import SystemdRenderer
 
