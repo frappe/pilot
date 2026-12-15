@@ -12,6 +12,7 @@ from pilot.exceptions import CommandError
 
 FAKE_FRAPPE = """
 import json
+import os
 from pathlib import Path
 
 class _Dict(dict):
@@ -37,9 +38,12 @@ class DB:
                 row["password"] = password
 
     def commit(self):
-        if Path("fail-commit").exists():
-            raise RuntimeError("commit failed")
+        # A killed process runs no cleanup, so the stop is os._exit, not an exception.
+        if Path("stop-before-commit").exists():
+            os._exit(9)
         Path("auth.json").write_text(json.dumps(state["rows"]))
+        if Path("stop-after-commit").exists():
+            os._exit(9)
 
 db = DB()
 
@@ -55,7 +59,10 @@ import frappe
 def update_site_config(key, value):
     path = Path(frappe.state["site"], "site_config.json")
     config = json.loads(path.read_text())
-    config[key] = value
+    if value == "None":
+        config.pop(key, None)
+    else:
+        config[key] = value
     path.write_text(json.dumps(config))
 """
 
@@ -90,27 +97,44 @@ def _site(tmp_path, old_key: str):
     return bench, site
 
 
+def _stored_secret(bench, key: str) -> bytes:
+    encrypted = json.loads((bench.sites_path / "auth.json").read_text())[0]
+    return Fernet(key.encode()).decrypt(encrypted["password"].encode())
+
+
 def test_rotating_re_encrypts_stored_secrets_with_the_new_key(tmp_path) -> None:
     old_key = Fernet.generate_key().decode()
     bench, site = _site(tmp_path, old_key)
 
     SiteCommands(site).rotate_encryption_key()
 
-    new_key = site.config_file.read()["encryption_key"]
-    encrypted, hashed = json.loads((bench.sites_path / "auth.json").read_text())
-    assert new_key != old_key
-    assert Fernet(new_key.encode()).decrypt(encrypted["password"].encode()) == b"mail-secret"
+    config = site.config_file.read()
+    hashed = json.loads((bench.sites_path / "auth.json").read_text())[1]
+    assert config["encryption_key"] != old_key
+    assert "pending_encryption_key" not in config
+    assert _stored_secret(bench, config["encryption_key"]) == b"mail-secret"
     assert hashed["password"] == "$pbkdf2-hash"
 
 
-def test_a_failed_commit_puts_the_old_key_back(tmp_path) -> None:
+@pytest.mark.parametrize("stop", ["stop-before-commit", "stop-after-commit"])
+def test_the_next_run_finishes_a_stopped_rotation(tmp_path, stop: str) -> None:
     old_key = Fernet.generate_key().decode()
     bench, site = _site(tmp_path, old_key)
-    stored = (bench.sites_path / "auth.json").read_text()
-    (bench.sites_path / "fail-commit").touch()
+    (bench.sites_path / stop).touch()
 
-    with pytest.raises(CommandError, match="commit failed"):
+    with pytest.raises(CommandError):
         SiteCommands(site).rotate_encryption_key()
 
-    assert site.config_file.read()["encryption_key"] == old_key
-    assert (bench.sites_path / "auth.json").read_text() == stored
+    stopped = site.config_file.read()
+    new_key = stopped["pending_encryption_key"]
+    assert stopped["encryption_key"] == old_key
+    secret_key = old_key if stop == "stop-before-commit" else new_key
+    assert _stored_secret(bench, secret_key) == b"mail-secret"
+
+    (bench.sites_path / stop).unlink()
+    SiteCommands(site).rotate_encryption_key()
+
+    config = site.config_file.read()
+    assert config["encryption_key"] == new_key
+    assert "pending_encryption_key" not in config
+    assert _stored_secret(bench, new_key) == b"mail-secret"

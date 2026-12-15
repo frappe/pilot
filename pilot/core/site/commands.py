@@ -4,6 +4,7 @@ import json
 import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.exceptions import BenchError, CommandError, MigrateError
@@ -12,72 +13,36 @@ from pilot.internal.command import run_command
 if TYPE_CHECKING:
     from pilot.core.site import Site
 
+FRAPPE_SCRIPTS = Path(__file__).parent / "frappe_scripts"
+
 
 class SiteCommands:
     def __init__(self, site: "Site") -> None:
         self.site = site
 
+    def run_frappe_script(
+        self, name: str, payload: dict, redactions: list[str] | None = None, timeout: int = 120
+    ) -> None:
+        """Run `frappe_scripts/<name>.py` in the bench's Python, with the site and `payload` as JSON
+        on stdin. The text goes by -c because the sandboxed bench Python runs only -c or -m."""
+        run_command(
+            [*self.site.bench.python_argv, "-c", (FRAPPE_SCRIPTS / f"{name}.py").read_text()],
+            cwd=self.site.bench.sites_path,
+            stdin_text=json.dumps({"site": self.site.config.name, **payload}),
+            redactions=redactions,
+            timeout=timeout,
+        )
+
     def set_admin_password(self, password: str) -> None:
         """Change Administrator credentials without putting the secret in argv."""
         if not isinstance(password, str) or not password.strip():
             raise BenchError("Site Administrator password must not be empty.")
-        program = (
-            "import json, sys, frappe\n"
-            "from frappe.utils.password import update_password\n"
-            "data = json.load(sys.stdin)\n"
-            "frappe.init(site=data['site'], sites_path='.')\n"
-            "try:\n"
-            "    frappe.connect()\n"
-            "    update_password('Administrator', data['password'], logout_all_sessions=True)\n"
-            "    frappe.db.commit()\n"
-            "finally:\n"
-            "    frappe.destroy()\n"
-        )
-        run_command(
-            [*self.site.bench.python_argv, "-c", program],
-            cwd=self.site.bench.sites_path,
-            stdin_text=json.dumps({"site": self.site.config.name, "password": password}),
-            redactions=[password],
-            timeout=120,
-        )
+        self.run_frappe_script("set_admin_password", {"password": password}, redactions=[password])
 
     def rotate_encryption_key(self) -> None:
         """Give the site a new encryption key and re-encrypt its stored secrets with it.
         Signed links made with the old key stop working."""
-        program = (
-            "import sys, frappe\n"
-            "from cryptography.fernet import Fernet\n"
-            "from frappe.installer import update_site_config\n"
-            "frappe.init(site=sys.stdin.read(), sites_path='.')\n"
-            "try:\n"
-            "    frappe.connect()\n"
-            "    old_key = frappe.conf.get('encryption_key')\n"
-            "    new_key = Fernet.generate_key().decode()\n"
-            "    rows = frappe.db.sql('select doctype, name, fieldname, password from `__Auth`'\n"
-            "        ' where encrypted = 1', as_dict=True)\n"
-            "    if rows and not old_key:\n"
-            "        raise RuntimeError('Encrypted values exist but the site has no encryption key.')\n"
-            "    old, new = (Fernet(old_key.encode()) if old_key else None), Fernet(new_key.encode())\n"
-            "    for row in rows:\n"
-            "        value = new.encrypt(old.decrypt(row.password.encode())).decode()\n"
-            "        frappe.db.sql('update `__Auth` set password = %s where doctype = %s'\n"
-            "            ' and name = %s and fieldname = %s',\n"
-            "            (value, row.doctype, row.name, row.fieldname))\n"
-            "    update_site_config('encryption_key', new_key)\n"
-            "    try:\n"
-            "        frappe.db.commit()\n"
-            "    except BaseException:\n"
-            "        update_site_config('encryption_key', old_key)\n"
-            "        raise\n"
-            "finally:\n"
-            "    frappe.destroy()\n"
-        )
-        run_command(
-            [*self.site.bench.python_argv, "-c", program],
-            cwd=self.site.bench.sites_path,
-            stdin_text=self.site.config.name,
-            timeout=120,
-        )
+        self.run_frappe_script("rotate_encryption_key", {})
 
     def create(self, db_type: str | None = None) -> None:
         """Create the site with bench new-site."""
@@ -160,7 +125,9 @@ class SiteCommands:
             if "NOT READY for migration" in str(error):
                 return True
             reason = str(error).strip().splitlines()[-1]
-            raise BenchError(f"Could not check the background jobs of {self.site.config.name}: {reason}") from error
+            raise BenchError(
+                f"Could not check the background jobs of {self.site.config.name}: {reason}"
+            ) from error
         return False
 
     def clear_cache(self) -> None:
