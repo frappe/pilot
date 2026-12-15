@@ -29,11 +29,12 @@ const STEP_TITLES: Record<string, string> = {
   database: 'Database',
   customize: 'Customize your bench',
   running: 'Setting up your bench',
-  done: 'Setup complete',
+  done: 'Your bench is ready',
 }
 const STEP_SUBTITLES: Record<string, string> = {
   country: 'Choose the country for this bench',
   database: 'Choose and configure your database',
+  customize: 'Pick the Frappe branch and repository',
 }
 
 export const useSetup = () => {
@@ -58,7 +59,6 @@ export const useSetup = () => {
   const setupTaskId = ref('')
   const streamUrl = ref('')
   const streamStatus = ref('Starting…')
-  const showStreamDetails = ref(false)
 
   // User inputs
   const dbType = ref('mariadb')
@@ -78,9 +78,21 @@ export const useSetup = () => {
   const dbMode = ref('new')
   const dbModeOptions = computed(() => [
     localAvailable.value
-      ? { label: 'Use existing database', value: 'existing_local' }
-      : { label: 'Create new database', value: 'new' },
-    { label: 'Connect to external database', value: 'external' },
+      ? {
+          label: 'Use existing database',
+          value: 'existing_local',
+          description: 'Already running on this server',
+        }
+      : {
+          label: 'Create new database',
+          value: 'new',
+          description: 'Installed and managed on this server',
+        },
+    {
+      label: 'Connect to external database',
+      value: 'external',
+      description: 'Use a server you already run',
+    },
   ])
   watch(
     localAvailable,
@@ -123,7 +135,7 @@ export const useSetup = () => {
   const isInstalling = computed(() => currentStep.value === 'running')
   const isLastConfigStep = computed(() => currentStep.value === stepSequence.value.at(-1))
   const modalWidthClass = computed(() =>
-    isInstalling.value && showStreamDetails.value ? 'max-w-2xl' : 'max-w-lg',
+    isInstalling.value ? 'max-w-lg' : 'max-w-sm',
   )
   const isDone = computed(() => currentStep.value === 'done')
   const pilotCommand = computed(() => (benchName.value ? `pilot -b ${benchName.value}` : 'pilot'))
@@ -216,12 +228,6 @@ export const useSetup = () => {
 
   const failInstall = (message: string) => {
     errorMessage.value = message
-    showStreamDetails.value = true
-  }
-
-  const toggleStreamDetails = () => {
-    showStreamDetails.value = !showStreamDetails.value
-    if (showStreamDetails.value) terminal.value?.scrollToBottom()
   }
 
   // Validation
@@ -331,7 +337,6 @@ export const useSetup = () => {
 
   const backToConfiguration = () => {
     errorMessage.value = ''
-    showStreamDetails.value = false
     currentStep.value = stepSequence.value[stepSequence.value.length - 1]
   }
 
@@ -430,7 +435,6 @@ export const useSetup = () => {
     terminal,
     streamUrl,
     streamStatus,
-    showStreamDetails,
     dbType,
     dbUser,
     dbPassword,
@@ -460,7 +464,6 @@ export const useSetup = () => {
     goToPreviousStep,
     startSetup,
     backToConfiguration,
-    toggleStreamDetails,
     updateStreamStatus,
     onStreamDone,
     failInstall,
