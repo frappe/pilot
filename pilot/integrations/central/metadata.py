@@ -142,28 +142,34 @@ def apply_central_config(
     if "central" in config_patch.common_config:
         raise CentralClientError("Instance metadata 'pilot-common-config' must not change central settings.")
 
-    if on_credentials is not None:
-        on_credentials(credentials)
-
-    from pilot.core.bench import Bench
-
-    config_patch.apply(bench)
-    # Read again: the patch can change the admin settings the site token config uses.
-    configured = Bench(bench.path)
-    issue_missing_admin_tokens(configured)
-    rotate_image_passwords(configured)
-
     from pilot.config.common import CommonConfig
+    from pilot.core.bench import Bench
+    from pilot.internal.atomic_file import exclusive_file_lock
 
-    # Every field written here is host-shared, so the whole write goes through
-    # the shared file's own lock. Going via BenchConfig would read that file
-    # before locking it and write the snapshot back, losing a concurrent edit.
-    with CommonConfig.open(bench.path.parent) as common:
-        if not common.central.is_awaiting_bootstrap:
+    # The boot unit and every Admin watcher race to here. Only the first may change
+    # credentials: a later one would sign out users of a host already in service.
+    with exclusive_file_lock(bench.path.parent / "central-bootstrap"):
+        if not CommonConfig.read(bench.path.parent).central.is_awaiting_bootstrap:
             return False  # another process got there first
-        common.central.bootstrapped = True
-        common.jwks_url = credentials["jwks_url"]
-        common.jwks_audience = credentials["jwks_audience_id"]
+
+        if on_credentials is not None:
+            on_credentials(credentials)
+
+        config_patch.apply(bench)
+        # Read again: the patch can change the admin settings the site token config uses.
+        configured = Bench(bench.path)
+        issue_missing_admin_tokens(configured)
+        rotate_image_passwords(configured)
+
+        # Every field written here is host-shared, so the whole write goes through
+        # the shared file's own lock. Going via BenchConfig would read that file
+        # before locking it and write the snapshot back, losing a concurrent edit.
+        with CommonConfig.open(bench.path.parent) as common:
+            if not common.central.is_awaiting_bootstrap:
+                return False  # changed by a writer outside this lock
+            common.central.bootstrapped = True
+            common.jwks_url = credentials["jwks_url"]
+            common.jwks_audience = credentials["jwks_audience_id"]
 
     _mark_bootstrapped(bench.config, credentials)
     return True

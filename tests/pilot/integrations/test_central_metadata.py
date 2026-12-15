@@ -278,6 +278,34 @@ def test_apply_gives_each_site_its_own_administrator_password(tmp_path: Path) ->
     assert len({call.args[1] for call in calls}) == 2
 
 
+def test_only_the_first_of_racing_bootstraps_changes_credentials(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from pilot.core.bench import Bench
+    from pilot.core.site.commands import SiteCommands
+
+    bench = _awaiting_bench(tmp_path)
+    _site_config(bench, "site.local", {"pilot_auth_token": "kept"})
+    SiteCommands.set_admin_password.side_effect = lambda *args: time.sleep(0.2)
+    start = threading.Barrier(2)
+    results: list[bool] = []
+
+    def bootstrap() -> None:
+        racer = Bench(bench.path)  # each racer checks its own read, as a watcher does
+        start.wait()
+        results.append(apply_central_config(racer, _FakeMetadata(json.dumps(_ATTRIBUTE))))
+
+    racers = [threading.Thread(target=bootstrap) for _ in range(2)]
+    for racer in racers:
+        racer.start()
+    for racer in racers:
+        racer.join()
+
+    assert sorted(results) == [False, True]
+    SiteCommands.set_admin_password.assert_called_once()
+
+
 def test_a_bad_config_patch_leaves_the_host_awaiting(tmp_path: Path) -> None:
     bench = _awaiting_bench(tmp_path)
     hostile = {"telemetry": {**_TELEMETRY, "endpoint": "http://169.254.169.254/"}}

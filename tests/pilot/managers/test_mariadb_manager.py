@@ -1127,6 +1127,7 @@ def test_run_sql_as_superuser_no_sudo() -> None:
     cmd = run.call_args[0][0]
     assert "sudo" not in cmd
     assert cmd[0] == "mariadb"
+    assert run.call_args.kwargs["timeout"] == m.admin_sql_timeout
 
 
 def test_is_reachable_on_macos_ignores_local_socket_path() -> None:

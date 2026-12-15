@@ -1225,7 +1225,7 @@ class MariaDBManager(UserOwnedDBManager):
             # mariadb-install-db grants this OS user unix_socket admin access.
             cmd.append(f"--socket={self.socket_path}")
         # macOS uses Homebrew's default socket, not our Linux state dir.
-        subprocess.run(cmd, input=sql, text=True, check=True)
+        subprocess.run(cmd, input=sql, text=True, check=True, timeout=self.admin_sql_timeout)
 
     @staticmethod
     def _sql_quote(value: str) -> str:
