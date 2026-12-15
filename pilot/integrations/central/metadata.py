@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import urllib.request
 from typing import TYPE_CHECKING, Any
 
@@ -148,7 +149,9 @@ def apply_central_config(
 
     config_patch.apply(bench)
     # Read again: the patch can change the admin settings the site token config uses.
-    issue_missing_admin_tokens(Bench(bench.path))
+    configured = Bench(bench.path)
+    issue_missing_admin_tokens(configured)
+    rotate_image_passwords(configured)
 
     from pilot.config.common import CommonConfig
 
@@ -176,6 +179,56 @@ def issue_missing_admin_tokens(bench: "Bench") -> None:
         config = json.loads((site.path / "site_config.json").read_text())
         if "pilot_auth_token" not in config:
             SiteProvisioner(bench, site.config.name, [], None).write_pilot_communication_config(site)
+
+
+def rotate_admin_tokens(bench: "Bench") -> None:
+    """Replace the bench's JWT secret, which ends every token signed with it, and give each
+    site a new Pilot token signed with the new one."""
+    from admin.backend.internal.session import Session
+    from pilot.config.bench import BenchConfig
+    from pilot.core.bench import Bench
+    from pilot.core.site.provisioning import SiteProvisioner
+
+    with BenchConfig.open(bench.path, mode="raw") as data:
+        data.get("admin", {}).pop("jwt_secret", None)
+    bench = Bench(bench.path)
+    Session(bench).ensure_jwt_secret()
+    for site in bench.sites():
+        SiteProvisioner(bench, site.config.name, [], None).write_pilot_communication_config(site)
+
+
+def rotate_image_passwords(bench: "Bench") -> None:
+    """Give the host its own database root, Pilot admin and site Administrator passwords,
+    in place of the ones every machine from the same image starts with."""
+    from pilot.config.bench import BenchConfig
+    from pilot.core.site.commands import SiteCommands
+    from pilot.internal.password_hash import hash_password
+
+    # Database
+    rotate_database_root_password(bench)
+    # Raw, so the shared config read with it is not written back over the root password.
+    with BenchConfig.open(bench.path, mode="raw") as data:
+        data.setdefault("admin", {})["password"] = hash_password(secrets.token_urlsafe(24))
+    # Site admin password
+    for site in bench.sites():
+        SiteCommands(site).set_admin_password(secrets.token_urlsafe(24))
+
+
+def rotate_database_root_password(bench: "Bench") -> None:
+    """Save a new root password, then set it over the bench user's socket access, which
+    needs no password: a crash between the two is healed by the next attempt."""
+    from pilot.config.common import CommonConfig
+    from pilot.managers.database.mariadb import MariaDBManager
+
+    if bench.config.db_type != "mariadb" or bench.config.mariadb.existing:
+        return
+    manager = MariaDBManager(bench.config.mariadb)
+    with manager.database_action_lock():
+        password = secrets.token_hex(16)
+        with CommonConfig.open(bench.path.parent) as common:
+            common.mariadb.root_password = password
+        manager.config.root_password = password
+        manager.secure_installation()
 
 
 def _mark_bootstrapped(config: "BenchConfig", credentials: dict[str, Any]) -> None:
