@@ -11,7 +11,6 @@ import { useSites } from '@/composables/sites/useSites'
 import type { RemoteBackup } from '@/types/siteBackups'
 import type { TaskPayload } from '@/types/tasks'
 import { errorMessage } from '@/utils/error'
-import { formatBytes } from '@/utils/format'
 import { fmtDateTime } from '@/utils/taskFormat'
 import { openTaskDetailPage } from '@/utils/taskRoute'
 
@@ -50,18 +49,26 @@ const PARTS = [
   {
     part: 'database',
     label: 'Database',
+    accept: '.sql,.gz',
+    hint: 'Usually ends in .sql.gz or .sql',
   },
   {
     part: 'public',
     label: 'Public files',
+    accept: '.tar,.tgz',
+    hint: 'Usually ends in -files.tar',
   },
   {
     part: 'private',
     label: 'Private files',
+    accept: '.tar,.tgz',
+    hint: 'Usually ends in -private-files.tar',
   },
   {
     part: 'config',
     label: 'Site config',
+    accept: '.json',
+    hint: 'Usually ends in -site_config_backup.json',
   },
 ]
 
@@ -77,8 +84,7 @@ const fetchingBackups = ref(false)
 const chosen = ref<Record<string, boolean>>({})
 const skipFailingPatches = ref(false)
 const uploads = ref<Record<string, File | null>>({})
-const fileInput = ref<HTMLInputElement | null>(null)
-const dragging = ref(false)
+const inputs: Record<string, HTMLInputElement | null> = {}
 const restoring = ref(false)
 const backupUpload = useBackupUpload(() => props.siteName)
 const error = ref('')
@@ -115,7 +121,6 @@ const hasChosenBackup = computed(() => {
   if (source.value === 'frappe-cloud') return isFrappeCloudAuthorized.value
   return true
 })
-const chosenUploads = computed(() => PARTS.filter(({ part }) => uploads.value[part]))
 const uploadPercent = computed(() => {
   const sent = parts.value.map((part) => backupUpload.progress.value[part] ?? 0)
 
@@ -213,38 +218,11 @@ const getBackups = async () => {
   }
 }
 
-const partOf = (filename: string) => {
-  if (filename.endsWith('.sql.gz') || filename.endsWith('.sql')) return 'database'
-  if (/-private-files\.(tar|tgz)$/.test(filename)) return 'private'
-  if (/-files\.(tar|tgz)$/.test(filename)) return 'public'
-  if (filename.endsWith('-site_config_backup.json')) return 'config'
-
-  return null
-}
-
-const addFiles = (files: FileList | null | undefined) => {
-  const unknown: string[] = []
-
-  for (const file of files ?? []) {
-    const part = partOf(file.name)
-
-    if (part) uploads.value[part] = file
-    else unknown.push(file.name)
-  }
-
-  error.value = unknown.length ? `Not a backup file: ${unknown.join(', ')}` : ''
-}
-
-const pickFiles = (event: Event) => {
+const pickFile = (part: string, event: Event) => {
   const input = event.target as HTMLInputElement
 
-  addFiles(input.files)
+  uploads.value[part] = input.files?.[0] ?? null
   input.value = ''
-}
-
-const dropFiles = (event: DragEvent) => {
-  dragging.value = false
-  addFiles(event.dataTransfer?.files)
 }
 
 const removeFile = (part: string) => {
@@ -283,10 +261,16 @@ const restoreUploadedFiles = async (): Promise<TaskPayload> => {
   })
 }
 
-const uploadStatus = (part: string) => {
+const uploadHint = (part: string, hint: string) => {
+  const file = uploads.value[part]
+
+  if (!file) return hint
+
   const sent = backupUpload.progress.value[part]
 
-  return sent === undefined ? '' : `${Math.floor(sent * 100)}%`
+  if (sent === undefined) return file.name
+
+  return sent === 1 ? `${file.name} · Uploaded` : `${file.name} · ${Math.floor(sent * 100)}%`
 }
 
 const restore = async () => {
@@ -329,69 +313,39 @@ const restore = async () => {
       </template>
     </Select>
 
-    <template v-if="source === 'upload'">
-      <section
-        v-if="!restoring"
-        aria-label="Drop backup files"
-        class="flex flex-col items-center rounded-5 border border-dashed px-4 py-6 text-center transition-colors duration-150"
-        :class="dragging ? 'border-outline-gray-5 bg-surface-gray-1' : 'border-outline-gray-3'"
-        @dragover.prevent="dragging = true"
-        @dragleave="dragging = false"
-        @drop.prevent="dropFiles"
+    <div v-if="source === 'upload'" class="divide-y divide-outline-gray-1">
+      <div
+        v-for="item in PARTS"
+        :key="item.part"
+        class="flex justify-between items-center gap-4 py-2.5"
       >
-        <span class="lucide-upload size-4 text-ink-gray-4" aria-hidden="true" />
-        <p class="mt-3 text-base text-ink-gray-8">Drop backup files here</p>
-        <p class="mt-1.5 text-sm text-ink-gray-5">
-          Database, public files, private files, site config
-        </p>
+        <div class="min-w-0">
+          <p class="text-ink-gray-8 text-base-medium">{{ item.label }}</p>
+
+          <p class="text-ink-gray-5 text-p-sm truncate">
+            {{ uploadHint(item.part, item.hint) }}
+          </p>
+        </div>
 
         <input
-          :ref="(element) => (fileInput = element as HTMLInputElement | null)"
+          :ref="(el) => (inputs[item.part] = el as HTMLInputElement | null)"
           type="file"
-          multiple
-          accept=".sql,.gz,.tar,.tgz,.json"
+          :accept="item.accept"
           class="hidden"
-          @change="pickFiles"
+          @change="pickFile(item.part, $event)"
         />
 
-        <Button class="mt-4" @click="fileInput?.click()">Choose files</Button>
-      </section>
+        <Button
+          v-if="uploads[item.part]"
+          variant="ghost"
+          icon="lucide-x"
+          :aria-label="`Remove ${item.label}`"
+          @click="removeFile(item.part)"
+        />
 
-      <ul v-if="chosenUploads.length">
-        <li v-for="item in chosenUploads" :key="item.part" class="flex h-10 items-center gap-3">
-          <span class="w-28 shrink-0 text-base text-ink-gray-8">{{ item.label }}</span>
-          <span class="min-w-0 flex-1 truncate text-sm text-ink-gray-7"
-            >{{ uploads[item.part]?.name }}</span
-          >
-
-          <template v-if="restoring">
-            <span
-              v-if="backupUpload.progress.value[item.part] === 1"
-              class="lucide-check size-4 text-ink-green-5"
-              role="img"
-              aria-label="Uploaded"
-            />
-
-            <span v-else class="w-9 text-right text-sm tabular-nums text-ink-gray-6"
-              >{{ uploadStatus(item.part) }}</span
-            >
-          </template>
-
-          <template v-else>
-            <span class="text-sm tabular-nums text-ink-gray-5"
-              >{{ formatBytes(uploads[item.part]?.size ?? 0) }}</span
-            >
-
-            <Button
-              variant="ghost"
-              icon="lucide-x"
-              :aria-label="`Remove ${item.label}`"
-              @click="removeFile(item.part)"
-            />
-          </template>
-        </li>
-      </ul>
-    </template>
+        <Button v-else class="shrink-0" @click="inputs[item.part]?.click()">Choose</Button>
+      </div>
+    </div>
 
     <Select
       v-else-if="source === 'site'"
@@ -461,6 +415,7 @@ const restore = async () => {
       v-model="skipFailingPatches"
       label="Skip failing patches"
       padded
+      class="-mx-2"
     />
   </ActionDialog>
 </template>
