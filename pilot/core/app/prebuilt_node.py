@@ -121,21 +121,25 @@ def pack_delta(path: Path, archive: Path, previous: dict, files: dict) -> None:
 def reuse_files(path: Path, root: Path) -> bool:
     """Link only verified files into the new tree. Removed files stay behind."""
     files = json.loads((root / "reuse.json").read_text())
-    directories = set()
+    directories = {}
     try:
         for name, key in files.items():
-            parts = TarArchive.get_safe_parts(name)
-            if len(parts) < 2 or parts[0] != "node_modules":
+            parent, _, filename = name.rpartition("/")
+            if filename in ("", ".", "..") or "\0" in filename:
                 raise BenchError("Invalid dependency path")
-            source = path.joinpath(*parts)
-            target = root.joinpath(*parts)
-            if source.parent not in directories:
-                TarArchive.reject_symlink_in_path(path, source.parent)
-                target.parent.mkdir(exist_ok=True, parents=True)
-                directories.add(source.parent)
+            if parent not in directories:
+                parts = TarArchive.get_safe_parts(parent)
+                if not parts or parts[0] != "node_modules":
+                    raise BenchError("Invalid dependency directory")
+                original, staged = path.joinpath(*parts), root.joinpath(*parts)
+                TarArchive.reject_symlink_in_path(path, original)
+                staged.mkdir(exist_ok=True, parents=True)
+                directories[parent] = original, staged
+            original, staged = directories[parent]
+            source = original / filename
             if file_key(source) != key:
                 return False
-            os.link(source, target)
+            os.link(source, staged / filename)
     except OSError:
         return False
     return True
@@ -161,7 +165,7 @@ def restore_bins(root: Path, links: dict[str, str]) -> None:
 
 def install(path: Path, archive: Path, metadata: dict, *, delta: bool = False) -> bool:
     root = archive.parent / "unpacked"
-    TarArchive(archive).extract_to(root)
+    TarArchive(archive).extract_to_staging(root)
     if delta and not reuse_files(path, root):
         return False
     modules = root / "node_modules"

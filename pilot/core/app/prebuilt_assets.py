@@ -168,7 +168,7 @@ class PrebuiltAssets:
         """Replace each published path whole, so files a newer build dropped do not linger."""
         from pilot.internal.archive import TarArchive
 
-        TarArchive(archive).extract_to(extracted)
+        TarArchive(archive).extract_to_staging(extracted)
         manifest = self._read_manifest(extracted / "manifest.json")
         if manifest.get("app") != self.app.module_name or manifest.get("commit") != commit:
             raise BenchError(f"Prebuilt assets for {self.app.module_name} were built for another commit.")

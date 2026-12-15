@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tarfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -22,7 +23,7 @@ class ArchiveLimits:
 
 
 class TarArchive:
-    """A tar archive from outside Pilot, checked before anything is written.
+    """A tar archive from outside Pilot, checked before publishing its contents.
 
     Only regular files and directories are allowed. Links, absolute paths, `..` and paths
     that cross a symbolic link in the destination are refused."""
@@ -64,9 +65,37 @@ class TarArchive:
         except (OSError, tarfile.TarError) as exc:
             raise UnsafeArchiveError(f"Archive extraction failed: {exc}") from exc
 
+    def extract_to_staging(self, destination: Path) -> None:
+        """Read once into a new directory inside the caller's private temporary directory.
+
+        Only regular files and directories can be created here. The caller discards
+        the entire staging area on failure. Use extract_to for an existing tree.
+        """
+        destination.mkdir(mode=0o700)
+        created = {destination}
+        directories = []
+        try:
+            with tarfile.open(self.path) as archive:
+                for member, parts in self.checked_entries(archive):
+                    target = destination.joinpath(*parts)
+                    directory = target if member.isdir() else target.parent
+                    if directory not in created:
+                        directory.mkdir(parents=True, exist_ok=True)
+                        created.add(directory)
+                    if member.isfile():
+                        self.create_file(archive, member, target)
+                    elif target != destination:
+                        directories.append((target, member.mode))
+            for target, mode in reversed(directories):
+                target.chmod(mode & 0o777)
+        except (OSError, tarfile.TarError) as exc:
+            raise UnsafeArchiveError(f"Archive extraction failed: {exc}") from exc
+
     def get_checked_members(self, archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
         """Every member, after the type, size, count and path checks."""
-        members = []
+        return [member for member, _ in self.checked_entries(archive)]
+
+    def checked_entries(self, archive: tarfile.TarFile) -> Iterator[tuple[tarfile.TarInfo, tuple[str, ...]]]:
         paths: dict[tuple[str, ...], bool] = {}
         parents: set[tuple[str, ...]] = set()
         total_size = 0
@@ -85,8 +114,7 @@ class TarArchive:
                 raise UnsafeArchiveError("Archive expanded size exceeds the limit.")
             self.check_path_conflict(paths, parents, parts, member.isdir())
             paths[parts] = member.isdir()
-            members.append(member)
-        return members
+            yield member, parts
 
     @staticmethod
     def get_safe_parts(name: str) -> tuple[str, ...]:
@@ -145,6 +173,10 @@ class TarArchive:
         cls.reject_symlink_in_path(root, target)
         if target.exists():
             target.unlink()
+        cls.create_file(archive, member, target)
+
+    @staticmethod
+    def create_file(archive: tarfile.TarFile, member: tarfile.TarInfo, target: Path) -> None:
         source = archive.extractfile(member)
         if source is None:
             raise UnsafeArchiveError(f"Could not read archive member: {member.name}")
