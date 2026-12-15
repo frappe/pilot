@@ -100,10 +100,15 @@ def test_issue_pilot_token_lives_for_one_year(tmp_path: Path) -> None:
 
 
 def test_pilot_token_is_accepted_only_while_it_is_the_sites_token(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
     session = Session(_bench(tmp_path))
     _site_with_pilot_token(session)
+    # Tokens minted in the same second are identical, so mint the other one earlier.
+    with patch("admin.backend.internal.session.time.time", return_value=time.time() - 60):
+        other = session.issue_pilot_token("a.com")
 
-    assert session.verify_token(session.issue_pilot_token("a.com")) is None
+    assert session.verify_token(other) is None
 
 
 def test_revoke_token_rejects_a_site_token_until_expiry(tmp_path: Path) -> None:

@@ -14,13 +14,18 @@ from pilot.core.bench import Bench
 
 
 def _session_token(
-    tmp_path: Path, secret: str = "k3y", scope: str = "bench", site: str | None = None, ttl: int = 300
+    tmp_path: Path,
+    secret: str = "k3y",
+    scope: str = "bench",
+    site: str | None = None,
+    ttl: int = 300,
+    bench_name: str = "current",
 ) -> str:
     """A token signed with ``secret`` and registered with the test bench, as Pilot issues them."""
     payload = {"sub": "admin", "scope": scope, "jti": secrets.token_urlsafe(8), "exp": int(time.time()) + ttl}
     if site:
         payload["site"] = site
-    _register(tmp_path, payload)
+    _register(tmp_path / "benches" / bench_name, payload)
     return pyjwt.encode(payload, secret, algorithm="HS256")
 
 
@@ -29,10 +34,9 @@ def _login_token(tmp_path: Path, secret: str = "k3y") -> str:
     return _session_token(tmp_path, secret)
 
 
-def _register(tmp_path: Path, payload: dict) -> None:
+def _register(bench_root: Path, payload: dict) -> None:
     from admin.backend.internal.session import ActiveTokens
 
-    bench_root = tmp_path / "benches" / "current"
     bench_root.mkdir(parents=True, exist_ok=True)
     ActiveTokens(SimpleNamespace(path=bench_root)).add(payload["jti"], payload["exp"])
 
@@ -181,7 +185,7 @@ def test_bootstrap_reports_postgres_engine(tmp_path: Path) -> None:
     app = create_app(bench_root)
     app.config["TESTING"] = True
     client = app.test_client()
-    client.set_cookie("sid", _session_token(tmp_path))
+    client.set_cookie("sid", _session_token(tmp_path, bench_name="pg"))
     assert client.get("/api/v1/bootstrap").get_json()["db_type"] == "postgres"
 
 
