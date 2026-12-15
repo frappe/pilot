@@ -763,3 +763,37 @@ def test_multi_app_batch_keeps_pre_update_frappe_islands(tmp_path: Path) -> None
             builder.build_app_assets(app)
 
     assert (fallback / old.name).read_text() == "old"
+
+
+def test_prebuilt_assets_without_maps_register_islands(tmp_path: Path) -> None:
+    builder = make_builder()
+    builder.bench.sites_path = tmp_path
+    public = tmp_path / "frappe" / "public"
+    dist = public / "dist"
+    for file in (
+        "js/desk.bundle.ABCDEFGH.js",
+        "island/frappe.chart.island.Abc-12.js",
+        "island/frappe.flow.chat.island.Abc_34.js",
+        "island/frappe.island.Style.css",
+        "island/pages/frappe.page.search.island.Xyz.js",
+        "island/pages/frappe.island.Page.css",
+        "island/chunks/vendor.island.Other.js",
+        "page-island/legacy.island.Old.js",
+    ):
+        path = dist / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    builder.setup_prebuilt_assets("frappe", public, dist)
+
+    prefix = "/assets/frappe/dist"
+    assert json.loads((tmp_path / "assets/assets.json").read_text()) == {
+        "desk.bundle.js": f"{prefix}/js/desk.bundle.ABCDEFGH.js",
+        "frappe.chart.island.js": f"{prefix}/island/frappe.chart.island.Abc-12.js",
+        "frappe.chart.island.css": f"{prefix}/island/frappe.island.Style.css",
+        "frappe.flow.chat.island.js": f"{prefix}/island/frappe.flow.chat.island.Abc_34.js",
+        "frappe.flow.chat.island.css": f"{prefix}/island/frappe.island.Style.css",
+        "frappe.page.search.island.js": f"{prefix}/island/pages/frappe.page.search.island.Xyz.js",
+        "frappe.page.search.island.css": f"{prefix}/island/pages/frappe.island.Page.css",
+        "legacy.island.js": f"{prefix}/page-island/legacy.island.Old.js",
+    }

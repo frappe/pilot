@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.core.app.node_packages import NodePackages, get_app_packages
-from pilot.core.app.prebuilt_assets import build_output_paths
+from pilot.core.app.prebuilt_assets import APP_PAGE_ISLAND_DIR, build_output_paths
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.atomic_file import atomic_write_private_text, exchange_paths, exclusive_file_lock
 from pilot.internal.command import run_command
@@ -509,6 +509,8 @@ class PythonAssetBuilder:
             **self._bundle_manifest(app_name, dist_dir, "js", "js"),
             **self._bundle_manifest(app_name, dist_dir, "css", "css"),
         }
+        for directory in (*ISLAND_PATHS, APP_PAGE_ISLAND_DIR.relative_to("public")):
+            assets.update(self._island_manifest(app_name, dist_dir.parent, directory))
         rtl_assets = self._bundle_manifest(
             app_name,
             dist_dir,
@@ -520,6 +522,22 @@ class PythonAssetBuilder:
         self.merge_json(assets_dir / "assets.json", assets)
         if rtl_assets:
             self.merge_json(assets_dir / "assets-rtl.json", rtl_assets)
+
+    @staticmethod
+    def _island_manifest(app_name: str, public: Path, directory: Path) -> dict[str, str]:
+        """Each island entry shares the stylesheet of its build directory."""
+        folder = public / directory
+        prefix = f"/assets/{app_name}/{directory.as_posix()}/"
+        css = next((path.name for path in sorted(folder.glob("*.island.*.css")) if path.is_file()), None)
+        entries = {}
+        for path in sorted(folder.glob("*.island.*.js")):
+            if not path.is_file():
+                continue
+            name = path.name.rsplit(".island.", 1)[0]
+            entries[f"{name}.island.js"] = prefix + path.name
+            if css:
+                entries[f"{name}.island.css"] = prefix + css
+        return entries
 
     @staticmethod
     def _bundle_manifest(
