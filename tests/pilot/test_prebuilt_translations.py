@@ -1,14 +1,12 @@
 import json
-import runpy
-from pathlib import Path
 
 import pytest
+
+from pilot.core.app import translation_assets
 
 
 @pytest.fixture
 def catalogs(tmp_path):
-    script = Path(__file__).resolve().parents[2] / "scripts/prebuild-translations.py"
-    tools = runpy.run_path(str(script))
     bench = tmp_path / "bench"
     bundle = tmp_path / "bundle"
     (bench / "sites").mkdir(parents=True)
@@ -20,16 +18,16 @@ def catalogs(tmp_path):
     (app / "locale").mkdir()
     for locale in ("hi", "fr"):
         (app / f"locale/{locale}.po").write_text(locale)
-    sources = tools["inputs"](bench)
+    sources = translation_assets.inputs(bench)
     catalogs = {}
     for key in sources:
         mo = bundle / "sites/assets/locale" / key
         mo.parent.mkdir(parents=True)
         mo.write_text("compiled")
-        catalogs[key] = tools["digest"](mo)
-    manifest = {"compiler": tools["digest"](compiler), "sources": sources, "catalogs": catalogs}
+        catalogs[key] = translation_assets.digest(mo)
+    manifest = {"compiler": translation_assets.digest(compiler), "sources": sources, "catalogs": catalogs}
     (bundle / "manifest.json").write_text(json.dumps(manifest))
-    return bench, bundle, tools["install"]
+    return bench, bundle, translation_assets.install
 
 
 def test_install_preserves_matching_files_and_other_apps(catalogs):

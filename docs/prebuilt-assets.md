@@ -161,7 +161,9 @@ It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps also
 
 ## Reusing dependencies and translations
 
-On a fresh Frappe checkout, Pilot can restore a matching portable Yarn installation from the host's existing clone cache. The cache supplies dependencies only. Pilot still selects the asset archive for the checked-out commit or builds from source. Changed dependency inputs fall back to installation. A new host with an empty cache still needs Yarn.
+Pilot still fetches assets for the checked-out commit. It reuses installed JS packages or a matching local cache when possible. For Frappe, CI also publishes a separate `frappe-node-<commit>.tar.gz`. Pilot only downloads it when packages are needed and the project inputs, OS, architecture, libc and Node ABI match. Pilot checks its checksum against the main manifest. An unavailable or incompatible archive falls back to the package manager.
+
+For apps with gettext sources and a compatible Frappe compiler, CI includes translations in the main archive. Pilot compares the compiler and source files before installing changed catalogs. Older releases without these files still work.
 
 To prepare translations separately, run the following from a build bench with the same apps, revisions and Python dependencies as the deployment. Use a new output directory and a Frappe version supporting a separate translation output root.
 

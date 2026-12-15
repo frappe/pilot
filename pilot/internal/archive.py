@@ -68,6 +68,7 @@ class TarArchive:
         """Every member, after the type, size, count and path checks."""
         members = []
         paths: dict[tuple[str, ...], bool] = {}
+        parents: set[tuple[str, ...]] = set()
         total_size = 0
         for index, member in enumerate(archive, start=1):
             if index > self.limits.max_members:
@@ -82,7 +83,7 @@ class TarArchive:
             total_size += member.size
             if total_size > self.limits.max_total_bytes:
                 raise UnsafeArchiveError("Archive expanded size exceeds the limit.")
-            self.check_path_conflict(paths, parts, member.isdir())
+            self.check_path_conflict(paths, parents, parts, member.isdir())
             paths[parts] = member.isdir()
             members.append(member)
         return members
@@ -100,15 +101,21 @@ class TarArchive:
 
     @staticmethod
     def check_path_conflict(
-        paths: dict[tuple[str, ...], bool], parts: tuple[str, ...], is_directory: bool
+        paths: dict[tuple[str, ...], bool],
+        parents: set[tuple[str, ...]],
+        parts: tuple[str, ...],
+        is_directory: bool,
     ) -> None:
         """Raise when a member repeats a path, or a file and a directory share one."""
         if parts in paths:
             raise UnsafeArchiveError(f"Archive contains a duplicate path: {'/'.join(parts)}")
         if any(paths.get(parts[:index]) is False for index in range(1, len(parts))):
             raise UnsafeArchiveError(f"Archive path crosses a regular file: {'/'.join(parts)}")
-        if not is_directory and any(path[: len(parts)] == parts for path in paths):
+        # A dependency archive contains tens of thousands of files. Track implicit
+        # directories once instead of scanning every prior member for each file.
+        if not is_directory and parts in parents:
             raise UnsafeArchiveError(f"Archive path conflicts with a directory: {'/'.join(parts)}")
+        parents.update(parts[:index] for index in range(1, len(parts)))
 
     @classmethod
     def get_target(cls, root: Path, name: str) -> Path:

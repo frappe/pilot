@@ -35,6 +35,15 @@ class NodeDependencies:
     @staticmethod
     def update_file_key(digest, path: Path, *, include_dependencies: bool) -> None:
         """Add the input files to the digest."""
+        NodeDependencies.update_project_key(digest, path, include_dependencies=include_dependencies)
+        for directory in (*path.resolve().parents, Path.home()):
+            for name in (".yarnrc", ".npmrc"):
+                file = directory / name
+                digest.update(file.read_bytes() if file.is_file() else b"missing")
+
+    @staticmethod
+    def update_project_key(digest, path: Path, *, include_dependencies: bool) -> None:
+        """Hash only the files shipped with the app, independent of checkout depth."""
         files = (
             ("package.json", "yarn.lock", ".yarnrc", ".npmrc")
             if include_dependencies
@@ -44,10 +53,6 @@ class NodeDependencies:
             file = path / name
             digest.update(name.encode() + b"\0")
             digest.update(file.read_bytes() if file.is_file() else b"missing")
-        for directory in (*path.resolve().parents, Path.home()):
-            for name in (".yarnrc", ".npmrc"):
-                file = directory / name
-                digest.update(file.read_bytes() if file.is_file() else b"missing")
 
     @classmethod
     def has_matching_install(cls, path: Path, key: str) -> bool:

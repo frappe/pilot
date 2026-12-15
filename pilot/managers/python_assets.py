@@ -22,6 +22,7 @@ from pilot.managers.systemd_user import can_cap_memory, memory_capped, systemctl
 
 if TYPE_CHECKING:
     from pilot.core.app import App
+    from pilot.core.app.prebuilt_assets import PrebuiltAssets
     from pilot.core.bench import Bench
     from pilot.managers.environment import PythonEnvManager
 
@@ -172,38 +173,40 @@ class PythonAssetBuilder:
 
     def build_app_assets(self, app: "App", force: bool = False, skip_frontend: bool = False) -> None:
         """Build an app within an active asset batch."""
-        if app.module_name == "frappe" and not skip_frontend:
-            self.ensure_frappe_dependencies(app)
         if self._has_usable_prebuilt(app, force) and self.install_prebuilt_assets(
             app, skip_frontend=skip_frontend
         ):
             return
+        if app.module_name == "frappe" and not skip_frontend:
+            self.ensure_frappe_dependencies(app)
         with app.record_lockfiles_on_failure():
             self.build_app_from_source(app)
 
-    def ensure_frappe_dependencies(self, app: "App") -> None:
+    def ensure_frappe_dependencies(self, app: "App", prebuilt: "PrebuiltAssets | None" = None) -> None:
         """Reuse a portable Yarn install on a fresh checkout, even with prebuilt assets."""
         from pilot.managers.node_cache import NodeDependencyCache
 
         packages = NodePackages(app.path)
         modules = app.path / "node_modules"
-        # Never replace an existing install or a developer's linked directory.
-        if app.is_linked or modules.is_symlink() or modules.exists() or not packages.has_package_json:
+        # Leave developer links under the package manager's control.
+        if app.is_linked or modules.is_symlink() or not packages.has_package_json:
             packages.ensure_installed()
+            return
+        if packages.is_installed:
             return
 
         # Cloning or an image build can populate the cache. Do not duplicate a
         # fresh install on the server just to populate a speculative cache entry.
         cache = NodeDependencyCache(self.bench)
-        if cache.root.is_dir():
-            packages.validate_lockfiles()
+        if not modules.exists() and cache.root.is_dir():
             try:
                 if cache.restore(app.path) and packages.is_installed:
                     return
             except (OSError, CommandError, ValueError) as error:
                 logging.warning("Skipping Node dependency cache restore: %s", error)
 
-        packages.ensure_installed()
+        if not prebuilt or not prebuilt.install_node_dependencies():
+            packages.ensure_installed()
 
     def needs_full_manifest_rebuild(self, apps: list["App"]) -> bool:
         selected_modules = {app.module_name for app in apps}
@@ -393,6 +396,8 @@ class PythonAssetBuilder:
         from pilot.core.app.prebuilt_assets import PrebuiltAssets
 
         prebuilt = PrebuiltAssets(app)
+        if app.module_name == "frappe" and not skip_frontend:
+            prebuilt.ensure_dependencies = lambda: self.ensure_frappe_dependencies(app, prebuilt)
         if not prebuilt.install():
             return False
         name = app.module_name

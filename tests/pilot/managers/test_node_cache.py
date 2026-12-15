@@ -203,14 +203,42 @@ def test_prebuilt_frappe_reuses_cached_dependencies(install):
     source, target, cache = install
     capture_install(source, cache)
     builder = PythonAssetBuilder(SimpleNamespace(bench=SimpleNamespace(path=target.parents[1])))
-    app = SimpleNamespace(module_name="frappe", path=target, is_linked=False, has_source_changes=False)
-    with (
-        patch.object(builder, "install_prebuilt_assets", return_value=True),
-        patch.object(NodePackages, "install", side_effect=AssertionError("unexpected Yarn install")),
-    ):
-        builder.build_app_assets(app)
+    app = SimpleNamespace(path=target, is_linked=False)
+    with patch.object(NodePackages, "install", side_effect=AssertionError("unexpected Yarn install")):
+        builder.ensure_frappe_dependencies(app)
     assert NodePackages(target).is_installed
     assert (target / "node_modules/.bin/dependency").resolve() == target / "node_modules/dependency.js"
+
+
+def test_release_dependencies_on_new_checkout_and_update(install, tmp_path, monkeypatch):
+    from pilot.core.app import prebuilt_node
+    from pilot.core.app.prebuilt_assets import PrebuiltAssets
+    from pilot.exceptions import BenchError
+
+    source, target, _ = install
+    monkeypatch.setattr(prebuilt_node.subprocess, "check_output", lambda *a, **kw: "137")
+    release = PrebuiltAssets(SimpleNamespace(path=target, module_name="frappe", installed_hash="test"))
+    monkeypatch.setattr(PrebuiltAssets, "release_url", tmp_path.as_uri())
+    archive = tmp_path / "frappe-node-test.tar.gz"
+    release.node = prebuilt_node.pack(source, archive)
+    assert release.install_node_dependencies()
+    assert NodePackages(target).is_installed
+    link = target / "node_modules/.bin/dependency"
+    assert link.resolve() == target / "node_modules/dependency.js"
+    (target / "yarn.lock").write_text("updated")
+    assert not NodePackages(target).is_installed
+    assert not release.install_node_dependencies()
+    (source / "yarn.lock").write_text("updated")
+    (source / "node_modules/dependency.js").write_text("updated")
+    release.node = prebuilt_node.pack(source, archive)
+    assert release.install_node_dependencies()
+    assert link.read_text() == "updated"
+    archive.write_bytes(b"damaged")
+    with pytest.raises(BenchError, match="checksum"):
+        release.install_node_dependencies()
+    assert link.read_text() == "updated"
+    archive.unlink()
+    assert not release.install_node_dependencies()
 
 
 @pytest.mark.parametrize("force,changed", [(True, False), (False, True)])
