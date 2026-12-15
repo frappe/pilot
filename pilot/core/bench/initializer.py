@@ -63,16 +63,12 @@ class BenchInitializer:
                 lambda: self._install_framework_apps(python_env_manager, on_progress),
             ),
             ("Install Node.js", python_env_manager.install_node),
+            ("Build framework assets", lambda: self._build_framework_assets(python_env_manager)),
         ]
         if not self.skip_frontend:
-            # Skipped with --skip-frontend: the asset build installs them on fallback.
+            # The release may have supplied Frappe's packages. Install only what is still missing.
             steps.append(("Install Node.js dependencies", python_env_manager.install_node_dependencies))
-        steps.extend(
-            [
-                ("Build framework assets", lambda: self._build_framework_assets(python_env_manager)),
-                ("Configure Redis", self._configure_redis),
-            ]
-        )
+        steps.append(("Configure Redis", self._configure_redis))
         # `pilot start` prepares the Admin frontend once a disabled Admin is enabled.
         if self.bench.config.admin.enabled:
             steps.append(("Prepare admin frontend", lambda: self._ensure_admin_frontend(on_progress)))
