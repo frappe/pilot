@@ -5,7 +5,6 @@ import os
 import urllib.request
 from typing import TYPE_CHECKING, Any
 
-from pilot.exceptions import ConfigError
 from pilot.integrations.central.client import CentralClientError
 
 if TYPE_CHECKING:
@@ -149,11 +148,7 @@ def apply_central_config(
 
     config_patch.apply(bench)
     # Read again: the patch can change the admin settings the site token config uses.
-    try:
-        issue_missing_admin_tokens(Bench(bench.path))
-    except ConfigError:
-        # An invalid config must not hold up bootstrap; the admin cannot serve on it either.
-        raise RuntimeError("Unable to add missing configuration for this bench") from None
+    issue_missing_admin_tokens(Bench(bench.path))
 
     from pilot.config.common import CommonConfig
 
