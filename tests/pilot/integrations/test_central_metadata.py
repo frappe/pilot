@@ -25,6 +25,16 @@ _S3 = {"bucket": "team-42-backups", "endpoint_url": "https://s3.example.test"}
 _TELEMETRY = {"endpoint": "https://datum.example.test", "token": "datum-token"}
 
 
+@pytest.fixture(autouse=True)
+def mariadb_manager():
+    """Keep bootstrap from changing a real MariaDB or site on the machine running the tests."""
+    with (
+        patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
+        patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True),
+    ):
+        yield manager_class
+
+
 class _FakeMetadata(InstanceMetadata):
     """The metadata service. A None value means the attribute is unset."""
 
@@ -212,6 +222,60 @@ def test_apply_keeps_the_admin_tokens_a_host_already_has(tmp_path: Path) -> None
 
     assert Bench(bench.path).config.admin.jwt_secret == secret
     assert json.loads(site_config.read_text())["pilot_auth_token"] == "kept"
+
+
+def test_apply_gives_the_host_its_own_database_root_password(tmp_path: Path, mariadb_manager) -> None:
+    from pilot.config.common import CommonConfig
+
+    bench = _awaiting_bench(tmp_path)
+    image_password = CommonConfig.read(bench.path.parent).mariadb.root_password
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    saved = CommonConfig.read(bench.path.parent).mariadb.root_password
+    assert saved != image_password
+    manager = mariadb_manager.return_value
+    assert manager.config.root_password == saved
+    manager.secure_installation.assert_called_once_with()
+
+
+def test_apply_leaves_an_existing_database_server_alone(tmp_path: Path, mariadb_manager) -> None:
+    from pilot.config.common import CommonConfig
+
+    bench = _awaiting_bench(tmp_path)
+    with CommonConfig.open(bench.path.parent) as common:
+        common.mariadb.existing = True
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    mariadb_manager.assert_not_called()
+    assert CommonConfig.read(bench.path.parent).mariadb.root_password == "root"
+
+
+def test_apply_gives_the_host_its_own_pilot_admin_password(tmp_path: Path) -> None:
+    bench = _awaiting_bench(tmp_path)
+    with BenchConfig.open(bench.path) as config:
+        config.admin.set_password("image-password")
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    saved = BenchConfig.read(bench.path).admin
+    assert saved.password
+    assert not saved.verify_password("image-password")
+
+
+def test_apply_gives_each_site_its_own_administrator_password(tmp_path: Path) -> None:
+    from pilot.core.site.commands import SiteCommands
+
+    bench = _awaiting_bench(tmp_path)
+    for name in ("a.local", "b.local"):
+        _site_config(bench, name, {"pilot_auth_token": "kept"})
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    calls = SiteCommands.set_admin_password.call_args_list
+    assert sorted(call.args[0].site.config.name for call in calls) == ["a.local", "b.local"]
+    assert len({call.args[1] for call in calls}) == 2
 
 
 def test_a_bad_config_patch_leaves_the_host_awaiting(tmp_path: Path) -> None:
