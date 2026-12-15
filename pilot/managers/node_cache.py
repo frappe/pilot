@@ -63,6 +63,8 @@ class NodeDependencyCache:
 
     def restore(self, path: Path) -> bool:
         """Copy cached node packages in; return whether that worked."""
+        from pilot.managers.python_assets import PythonAssetBuilder
+
         key = self.get_key(path)
         if key is None or not self.root.is_dir():
             return False
@@ -79,16 +81,8 @@ class NodeDependencyCache:
                 BenchArtifacts.relocate_links(target.resolve(), path.resolve(), root=staged)
                 if self.get_key(path) != key or not NodeDependencies.has_matching_install(staging, key):
                     return False
-                self.replace_modules(staged, path / "node_modules")
+                PythonAssetBuilder.publish_bundle_tree(staged, path / "node_modules")
         return True
-
-    @staticmethod
-    def replace_modules(staged: Path, modules: Path) -> None:
-        if modules.is_symlink():
-            modules.unlink()
-        elif modules.exists():
-            shutil.rmtree(modules)
-        staged.rename(modules)
 
     @staticmethod
     def has_internal_links(copied: Path, original: Path) -> bool:

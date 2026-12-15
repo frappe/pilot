@@ -9,6 +9,8 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+from pilot.core.app.node_packages import YARN
+from pilot.core.app.prebuilt_assets import digest
 from pilot.exceptions import BenchError
 from pilot.internal.archive import TarArchive
 from pilot.managers.node_dependencies import NodeDependencies
@@ -17,7 +19,11 @@ from pilot.managers.node_dependencies import NodeDependencies
 def fingerprint(path: Path) -> dict | None:
     if not (path / "yarn.lock").is_file() or not (path / "package.json").is_file():
         return None
-    if not NodeDependencies.is_portable(path) or os.environ.get("NODE_ENV") == "production":
+    if (
+        not YARN.is_installed
+        or not NodeDependencies.is_portable(path)
+        or os.environ.get("NODE_ENV") == "production"
+    ):
         return None
     try:
         abi = subprocess.check_output(["node", "-p", "process.versions.modules"], text=True).strip()
@@ -60,8 +66,6 @@ def pack(path: Path, archive: Path) -> dict | None:
 
     with tarfile.open(archive, "w:gz", compresslevel=3) as tar:
         tar.add(modules, arcname="node_modules", filter=select)
-    from pilot.core.app.translation_assets import digest
-
     return {"key": key, "sha256": digest(archive), "bins": links}
 
 

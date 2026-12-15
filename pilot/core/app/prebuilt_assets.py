@@ -25,6 +25,11 @@ PAGE_ISLAND_URL = "/assets/frappe/dist/page-island/"
 APP_PAGE_ISLAND_DIR = Path("public/dist/island/pages")
 
 
+def digest(file: Path) -> str:
+    with file.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _asset_tables(app: App) -> list[dict]:
     """The asset tables from the app's bench config."""
     from pilot.core.app.validator.base import bench_table

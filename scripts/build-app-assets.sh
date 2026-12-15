@@ -173,7 +173,10 @@ if [ -f "$bench/apps/frappe/studio/frontend/package.json" ] && has_studio_apps; 
         'import sys; from frappe.studio.build import build_standard_apps; build_standard_apps(sys.argv[1:])' "$app")
 fi
 
-if [ -f "$bench/apps/frappe/frappe/gettext/translate.py" ] && compgen -G "$app_dir/$app/locale/*.po" >/dev/null; then
+# Older branches cannot direct the compiler to a separate output directory.
+if [ -f "$bench/apps/frappe/frappe/gettext/translate.py" ] &&
+    grep -q FRAPPE_BENCH_ROOT "$bench/apps/frappe/frappe/utils/__init__.py" &&
+    compgen -G "$app_dir/$app/locale/*.po" >/dev/null; then
     echo "==> Compiling translations for $app"
     prepare_python
     (cd "$bench" && PYTHONPATH="$app_dir" "$work/env/bin/python" \

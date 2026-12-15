@@ -6,17 +6,13 @@ Build on the same app revisions as the target. Install before starting the updat
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
 
-
-def digest(file: Path) -> str:
-    with file.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+from pilot.core.app.prebuilt_assets import digest
 
 
 def apps(bench: Path) -> set[str]:

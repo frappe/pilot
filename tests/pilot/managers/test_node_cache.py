@@ -216,6 +216,8 @@ def test_release_dependencies_on_new_checkout_and_update(install, tmp_path, monk
     from pilot.exceptions import BenchError
 
     source, target, _ = install
+    # A release runner and a production bench rarely have the same checkout depth.
+    target = target.rename(tmp_path / "checkout")
     monkeypatch.setattr(prebuilt_node.subprocess, "check_output", lambda *a, **kw: "137")
     release = PrebuiltAssets(SimpleNamespace(path=target, module_name="frappe", installed_hash="test"))
     monkeypatch.setattr(PrebuiltAssets, "release_url", tmp_path.as_uri())
@@ -239,6 +241,27 @@ def test_release_dependencies_on_new_checkout_and_update(install, tmp_path, monk
     assert link.read_text() == "updated"
     archive.unlink()
     assert not release.install_node_dependencies()
+
+
+def test_release_requires_matching_platform_and_internal_bins(install, monkeypatch, tmp_path):
+    from pilot.core.app import prebuilt_node
+    from pilot.core.app.prebuilt_assets import PrebuiltAssets
+    from pilot.exceptions import BenchError
+
+    source, target, _ = install
+    monkeypatch.setattr(prebuilt_node.subprocess, "check_output", lambda *a, **kw: "137")
+    release = PrebuiltAssets(SimpleNamespace(path=target, module_name="frappe", installed_hash="test"))
+    monkeypatch.setattr(PrebuiltAssets, "release_url", tmp_path.as_uri())
+    release.node = prebuilt_node.pack(source, tmp_path / "frappe-node-test.tar.gz")
+    with (
+        patch.object(prebuilt_node.platform, "machine", return_value="different"),
+        patch.object(release, "_download", side_effect=AssertionError("incompatible download")),
+    ):
+        assert not release.install_node_dependencies()
+    release.node["bins"]["node_modules/.bin/dependency"] = "../outside"
+    with pytest.raises(BenchError):
+        release.install_node_dependencies()
+    assert not (target / "node_modules").exists()
 
 
 @pytest.mark.parametrize("force,changed", [(True, False), (False, True)])
