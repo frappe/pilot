@@ -57,7 +57,7 @@ const PARTS = [
   },
   {
     part: 'private',
-    label: 'Private files',
+    label: 'Private files and scripts',
   },
   {
     part: 'config',

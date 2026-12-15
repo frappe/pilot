@@ -24,7 +24,7 @@ const { names: siteNames, load: loadSites } = useSites()
 const PARTS = [
   { part: 'database', kind: 'database', label: 'Database' },
   { part: 'public', kind: 'public-file', label: 'Public files' },
-  { part: 'private', kind: 'private-file', label: 'Private files' },
+  { part: 'private', kind: 'private-file', label: 'Private files and scripts' },
 ]
 
 const target = ref('')
