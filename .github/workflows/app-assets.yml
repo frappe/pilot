@@ -98,7 +98,7 @@ jobs:
           fi
           gh release upload "$tag" dist/* --clobber
 
-          # Keep the newest commits of each kind: two files (archive and checksum) per commit.
+          # Keep each commit's assets, checksum and optional dependency archives together.
           # The release's own assets-<branch> tag does not make its commit a release.
           tagged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" \
             --jq '.[] | select(.name | startswith("assets-") | not) | .commit.sha' | tr '\n' ' ')

@@ -163,6 +163,10 @@ It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps also
 
 Pilot still fetches assets for the checked-out commit. It reuses installed JS packages or a matching local cache when possible. For Frappe, CI also publishes a separate `frappe-node-<commit>.tar.gz`. Pilot only downloads it when packages are needed and the project inputs, OS, architecture, libc and Node ABI match. Pilot checks its checksum against the main manifest. An unavailable or incompatible archive falls back to the package manager.
 
+When the previous build's file list is available, CI also publishes `frappe-delta-<commit>.tar.gz`. It contains new and changed dependency files and a list of files to reuse. Pilot verifies the contents and permissions of each local file before linking it into a staging directory. Only files in the new release make it into the replacement directory. This removes obsolete dependencies and preserves the current installation if verification fails.
+
+If the smaller download is unavailable or a required local file is missing or changed, Pilot tries the full dependency archive. A download that fails its checksum stops the update. The app's JavaScript and CSS still come from the release for the current commit.
+
 For apps with gettext sources and a compatible Frappe compiler, CI includes translations in the main archive. Pilot compares the compiler and source files before installing changed catalogs. Older releases without these files still work.
 
 To prepare translations separately, run the following from a build bench with the same apps, revisions and Python dependencies as the deployment. Use a new output directory and a Frappe version supporting a separate translation output root.

@@ -264,6 +264,60 @@ def test_release_requires_matching_platform_and_internal_bins(install, monkeypat
     assert not (target / "node_modules").exists()
 
 
+@pytest.mark.parametrize("condition", ["clean", "missing", "modified", "no-delta", "bad-checksum"])
+def test_release_updates_only_changed_files(install, tmp_path, monkeypatch, condition):
+    from pilot.core.app import prebuilt_node
+    from pilot.core.app.prebuilt_assets import PrebuiltAssets
+    from pilot.exceptions import BenchError
+
+    source, target, _ = install
+    monkeypatch.setattr(prebuilt_node.subprocess, "check_output", lambda *a, **kw: "137")
+    monkeypatch.setattr(PrebuiltAssets, "release_url", tmp_path.as_uri())
+    release = PrebuiltAssets(SimpleNamespace(path=target, module_name="frappe", installed_hash="test"))
+    archive = tmp_path / "frappe-node-test.tar.gz"
+    delta = tmp_path / "frappe-delta-test.tar.gz"
+    index = tmp_path / "cache/files.json"
+    original = source / "node_modules"
+    (original / "removed.js").write_text("old")
+    release.node = prebuilt_node.pack(source, archive, index)
+    assert "delta" not in release.node
+    assert release.install_node_dependencies()
+    modules = target / "node_modules"
+    kept = modules / "dependency.js"
+    inode = kept.stat().st_ino
+    (original / "removed.js").unlink()
+    (original / "new.js").write_text("added")
+    for app in (source, target):
+        (app / "yarn.lock").write_text("updated")
+    release.node = prebuilt_node.pack(source, archive, index)
+    # A later commit with the same lockfile can still update the previous release.
+    release.node = prebuilt_node.pack(source, archive, index)
+    assert "delta" in release.node
+    if condition == "bad-checksum":
+        delta.write_bytes(b"damaged")
+        with pytest.raises(BenchError, match="checksum"):
+            release.install_node_dependencies()
+        assert (modules / "removed.js").is_file()
+        assert not (modules / "new.js").exists()
+        return
+    if condition == "missing":
+        kept.unlink()
+    if condition == "modified":
+        kept.write_text("different")
+    if condition == "no-delta":
+        delta.unlink()
+    with patch.object(release, "_download", wraps=release._download) as download:
+        assert release.install_node_dependencies()
+    expected = [delta.name] if condition == "clean" else [delta.name, archive.name]
+    assert [call.args[1].name for call in download.call_args_list] == expected
+    if condition == "clean":
+        assert kept.stat().st_ino == inode
+    assert (modules / ".bin/dependency").read_text() == "installed dependency"
+    assert (modules / "new.js").read_text() == "added"
+    assert not (modules / "removed.js").exists()
+    assert NodePackages(target).is_installed
+
+
 @pytest.mark.parametrize("force,changed", [(True, False), (False, True)])
 def test_dependency_hit_does_not_skip_source_build(install, force, changed):
     from pilot.managers.python_assets import PythonAssetBuilder
