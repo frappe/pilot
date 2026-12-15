@@ -2,89 +2,10 @@ name: Measure Pilot asset installation
 on: pull_request
 permissions:
   contents: read
+  actions: read
 jobs:
-  package:
-    if: github.event.pull_request.number == 1061
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: repo
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: frappe/frappe
-          ref: cae3bbde6536fe9319fa4935a45540fe06ecb9be
-          path: app
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-      - run: |
-          export PILOT_NODE_INDEX="$PWD/index.json"
-          repo/scripts/build-app-assets.sh app develop dist
-          cp -a app changed
-          cd changed
-          yarn add --exact is-odd@3.0.1 --ignore-scripts
-          mv node_modules ../modules
-          printf '\nwindow.pilotUpdateCheck = "pilot-test-v2";\n' >>frappe/public/js/desk.bundle.js
-          printf '\nmsgid "Pilot test v2"\nmsgstr "Pilot Test zwei"\n' >>frappe/locale/de.po
-          git add package.json yarn.lock frappe/public/js/desk.bundle.js frappe/locale/de.po
-          git -c user.name=Test -c user.email=test@example.invalid commit -qm test
-          git bundle create ../update.bundle HEAD ^HEAD~1
-          cd ..
-          repo/scripts/build-app-assets.sh changed develop dist2
-          tar czf sources.tgz {app,changed}/{package.json,yarn.lock,pyproject.toml,frappe/locale,frappe/gettext}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: test-inputs
-          retention-days: 1
-          compression-level: 0
-          path: |
-            update.bundle
-            sources.tgz
-            dist/*
-            dist2/*
-  install:
-    needs: package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: repo
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          path: base
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          path: old
-          ref: f99488fd006985abf1863745f4bdc16fa2ddb739
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - uses: actions/download-artifact@v4
-        with:
-          name: test-inputs
-      - run: |
-          tar xzf sources.tgz
-          cp repo/.github/bench1061/* .
-          python -m pip install psutil
-          PYTHON=python bash run2.sh
-
   site:
-    needs: package
+    if: github.event.pull_request.number == 1061
     strategy:
       fail-fast: false
       matrix:
@@ -134,6 +55,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: test-inputs
+          run-id: 49533489705
+          github-token: ${{ github.token }}
       - if: matrix.version == 'develop'
         uses: actions/checkout@v4
         with:
