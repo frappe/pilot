@@ -36,7 +36,9 @@ def _image_site(bench) -> tuple[str, Path]:
     token = Session(bench).issue_pilot_token("site.local")
     site_config = bench.sites_path / "site.local" / "site_config.json"
     site_config.parent.mkdir(parents=True)
-    site_config.write_text(json.dumps({"db_name": "_site", "pilot_auth_token": token}))
+    site_config.write_text(
+        json.dumps({"db_name": "_site", "db_password": "image", "pilot_auth_token": token})
+    )
     return token, site_config
 
 

@@ -191,7 +191,7 @@ def test_apply_merges_the_config_patches(tmp_path: Path) -> None:
 def _site_config(bench, name: str, config: dict) -> Path:
     path = bench.sites_path / name / "site_config.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"db_name": f"_{name.split('.')[0]}", **config}))
+    path.write_text(json.dumps({"db_name": f"_{name.split('.')[0]}", "db_password": "image", **config}))
     return path
 
 

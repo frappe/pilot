@@ -237,14 +237,20 @@ class Site:
             self.bench.processes.apply()
 
     def rotate_database_password(self) -> None:
-        """Give the site's MariaDB user a new random password and save it in site_config.json."""
+        """Give the site's MariaDB user a new random password and save it in site_config.json.
+        When the save fails, the user gets its old password back, so the site can still connect."""
         from pilot.managers.database.mariadb import MariaDBManager
 
-        with self.config_file.updating() as config:
-            password = secrets.token_hex(16)
-            user = config.get("db_user") or config["db_name"]
-            MariaDBManager(self.bench.config.mariadb).set_user_password(user, password)
-            config["db_password"] = password
+        manager = MariaDBManager(self.bench.config.mariadb)
+        config = self.config_file.read()
+        user, old_password = config.get("db_user") or config["db_name"], config["db_password"]
+        password = secrets.token_hex(16)
+        manager.set_user_password(user, password)
+        try:
+            self.config_file.set_values({"db_password": password})
+        except BaseException:
+            manager.set_user_password(user, old_password)
+            raise
 
     def reinstall(self, admin_password: str) -> None:
         """Reinstall the site with a new admin password."""
