@@ -36,6 +36,7 @@ import type {
   LockWaitRow,
   UnsupportedDatabaseDiagnostics,
 } from '@/types/database'
+import { useDatabaseSize } from '@/utils/databaseSize'
 import { errorMessage } from '@/utils/error'
 import { formatBytes } from '@/utils/format'
 import { formatSql } from '@/utils/sql'
@@ -89,7 +90,7 @@ const error = ref('')
 const diagnostics = ref<DatabaseDiagnostics | UnsupportedDatabaseDiagnostics | null>(null)
 const configuredEngine = ref('')
 const sites = ref<DatabaseSite[]>([])
-const selectedSite = ref('')
+const selectedSite = ref(String(route.query.site ?? ''))
 
 const processes = ref<DatabaseProcess[]>([])
 const processesLoading = ref(false)
@@ -109,9 +110,15 @@ const binlogs = ref<BinlogFile[]>([])
 const binlogsLoading = ref(false)
 const binlogsError = ref('')
 
-const size = ref<DatabaseSize | null>(null)
-const sizeLoading = ref(false)
-const sizeError = ref('')
+const { size, loading: sizeLoading, error: sizeError, refresh: loadSize } = useDatabaseSize<DatabaseSize>(
+  computed(() => diagnostics.value?.supported && picked.value === 'size' ? selectedSite.value : null),
+  async (site) => {
+    const result = await databaseApi.size(site)
+    if (hasApiError(result)) throw new Error(apiErrorMessage(result, 'Could not read the database size.'))
+    return result
+  },
+  (caught) => errorMessage(caught, 'Could not read the database size.'),
+)
 
 const killTarget = ref<DatabaseProcess | null>(null)
 const showKillDialog = ref(false)
@@ -388,24 +395,6 @@ const fetchLockWaits = async () => {
   }
 }
 
-const loadSize = async () => {
-  sizeLoading.value = true
-  sizeError.value = ''
-  try {
-    const result = await databaseApi.size(selectedSite.value)
-    if (hasApiError(result)) {
-      throw new Error(apiErrorMessage(result, 'Could not read the database size.'))
-    }
-
-    size.value = result
-  } catch (caught) {
-    size.value = null
-    sizeError.value = errorMessage(caught, 'Could not read the database size.')
-  } finally {
-    sizeLoading.value = false
-  }
-}
-
 const loadBinlogs = async () => {
   binlogsLoading.value = true
   binlogsError.value = ''
@@ -478,8 +467,6 @@ watch(selectedSite, (site) => {
     router.push({ query: { ...route.query, site: site || undefined } })
   }
 
-  loadSize()
-
   if (openedSections.has('processes')) loadProcesses()
   if (openedSections.has('locks')) loadLockWaits()
 })
@@ -489,7 +476,6 @@ onUnmounted(stopLockWaitsAutoRefresh)
 const load = async () => {
   loading.value = true
   error.value = ''
-  if (route.query.site) selectedSite.value = String(route.query.site)
   try {
     const result = await databaseApi.diagnostics()
     if (hasApiError(result)) {
@@ -500,7 +486,7 @@ const load = async () => {
     configuredEngine.value = result.engine
     if (!result.supported) return
     // The rest of the sections load themselves when first picked.
-    await Promise.all([loadSites(), loadSize()])
+    await loadSites()
   } catch (caught) {
     error.value = errorMessage(caught, 'Could not load database diagnostics.')
   } finally {
