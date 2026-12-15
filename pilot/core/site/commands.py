@@ -41,6 +41,44 @@ class SiteCommands:
             timeout=120,
         )
 
+    def rotate_encryption_key(self) -> None:
+        """Give the site a new encryption key and re-encrypt its stored secrets with it.
+        Signed links made with the old key stop working."""
+        program = (
+            "import sys, frappe\n"
+            "from cryptography.fernet import Fernet\n"
+            "from frappe.installer import update_site_config\n"
+            "frappe.init(site=sys.stdin.read(), sites_path='.')\n"
+            "try:\n"
+            "    frappe.connect()\n"
+            "    old_key = frappe.conf.get('encryption_key')\n"
+            "    new_key = Fernet.generate_key().decode()\n"
+            "    rows = frappe.db.sql('select doctype, name, fieldname, password from `__Auth`'\n"
+            "        ' where encrypted = 1', as_dict=True)\n"
+            "    if rows and not old_key:\n"
+            "        raise RuntimeError('Encrypted values exist but the site has no encryption key.')\n"
+            "    old, new = (Fernet(old_key.encode()) if old_key else None), Fernet(new_key.encode())\n"
+            "    for row in rows:\n"
+            "        value = new.encrypt(old.decrypt(row.password.encode())).decode()\n"
+            "        frappe.db.sql('update `__Auth` set password = %s where doctype = %s'\n"
+            "            ' and name = %s and fieldname = %s',\n"
+            "            (value, row.doctype, row.name, row.fieldname))\n"
+            "    update_site_config('encryption_key', new_key)\n"
+            "    try:\n"
+            "        frappe.db.commit()\n"
+            "    except BaseException:\n"
+            "        update_site_config('encryption_key', old_key)\n"
+            "        raise\n"
+            "finally:\n"
+            "    frappe.destroy()\n"
+        )
+        run_command(
+            [*self.site.bench.python_argv, "-c", program],
+            cwd=self.site.bench.sites_path,
+            stdin_text=self.site.config.name,
+            timeout=120,
+        )
+
     def create(self, db_type: str | None = None) -> None:
         """Create the site with bench new-site."""
         if (

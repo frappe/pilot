@@ -144,6 +144,7 @@ def apply_central_config(
 
     from pilot.config.common import CommonConfig
     from pilot.core.bench import Bench
+    from pilot.core.site.commands import SiteCommands
     from pilot.internal.atomic_file import exclusive_file_lock
 
     # The boot unit and every Admin watcher race to here. Only the first may change
@@ -160,6 +161,8 @@ def apply_central_config(
         configured = Bench(bench.path)
         issue_missing_admin_tokens(configured)
         rotate_image_passwords(configured)
+        for site in configured.sites():
+            SiteCommands(site).rotate_encryption_key()
 
         # Every field written here is host-shared, so the whole write goes through
         # the shared file's own lock. Going via BenchConfig would read that file

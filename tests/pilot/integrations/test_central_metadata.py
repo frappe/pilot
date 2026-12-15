@@ -31,6 +31,7 @@ def mariadb_manager():
     with (
         patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
         patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True),
+        patch("pilot.core.site.commands.SiteCommands.rotate_encryption_key", autospec=True),
     ):
         yield manager_class
 
@@ -278,6 +279,8 @@ def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
         call(f"_{name.split('.')[0]}", saved[name]) for name in ("a.local", "b.local")
     ]
     assert "image" not in saved.values()
+    rotated = SiteCommands.rotate_encryption_key.call_args_list
+    assert sorted(call.args[0].site.config.name for call in rotated) == ["a.local", "b.local"]
 
 
 def test_only_the_first_of_racing_bootstraps_changes_credentials(tmp_path: Path) -> None:
