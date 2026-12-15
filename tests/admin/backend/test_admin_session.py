@@ -13,23 +13,32 @@ from pilot.config import BenchConfig
 from pilot.core.bench import Bench
 
 
-def _session_token(secret: str = "k3y", scope: str = "bench", site: str | None = None, ttl: int = 300) -> str:
-    """A token signed with ``secret``, for authenticating a test client."""
-    payload = {"sub": "admin", "scope": scope, "exp": int(time.time()) + ttl}
+def _session_token(
+    tmp_path: Path,
+    secret: str = "k3y",
+    scope: str = "bench",
+    site: str | None = None,
+    ttl: int = 300,
+    bench_name: str = "current",
+) -> str:
+    """A token signed with ``secret`` and registered with the test bench, as Pilot issues them."""
+    payload = {"sub": "admin", "scope": scope, "jti": secrets.token_urlsafe(8), "exp": int(time.time()) + ttl}
     if site:
         payload["site"] = site
+    _register(tmp_path / "benches" / bench_name, payload)
     return pyjwt.encode(payload, secret, algorithm="HS256")
 
 
-def _login_token(secret: str = "k3y") -> str:
+def _login_token(tmp_path: Path, secret: str = "k3y") -> str:
     """A single-use ?sid= sign-in token signed with ``secret``."""
-    payload = {
-        "sub": "admin",
-        "scope": "bench",
-        "jti": secrets.token_urlsafe(8),
-        "exp": int(time.time()) + 300,
-    }
-    return pyjwt.encode(payload, secret, algorithm="HS256")
+    return _session_token(tmp_path, secret)
+
+
+def _register(bench_root: Path, payload: dict) -> None:
+    from admin.backend.internal.session import ActiveTokens
+
+    bench_root.mkdir(parents=True, exist_ok=True)
+    ActiveTokens(SimpleNamespace(path=bench_root)).add(payload["jti"], payload["exp"])
 
 
 def _bench(tmp_path: Path, password: str = "secret") -> Bench:
@@ -68,13 +77,13 @@ def _client(tmp_path: Path, jwt_secret: str = "k3y"):
 
 def _signed_in_client(tmp_path: Path, jwt_secret: str = "k3y"):
     client = _client(tmp_path, jwt_secret)
-    client.set_cookie("sid", _session_token(jwt_secret))
+    client.set_cookie("sid", _session_token(tmp_path, jwt_secret))
     return client
 
 
 def test_valid_jwt_cookie_authenticates(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     assert client.get("/api/v1/auth/session").get_json() == {
         "authenticated": True,
         "scope": "bench",
@@ -84,14 +93,14 @@ def test_valid_jwt_cookie_authenticates(tmp_path: Path) -> None:
 
 def test_invalid_jwt_cookie_stays_unauthenticated(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token("wrong-secret"))
+    client.set_cookie("sid", _session_token(tmp_path, "wrong-secret"))
     assert client.get("/api/v1/auth/session").get_json() == {"authenticated": False}
     assert client.get("/api/v1/benches").status_code == 401
 
 
 def test_bootstrap_does_not_report_session_state(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     body = client.get("/api/v1/bootstrap").get_json()
 
@@ -114,7 +123,7 @@ def test_fresh_bench_bootstrap_and_session_are_explicit(tmp_path: Path) -> None:
 
 def test_delete_session_clears_cookie(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     response = client.delete("/api/v1/auth/session")
 
@@ -176,7 +185,7 @@ def test_bootstrap_reports_postgres_engine(tmp_path: Path) -> None:
     app = create_app(bench_root)
     app.config["TESTING"] = True
     client = app.test_client()
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path, bench_name="pg"))
     assert client.get("/api/v1/bootstrap").get_json()["db_type"] == "postgres"
 
 
@@ -205,13 +214,13 @@ def test_bootstrap_reports_allow_bench_management_when_disabled(tmp_path: Path) 
     app = create_app(bench_root)
     app.config["TESTING"] = True
     client = app.test_client()
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     assert client.get("/api/v1/bootstrap").get_json()["allow_bench_management"] is False
 
 
 def test_login_with_sid_sets_httponly_cookie(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    resp = client.post("/api/v1/auth/session", json={"sid": _login_token()})
+    resp = client.post("/api/v1/auth/session", json={"sid": _login_token(tmp_path)})
     assert resp.status_code == 201
     assert resp.headers["Location"] == "/api/v1/auth/session"
     assert resp.get_json() == {"authenticated": True, "scope": "bench"}
@@ -269,7 +278,7 @@ def test_sid_login_records_redeemed_and_issued(tmp_path: Path) -> None:
     from pilot.core.bench.audit_log import AuditLog
 
     client = _client(tmp_path)
-    assert client.post("/api/v1/auth/session", json={"sid": _login_token()}).status_code == 201
+    assert client.post("/api/v1/auth/session", json={"sid": _login_token(tmp_path)}).status_code == 201
 
     entries = AuditLog(Bench(tmp_path / "benches" / "current")).entries(entry_type="session")
     assert {e["event"] for e in entries} == {"issued", "login_redeemed"}
@@ -281,7 +290,7 @@ def test_login_cookie_uses_explicit_is_secure_cookie(tmp_path: Path) -> None:
     client = _client(tmp_path)
     client.application.config["SESSION_COOKIE_SECURE"] = True
 
-    response = client.post("/api/v1/auth/session", json={"sid": _login_token()})
+    response = client.post("/api/v1/auth/session", json={"sid": _login_token(tmp_path)})
 
     cookie = next(
         value for key, value in response.headers if key == "Set-Cookie" and value.startswith("sid=")
@@ -315,7 +324,7 @@ def test_is_secure_cookie_requires_tls_or_configured_proxy(monkeypatch) -> None:
 
 def test_login_with_invalid_sid_rejected(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    resp = client.post("/api/v1/auth/session", json={"sid": _login_token("wrong-secret")})
+    resp = client.post("/api/v1/auth/session", json={"sid": _login_token(tmp_path, "wrong-secret")})
     assert resp.status_code == 401
     assert resp.get_json()["error"]["code"] == "invalid_login_token"
     assert client.get("/api/v1/benches").status_code == 401
@@ -327,7 +336,7 @@ def test_login_with_unverifiable_sid_on_a_full_disk_reports_storage_full(tmp_pat
         "admin.backend.api.v1.auth.shutil.disk_usage",
         lambda path: SimpleNamespace(total=100, used=100, free=0),
     )
-    resp = client.post("/api/v1/auth/session", json={"sid": _login_token("wrong-secret")})
+    resp = client.post("/api/v1/auth/session", json={"sid": _login_token(tmp_path, "wrong-secret")})
     assert resp.status_code == 507
     assert resp.get_json()["error"]["code"] == "storage_full"
 
@@ -347,7 +356,7 @@ def test_session_creation_requires_a_json_object(tmp_path: Path) -> None:
 
 def test_sid_is_single_use(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    sid = _login_token()
+    sid = _login_token(tmp_path)
     assert client.post("/api/v1/auth/session", json={"sid": sid}).status_code == 201
     assert client.post("/api/v1/auth/session", json={"sid": sid}).status_code == 401
 
@@ -415,7 +424,7 @@ def test_setup_endpoint_requires_auth_once_password_set(tmp_path: Path) -> None:
     client = _client(tmp_path)
     path = "/api/v1/setup/database-validations"
     assert client.post(path, json={"engine": "mariadb"}).status_code == 401
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     assert client.post(path, json={"engine": "mariadb"}).status_code != 401
 
 
@@ -491,7 +500,7 @@ def test_non_bench_token_cannot_access_bench_route(
     site: str | None,
 ) -> None:
     client = _client(tmp_path)
-    token = _session_token(scope=scope, site=site)
+    token = _session_token(tmp_path, scope=scope, site=site)
 
     response = client.get("/api/v1/tasks", headers={"Authorization": f"Bearer {token}"})
 
@@ -515,7 +524,7 @@ def test_require_scope_allows_unscoped_token(tmp_path: Path) -> None:
         return jsonify({"ok": True})
 
     client = app.test_client()
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     assert client.get("/api/v1/test-scoped").status_code == 200
 
 
@@ -536,7 +545,7 @@ def test_require_scope_allows_matching_scoped_token(tmp_path: Path) -> None:
         return jsonify({"ok": True})
 
     client = app.test_client()
-    client.set_cookie("sid", _session_token(scope="site", site="example.com"))
+    client.set_cookie("sid", _session_token(tmp_path, scope="site", site="example.com"))
     assert client.get("/api/v1/test-scoped").status_code == 200
 
 
@@ -557,7 +566,7 @@ def test_require_scope_rejects_mismatched_scoped_token(tmp_path: Path) -> None:
         return jsonify({"ok": True})
 
     client = app.test_client()
-    client.set_cookie("sid", _session_token(scope="site", site="other.com"))
+    client.set_cookie("sid", _session_token(tmp_path, scope="site", site="other.com"))
     assert client.get("/api/v1/test-scoped").status_code == 403
 
 
@@ -578,7 +587,7 @@ def test_current_site_scope_returns_site_from_claims(tmp_path: Path) -> None:
         return jsonify({"site": current_site_scope()})
 
     client = app.test_client()
-    client.set_cookie("sid", _session_token(scope="site", site="example.com"))
+    client.set_cookie("sid", _session_token(tmp_path, scope="site", site="example.com"))
     assert client.get("/api/v1/test-scope").get_json()["site"] == "example.com"
 
 
@@ -598,13 +607,13 @@ def test_current_site_scope_returns_none_for_unscoped(tmp_path: Path) -> None:
         return jsonify({"site": current_site_scope()})
 
     client = app.test_client()
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     assert client.get("/api/v1/test-scope").get_json()["site"] is None
 
 
 def test_bearer_token_authenticates(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    token = _session_token()
+    token = _session_token(tmp_path)
     resp = client.get("/api/v1/benches", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code != 401
 
@@ -626,7 +635,7 @@ def test_bearer_token_with_site_scope(tmp_path: Path) -> None:
         return jsonify({"ok": True})
 
     client = app.test_client()
-    token = _session_token(scope="site", site="example.com")
+    token = _session_token(tmp_path, scope="site", site="example.com")
     resp = client.get("/api/v1/test-scoped", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
 
@@ -648,7 +657,7 @@ def test_bearer_token_wrong_site_rejected(tmp_path: Path) -> None:
         return jsonify({"ok": True})
 
     client = app.test_client()
-    token = _session_token(scope="site", site="other.com")
+    token = _session_token(tmp_path, scope="site", site="other.com")
     resp = client.get("/api/v1/test-scoped", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 403
 
@@ -670,7 +679,7 @@ def test_require_scope_with_callable(tmp_path: Path) -> None:
         return jsonify({"ok": True, "site": name})
 
     client = app.test_client()
-    client.set_cookie("sid", _session_token(scope="site", site="example.com"))
+    client.set_cookie("sid", _session_token(tmp_path, scope="site", site="example.com"))
     assert client.get("/api/v1/sites/example.com/action").status_code == 200
     assert client.get("/api/v1/sites/other.com/action").status_code == 403
 
@@ -679,7 +688,7 @@ def test_revoke_session_endpoint_revokes_active_jti(tmp_path: Path) -> None:
     from admin.backend.internal.session import ActiveTokens, RevokedTokens, Session
 
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     bench = Bench(tmp_path / "benches" / "current")
     _, jti = Session(bench).issue_session_token()
     assert jti in ActiveTokens(bench)
@@ -690,7 +699,7 @@ def test_revoke_session_endpoint_revokes_active_jti(tmp_path: Path) -> None:
 
 def test_revoke_session_unknown_jti_is_404(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     assert client.post("/api/v1/auth/sessions/revoke/nope").status_code == 404
 
 
@@ -777,7 +786,7 @@ def test_change_admin_password_keeps_caller_signed_in(tmp_path: Path) -> None:
 )
 def test_change_admin_password_enforces_strength(tmp_path: Path, new_password: str) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     response = _change_password(client, new_password=new_password)
 
@@ -787,7 +796,7 @@ def test_change_admin_password_enforces_strength(tmp_path: Path, new_password: s
 
 def test_change_admin_password_rejects_unchanged_password(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     response = _change_password(client, new_password="secret")
 
@@ -806,7 +815,7 @@ def test_change_admin_password_requires_authentication(tmp_path: Path) -> None:
 
 def test_change_admin_password_rejects_site_scoped_token(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token(scope="site", site="example.com"))
+    client.set_cookie("sid", _session_token(tmp_path, scope="site", site="example.com"))
 
     response = _change_password(client, new_password=_NEW_PASSWORD)
 
@@ -874,7 +883,7 @@ def test_revoke_all_sessions_requires_authentication(tmp_path: Path) -> None:
 
 def test_revoke_all_sessions_rejects_site_scoped_token(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token(scope="site", site="example.com"))
+    client.set_cookie("sid", _session_token(tmp_path, scope="site", site="example.com"))
 
     assert _revoke_all_sessions(client).status_code == 403
 
@@ -900,7 +909,7 @@ def test_revoke_all_sessions_is_audited(tmp_path: Path) -> None:
 
 def test_settings_patch_ignores_admin_password(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     assert client.patch("/api/v1/settings", json={"admin_password": _NEW_PASSWORD}).status_code == 200
     assert BenchConfig.from_file(tmp_path / "benches" / "current" / "bench.toml").admin.verify_password("secret")
@@ -923,7 +932,7 @@ def _enroll_device(client, name: str = "phone") -> dict:
 
 def test_two_factor_starts_disabled_with_no_devices(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     body = client.get("/api/v1/auth/two-factor").get_json()
     assert body["enabled"] is False
@@ -933,7 +942,7 @@ def test_two_factor_starts_disabled_with_no_devices(tmp_path: Path) -> None:
 
 def test_two_factor_enrollment_returns_a_secret_and_url(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     body = client.post(
         "/api/v1/auth/two-factor/enrollment", json={"name": "Ops laptop"}
@@ -946,7 +955,7 @@ def test_two_factor_enrollment_returns_a_secret_and_url(tmp_path: Path) -> None:
 
 def test_two_factor_enrollment_requires_a_label(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     response = client.post(
         "/api/v1/auth/two-factor/enrollment", json={"name": " "}
@@ -960,7 +969,7 @@ def test_a_device_is_only_confirmed_with_a_valid_code(tmp_path: Path) -> None:
     import pyotp
 
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     enrollment = client.post(
         "/api/v1/auth/two-factor/enrollment", json={"name": "phone"}
     ).get_json()
@@ -993,7 +1002,7 @@ def test_adding_a_second_device_keeps_sessions(tmp_path: Path) -> None:
     from admin.backend.internal.session import RevokedTokens, Session
 
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     _enroll_device(client, "phone")
 
     bench = Bench(tmp_path / "benches" / "current")
@@ -1006,7 +1015,7 @@ def test_adding_a_second_device_keeps_sessions(tmp_path: Path) -> None:
 
 def test_devices_are_listed_without_secrets(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     enrollment = _enroll_device(client, "Ops laptop")
 
     body = client.get("/api/v1/auth/two-factor").get_json()
@@ -1017,7 +1026,7 @@ def test_devices_are_listed_without_secrets(tmp_path: Path) -> None:
 
 def test_removing_a_device_turns_two_factor_off(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     enrollment = _enroll_device(client)
     path = f"/api/v1/auth/two-factor/{enrollment['name']}"
 
@@ -1030,7 +1039,7 @@ def test_removing_a_device_turns_two_factor_off(tmp_path: Path) -> None:
 
 def test_removing_an_unknown_device_is_404(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     response = client.delete("/api/v1/auth/two-factor/nope")
 
@@ -1050,7 +1059,7 @@ def test_two_factor_changes_are_audited(tmp_path: Path) -> None:
     from pilot.core.bench.audit_log import AuditLog
 
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     enrollment = _enroll_device(client)
     client.delete(f"/api/v1/auth/two-factor/{enrollment['name']}")
 
@@ -1063,7 +1072,7 @@ def test_two_factor_changes_are_audited(tmp_path: Path) -> None:
 def test_first_device_returns_recovery_codes_once(tmp_path: Path) -> None:
     """The codes are minted on enable, while someone is present to save them."""
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     body = _enroll_device(client)["confirmation"]
 
@@ -1077,7 +1086,7 @@ def test_first_device_returns_recovery_codes_once(tmp_path: Path) -> None:
 
 def test_regenerating_replaces_the_recovery_codes(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     original = _enroll_device(client)["confirmation"]["recovery_codes"]
 
     accepted = client.post("/api/v1/auth/two-factor/recovery-codes")
@@ -1114,7 +1123,7 @@ def _current_code(bench_root: Path, secret_index: int = -1) -> str:
 
 def test_login_asks_for_a_code_once_two_factor_is_on(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     _enroll_device(client)
     client.delete("/api/v1/auth/session")
 
@@ -1127,7 +1136,7 @@ def test_login_asks_for_a_code_once_two_factor_is_on(tmp_path: Path) -> None:
 
 def test_login_succeeds_with_a_valid_code(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     _enroll_device(client)
     bench_root = tmp_path / "benches" / "current"
     client.delete("/api/v1/auth/session")
@@ -1143,7 +1152,7 @@ def test_login_succeeds_with_a_valid_code(tmp_path: Path) -> None:
 
 def test_login_rejects_a_wrong_code(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     _enroll_device(client)
     client.delete("/api/v1/auth/session")
 
@@ -1156,7 +1165,7 @@ def test_login_rejects_a_wrong_code(tmp_path: Path) -> None:
 
 def test_login_accepts_a_recovery_code(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     codes = _enroll_device(client)["confirmation"]["recovery_codes"]
     client.delete("/api/v1/auth/session")
 
@@ -1170,7 +1179,7 @@ def test_login_accepts_a_recovery_code(tmp_path: Path) -> None:
 
 def test_a_wrong_password_is_rejected_before_the_code_is_considered(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     _enroll_device(client)
     bench_root = tmp_path / "benches" / "current"
     client.delete("/api/v1/auth/session")
@@ -1186,11 +1195,11 @@ def test_a_wrong_password_is_rejected_before_the_code_is_considered(tmp_path: Pa
 def test_login_link_bypasses_the_second_factor(tmp_path: Path) -> None:
     """`pilot generate-session` runs on the server, so its holder already had shell access."""
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     _enroll_device(client)
     client.delete("/api/v1/auth/session")
 
-    assert client.post("/api/v1/auth/session", json={"sid": _login_token()}).status_code == 201
+    assert client.post("/api/v1/auth/session", json={"sid": _login_token(tmp_path)}).status_code == 201
 
 
 def test_a_recovery_sign_in_is_indistinguishable_from_a_device_one(tmp_path: Path) -> None:
@@ -1198,7 +1207,7 @@ def test_a_recovery_sign_in_is_indistinguishable_from_a_device_one(tmp_path: Pat
     from pilot.core.bench.audit_log import AuditLog
 
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     codes = _enroll_device(client)["confirmation"]["recovery_codes"]
     client.delete("/api/v1/auth/session")
 
@@ -1218,7 +1227,7 @@ def test_two_factor_status_reports_the_device_limit(tmp_path: Path) -> None:
     from admin.backend.internal.two_factor_authentication import MAX_ENROLLED_DEVICES
 
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     assert client.get("/api/v1/auth/two-factor").get_json()["max_devices"] == MAX_ENROLLED_DEVICES
 
@@ -1230,7 +1239,7 @@ def test_enrolling_past_the_limit_is_rejected(tmp_path: Path) -> None:
     )
 
     client = _client(tmp_path)
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
     # Seeded directly: enrolling all of them over HTTP would trip the rate limiter first.
     two_factor = TwoFactorAuthentication(Bench(tmp_path / "benches" / "current"))
     for index in range(MAX_ENROLLED_DEVICES):
@@ -1283,7 +1292,7 @@ def test_revoking_removes_the_jti_from_active(tmp_path: Path) -> None:
     client = _client(tmp_path)
     bench = Bench(tmp_path / "benches" / "current")
     _, jti = Session(bench).issue_session_token()
-    client.set_cookie("sid", _session_token())
+    client.set_cookie("sid", _session_token(tmp_path))
 
     assert client.post(f"/api/v1/auth/sessions/revoke/{jti}").status_code == 204
 

@@ -1127,6 +1127,7 @@ def test_run_sql_as_superuser_no_sudo() -> None:
     cmd = run.call_args[0][0]
     assert "sudo" not in cmd
     assert cmd[0] == "mariadb"
+    assert run.call_args.kwargs["timeout"] == m.admin_sql_timeout
 
 
 def test_is_reachable_on_macos_ignores_local_socket_path() -> None:
@@ -1569,3 +1570,59 @@ def test_sites_reach_pilots_server_on_the_loopback_address(existing: bool, is_ma
     manager = MariaDBManager(MariaDBConfig(host="db.example.com", existing=existing))
     with patch.object(HostPlatform, "is_macos", new_callable=PropertyMock, return_value=is_macos):
         assert manager.site_host == host
+
+
+def test_rotate_root_password_saves_the_password_before_setting_it(tmp_path) -> None:
+    from contextlib import nullcontext
+
+    from pilot.config.common import CommonConfig
+
+    CommonConfig(mariadb=MariaDBConfig(root_password="image")).write(tmp_path)
+    m = _manager("image")
+    saved_when_set = []
+
+    def secure_installation() -> None:
+        saved_when_set.append(CommonConfig.read(tmp_path).mariadb.root_password)
+
+    with (
+        patch.object(m, "database_action_lock", nullcontext),
+        patch.object(m, "secure_installation", side_effect=secure_installation),
+    ):
+        m.rotate_root_password(tmp_path)
+
+    assert m.config.root_password not in ("", "image")
+    assert saved_when_set == [m.config.root_password]
+
+
+def _connection(hosts: list[tuple[str]]) -> MagicMock:
+    connection = MagicMock()
+    connection.cursor.return_value.__enter__.return_value.fetchall.return_value = hosts
+    return connection
+
+
+def test_set_user_password_changes_the_user_on_every_host() -> None:
+    m = _manager()
+    connection = _connection([("%",), ("localhost",)])
+
+    with patch.object(m, "connect", return_value=connection):
+        m.set_user_password("_site", "new")
+
+    cursor = connection.cursor.return_value.__enter__.return_value
+    assert cursor.execute.call_args_list[1:] == [
+        call("ALTER USER %s@%s IDENTIFIED BY %s", ("_site", "%", "new")),
+        call("ALTER USER %s@%s IDENTIFIED BY %s", ("_site", "localhost", "new")),
+    ]
+    connection.close.assert_called_once()
+
+
+def test_set_user_password_refuses_an_unknown_user() -> None:
+    m = _manager()
+    connection = _connection([])
+
+    with (
+        patch.object(m, "connect", return_value=connection),
+        pytest.raises(DatabaseError, match="does not exist"),
+    ):
+        m.set_user_password("_gone", "new")
+
+    connection.close.assert_called_once()
