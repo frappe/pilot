@@ -2,6 +2,7 @@ import configparser
 import logging
 import os
 import re
+import secrets
 import subprocess
 import time
 from collections.abc import Callable, Iterable
@@ -1218,6 +1219,33 @@ class MariaDBManager(UserOwnedDBManager):
         ]
         self._run_sql_as_superuser("\n".join(statements))
 
+    def rotate_root_password(self, benches_root: Path) -> None:
+        """Give the admin account a new random password. It is saved to common_config.toml first,
+        then set over the bench user's socket login, which needs no password, so a failure
+        between the two is healed by the next rotation."""
+        from pilot.config.common import CommonConfig
+
+        with self.database_action_lock():
+            password = secrets.token_hex(16)
+            with CommonConfig.open(benches_root) as common:
+                common.mariadb.root_password = password
+            self.config.root_password = password
+            self.secure_installation()
+
+    def set_user_password(self, user: str, password: str) -> None:
+        """Change a user's password on every host it connects from."""
+        connection = self.connect()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", (user,))
+                hosts = [row[0] for row in cursor.fetchall()]
+                if not hosts:
+                    raise DatabaseError(f"Database user '{user}' does not exist.")
+                for host in hosts:
+                    cursor.execute("ALTER USER %s@%s IDENTIFIED BY %s", (user, host, password))
+        finally:
+            connection.close()
+
     def _run_sql_as_superuser(self, sql: str) -> None:
         """Run SQL as the database superuser."""
         cmd = ["mariadb"]
@@ -1225,7 +1253,7 @@ class MariaDBManager(UserOwnedDBManager):
             # mariadb-install-db grants this OS user unix_socket admin access.
             cmd.append(f"--socket={self.socket_path}")
         # macOS uses Homebrew's default socket, not our Linux state dir.
-        subprocess.run(cmd, input=sql, text=True, check=True)
+        subprocess.run(cmd, input=sql, text=True, check=True, timeout=self.admin_sql_timeout)
 
     @staticmethod
     def _sql_quote(value: str) -> str:
