@@ -26,6 +26,7 @@ EXPECTED_PACKAGES = {
         "libmariadb-dev",
         "postgresql",
         "postgresql-client",
+        "pgbouncer",
         "libpq-dev",
         "pkg-config",
         "redis-server",
@@ -40,6 +41,7 @@ EXPECTED_PACKAGES = {
         "libmariadb-dev",
         "postgresql",
         "postgresql-client",
+        "pgbouncer",
         "libpq-dev",
         "pkg-config",
         "redis-server",
@@ -54,6 +56,7 @@ EXPECTED_PACKAGES = {
         "mariadb-connector-c-devel",
         "postgresql-server",
         "postgresql",
+        "pgbouncer",
         "libpq-devel",
         "pkgconf-pkg-config",
         "valkey",
@@ -68,6 +71,7 @@ EXPECTED_PACKAGES = {
         "mariadb-libs",
         "postgresql",
         "postgresql-libs",
+        "pgbouncer",
         "pkgconf",
         "redis",
         "nginx",
@@ -343,7 +347,7 @@ database_packages
         tmp_path,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["postgresql", "postgresql-libs", "pkgconf", "redis"]
+    assert result.stdout.splitlines() == ["postgresql", "postgresql-libs", "pgbouncer", "pkgconf", "redis"]
 
 
 # --ci drops the database servers (init installs what the bench manages),

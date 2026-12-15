@@ -9,3 +9,5 @@ class PostgresConfig:
     root_password: str = ""
     admin_user: str = "postgres"
     existing: bool = False
+    pgbouncer: bool = False
+    pgbouncer_port: int = 6450

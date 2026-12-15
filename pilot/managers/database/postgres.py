@@ -55,6 +55,16 @@ class PostgresManager(UserOwnedDBManager):
         # we actually own so both the server and psql can use it.
         return self.state_dir / "run"
 
+    @property
+    def site_address(self) -> tuple[str, int]:
+        """Where sites connect: the local PgBouncer once it is on and set up, else the server."""
+        from pilot.managers.database.pgbouncer import PgBouncerManager
+
+        pgbouncer = PgBouncerManager(self.config)
+        if pgbouncer.is_enabled:
+            return "127.0.0.1", pgbouncer.port
+        return self.config.host, self.config.port
+
     def is_installed(self) -> bool:
         """Whether PostgreSQL is installed."""
         return bool(
@@ -189,12 +199,26 @@ class PostgresManager(UserOwnedDBManager):
 
     def has_valid_credentials(self, password: str | None = None) -> bool:
         """Check admin credentials using PGPASSWORD, never argv."""
+        result = self._run_admin_query("SELECT 1", password)
+        return result is not None and result.returncode == 0
+
+    @property
+    def max_connections(self) -> int:
+        """The connection limit the server runs with."""
+        result = self._run_admin_query("SHOW max_connections")
+        if result is None or result.returncode != 0:
+            reason = result.stderr.strip() if result else "psql is missing or the server did not answer"
+            raise DatabaseError(f"Could not read max_connections from PostgreSQL: {reason}")
+        return int(result.stdout.strip())
+
+    def _run_admin_query(self, sql: str, password: str | None = None) -> subprocess.CompletedProcess | None:
+        """Run one query as the admin user over TCP, or None when psql is missing or the server does not answer."""
         pw = self.config.root_password if password is None else password
         psql = self._psql()
         if not psql:
-            return False
+            return None
         try:
-            result = subprocess.run(
+            return subprocess.run(
                 [
                     psql,
                     "-h",
@@ -206,7 +230,7 @@ class PostgresManager(UserOwnedDBManager):
                     "-d",
                     "postgres",
                     "-tAc",
-                    "SELECT 1",
+                    sql,
                 ],
                 env={
                     **os.environ,
@@ -218,8 +242,7 @@ class PostgresManager(UserOwnedDBManager):
                 timeout=self.client_timeout,
             )
         except subprocess.TimeoutExpired:
-            return False
-        return result.returncode == 0
+            return None
 
     def _ensure_role_sql(self) -> str:
         """SQL that creates or updates the admin role."""
