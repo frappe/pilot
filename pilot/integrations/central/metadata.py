@@ -162,7 +162,10 @@ def apply_central_config(
         issue_missing_admin_tokens(configured)
         rotate_image_passwords(configured)
         for site in configured.sites():
+            # Just in case however frappe now signs with secret instead.
             SiteCommands(site).rotate_encryption_key()
+            # Frappe signs links with `secret`, falling back to the encryption key.
+            site.config_file.set_values({"secret": secrets.token_urlsafe(32)})
 
         # Every field written here is host-shared, so the whole write goes through
         # the shared file's own lock. Going via BenchConfig would read that file

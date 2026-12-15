@@ -283,6 +283,16 @@ def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
     assert sorted(call.args[0].site.config.name for call in rotated) == ["a.local", "b.local"]
 
 
+def test_apply_gives_each_site_its_own_link_signing_secret(tmp_path: Path) -> None:
+    bench = _awaiting_bench(tmp_path)
+    configs = [_site_config(bench, name, {"pilot_auth_token": "kept"}) for name in ("a.local", "b.local")]
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    secrets_set = [json.loads(path.read_text())["secret"] for path in configs]
+    assert all(secrets_set) and len(set(secrets_set)) == 2
+
+
 def test_only_the_first_of_racing_bootstraps_changes_credentials(tmp_path: Path) -> None:
     import threading
     import time
