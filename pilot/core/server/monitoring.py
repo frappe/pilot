@@ -254,9 +254,12 @@ class Monitor:
         return record
 
     def collect_database_metrics(self) -> dict | None:
-        """One raw MariaDB sample per host. Never crashes the daemon on a bad DB."""
-        if self.bench.config.db_type != "mariadb":
-            return None
+        """One MariaDB sample per host, and per-site SQLite samples. Never crashes the daemon on a bad DB."""
+        record = self._collect_mariadb_metrics() if self.bench.config.db_type == "mariadb" else None
+        return self._collect_sqlite_metrics() or record
+
+    def _collect_mariadb_metrics(self) -> dict | None:
+        """One raw MariaDB status sample for the host."""
         try:
             from pilot.core.database import make_database
             from pilot.core.database.engines import MariaDB
@@ -276,6 +279,24 @@ class Monitor:
         record["total_ram_bytes"] = self._memory_usage().get("total_bytes")
         self._append(self.db_log_path, record)
         return record
+
+    def _collect_sqlite_metrics(self) -> dict | None:
+        """One sample per SQLite site, from its own database file."""
+        from pilot.core.database import make_site_database
+        from pilot.core.database.engines import SQLite
+
+        latest = None
+        for site in self.bench.sites():
+            try:
+                if (site.config_file.read().get("db_type") or self.bench.config.db_type) == "sqlite":
+                    database = make_site_database(self.bench.path, site.config.name)
+                    metrics = database.collect_metrics() if isinstance(database, SQLite) else {}
+                    if metrics:
+                        latest = {"time": datetime.now(UTC).isoformat(), "bench": self.bench.config.name, "site": site.config.name} | metrics
+                        self._append(self.db_log_path, latest)
+            except Exception:
+                continue
+        return latest
 
     def collect_slow_queries(self) -> None:
         """Append new slow-log rows to the occurrence log. Skips quietly if the
@@ -428,11 +449,16 @@ def collect_metrics() -> None:
         monitor.compute_io()
         monitor.collect_application_metrics()
 
-    # System/DB-wide metrics describe the shared host, not any one bench -
-    # collect them exactly once per tick, not once per bench.
+    # System/MariaDB metrics describe the shared host, not any one bench -
+    # collect them once per tick, not once per bench. SQLite is per-site.
     host = monitors[0]
     host.collect_system_metrics()
-    host.collect_database_metrics()
+    mariadb = next((m for m in monitors if m.bench.config.db_type == "mariadb"), None)
+    if mariadb is not None:
+        mariadb.collect_database_metrics()
+    for monitor in monitors:
+        if monitor.bench.config.db_type == "sqlite":
+            monitor.collect_database_metrics()
     host.collect_slow_queries()
 
 

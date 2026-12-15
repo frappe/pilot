@@ -3,7 +3,7 @@ import urllib.error
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import psutil
 import pytest
@@ -750,3 +750,33 @@ def test_site_rollups_update_every_bench_and_survive_one_failure(tmp_path) -> No
 
 def _remember_bench(self, bench) -> None:
     self.bench_path = bench.path
+
+
+def test_collect_database_metrics_reports_per_site_sqlite_metrics(tmp_path: Path) -> None:
+    import sqlite3
+    bench = _make_bench(tmp_path / "my-bench")
+    bench.config.db_type = "sqlite"
+    site_dir = bench.sites_path / "site1.local"
+    (site_dir / "db").mkdir(parents=True)
+    (site_dir / "site_config.json").write_text(json.dumps({"db_type": "sqlite", "db_name": "site1_db"}))
+    db_path = site_dir / "db" / "site1_db.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER)")
+    monitor = _make_monitor(bench)
+    db_log = tmp_path / "db-stats.log"
+    with patch.object(type(monitor), "db_log_path", new_callable=PropertyMock, return_value=db_log):
+        record = monitor.collect_database_metrics()
+    assert record["site"] == json.loads(db_log.read_text())["site"] == "site1.local"
+    assert record["db_bytes"] == db_path.stat().st_size
+
+
+def test_mariadb_metrics_are_collected_when_the_first_bench_is_sqlite(monkeypatch) -> None:
+    from pilot.core.server import monitoring
+    called: list[str] = []
+    def fake(db_type: str) -> MagicMock:
+        return MagicMock(bench=SimpleNamespace(config=SimpleNamespace(db_type=db_type)),
+                         collect_database_metrics=lambda: called.append(db_type))
+    monkeypatch.setattr(monitoring, "_production_monitors", lambda: [fake("sqlite"), fake("mariadb")])
+    monkeypatch.setattr(monitoring.time, "sleep", lambda _: None)
+    monitoring.collect_metrics()
+    assert called == ["mariadb", "sqlite"]

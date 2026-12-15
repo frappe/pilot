@@ -408,3 +408,14 @@ def test_toml_writer_includes_max_requests(tmp_path: Path) -> None:
     toml = bench.config.dumps()
     assert "max_requests = 2000" in toml
     assert "max_requests_jitter = 200" in toml
+
+
+def test_malloc_arena_max_sets_web_env_and_lite_default(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path, GunicornConfig(malloc_arena_max=3))
+    assert _definitions(bench).web_definition().env["MALLOC_ARENA_MAX"] == "3"
+    assert _definitions(bench).lite_definition().env["MALLOC_ARENA_MAX"] == "3"
+    default = _definitions(make_bench(tmp_path))
+    assert "MALLOC_ARENA_MAX" not in default.web_definition().env
+    assert default.lite_definition().env["MALLOC_ARENA_MAX"] == "2"
+    with pytest.raises(ConfigError, match=r"gunicorn\.malloc_arena_max"):
+        make_bench(tmp_path, GunicornConfig(malloc_arena_max=0)).config.validate()

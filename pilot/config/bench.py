@@ -83,6 +83,33 @@ FLAT_KEYS = {
 FRAMEWORK_BRANCHES = ["version-16", "develop"]
 ONBOARDING_STATES = ("", "minimized", "dismissed")
 
+@dataclass
+class SQLiteConfig:
+    """Optional SQLite pragmas propagated to common_site_config.json."""
+
+    busy_timeout_seconds: int | None = None
+    synchronous: str | None = None
+    cache_size_kb: int | None = None
+    mmap_size: int | None = None
+    temp_store: str | None = None
+    wal_autocheckpoint: int | None = None
+    journal_size_limit: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SQLiteConfig":
+        return cls(**{f.name: data[f.name] for f in fields(cls) if f.name in data})
+
+    def validate(self) -> None:
+        for name, value in vars(self).items():
+            if value is None:
+                continue
+            if name in ("synchronous", "temp_store"):
+                allowed = ("NORMAL", "FULL", "OFF", "EXTRA") if name == "synchronous" else ("FILE", "MEMORY", "DEFAULT")
+                if value not in allowed:
+                    raise ConfigError(f"sqlite.{name} must be one of {', '.join(allowed)}, got '{value}'.")
+            elif type(value) is not int or value < (1 if name in ("busy_timeout_seconds", "cache_size_kb") else 0):
+                raise ConfigError(f"sqlite.{name} must be an integer, got '{value}'.")
+
 
 @dataclass(frozen=True)
 class _Section:
@@ -143,6 +170,11 @@ class BenchConfig:
             "gunicorn",
             lambda data: GunicornConfig.from_dict(data.get("gunicorn", {})),
             lambda config: config._gunicorn_section(),
+        ),
+        _Section(
+            "sqlite",
+            lambda data: SQLiteConfig.from_dict(data.get("sqlite", {})),
+            lambda config: config._sqlite_section() if config.sqlite != SQLiteConfig() else None,
         ),
         _Section(
             "build",
@@ -229,6 +261,7 @@ class BenchConfig:
     lite_mode: LiteModeConfig = field(default_factory=LiteModeConfig)
     nginx: NginxConfig = field(default_factory=NginxConfig)
     gunicorn: GunicornConfig = field(default_factory=GunicornConfig)
+    sqlite: SQLiteConfig = field(default_factory=SQLiteConfig)
     build: BuildConfig = field(default_factory=BuildConfig)
     migration_backup: MigrationBackupConfig = field(default_factory=MigrationBackupConfig)
     processes: ProcessesConfig = field(default_factory=ProcessesConfig)
@@ -382,6 +415,7 @@ class BenchConfig:
         self.letsencrypt.validate()
         self.mariadb.validate()
         self.gunicorn.validate()
+        self.sqlite.validate()
         self.build.validate()
         self.migration_backup.validate()
         self.processes.validate()
@@ -769,7 +803,12 @@ class BenchConfig:
             "worker_class": self.gunicorn.worker_class,
             "max_requests": self.gunicorn.max_requests,
             "max_requests_jitter": self.gunicorn.max_requests_jitter,
+            **({"malloc_arena_max": self.gunicorn.malloc_arena_max} if self.gunicorn.malloc_arena_max is not None else {}),
         }
+
+    def _sqlite_section(self) -> ConfigDict:
+        """The [sqlite] table, with unset pragmas left out."""
+        return {key: value for key, value in vars(self.sqlite).items() if value is not None}
 
     def _build_section(self) -> ConfigDict:
         """The [build] table."""
@@ -1037,7 +1076,8 @@ def _bench_schema() -> TomlSchema:
                 keys=field_names(ProductionConfig) | {"lightweight", "nginx", "use_companion_manager"}
             ),
             "lite_mode": TomlSchema(keys=field_names(LiteModeConfig)),
-            "gunicorn": TomlSchema(keys=field_names(GunicornConfig) | {"malloc_arena_max"}),
+            "gunicorn": TomlSchema(keys=field_names(GunicornConfig)),
+            "sqlite": TomlSchema(keys=field_names(SQLiteConfig)),
             "build": TomlSchema(keys=field_names(BuildConfig)),
             "migration_backup": TomlSchema(keys=field_names(MigrationBackupConfig)),
             "processes": TomlSchema(keys=field_names(ProcessesConfig)),

@@ -21,6 +21,9 @@ def test_monitor_install_is_idempotent(tmp_path: Path) -> None:
     unit = (unit_dir / "pilot-monitor.service").read_text()
     assert "Type=simple" in unit
     assert "Restart=always" in unit
+    assert "Environment=MALLOC_ARENA_MAX=2" in unit
+    assert "MemoryHigh=200M" in unit
+    assert "MemoryMax=256M" in unit
     assert not (unit_dir / "pilot-monitor.timer").exists()
 
 

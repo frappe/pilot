@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Sequence
+from pathlib import Path
+from urllib.parse import quote
 
 from pilot.core.database.base import Database, QueryResult
 from pilot.core.database.engines.helpers import MAX_ROWS
 from pilot.exceptions import DatabaseError
+
+BUSY_TIMEOUT_SECONDS = 15.0
 
 
 class SQLite(Database):
@@ -14,20 +18,28 @@ class SQLite(Database):
     def __init__(self, db_path: str) -> None:
         self._db_path = db_path
 
-    def _connect(self):
+    def _connect(self, read_only: bool = False, timeout: float = BUSY_TIMEOUT_SECONDS):
         """A new connection."""
         import sqlite3
 
-        conn = sqlite3.connect(self._db_path)
+        if read_only and self._db_path != ":memory:":
+            uri = f"file:{quote(str(Path(self._db_path).resolve()))}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=timeout)
+        else:
+            conn = sqlite3.connect(self._db_path, timeout=timeout)
         conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
         return conn
 
     def execute(self, query: str, read_only: bool = True, *, params: Sequence = ()) -> QueryResult:
         """Run the query and return its result."""
         import sqlite3
 
-        conn = self._connect()
         start = time.monotonic()
+        try:
+            conn = self._connect(read_only=read_only)
+        except sqlite3.Error as exc:
+            raise DatabaseError(str(exc)) from exc
         try:
             if read_only:
                 conn.execute("PRAGMA query_only = 1")
@@ -88,6 +100,32 @@ class SQLite(Database):
             return [{"name": t, "columns": cols} for t, cols in columns_by_table.items()]
         finally:
             conn.close()
+
+    def collect_metrics(self) -> dict:
+        """Database file, WAL and page metrics for monitoring."""
+        import sqlite3
+        from contextlib import closing
+
+        path = Path(self._db_path)
+        if not path.is_file():
+            return {}
+        files = [path, Path(f"{path}-wal"), Path(f"{path}-shm")]
+        try:
+            with closing(self._connect(read_only=True, timeout=1.0)) as conn:
+                pragmas = {
+                    key: int(conn.execute(f"PRAGMA {key}").fetchone()[0])
+                    for key in ("page_count", "page_size", "freelist_count")
+                }
+                journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0] or "")
+        except sqlite3.Error as exc:
+            raise DatabaseError(str(exc)) from exc
+        return {
+            "db_bytes": files[0].stat().st_size,
+            "wal_bytes": files[1].stat().st_size if files[1].is_file() else 0,
+            "shm_bytes": files[2].stat().st_size if files[2].is_file() else 0,
+            **pragmas,
+            "journal_mode": journal_mode,
+        }
 
     # SQLite has no server: no process list, connections, lock waits, or
     # binary log. Falls back to Database's default implementations.

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from subprocess import CompletedProcess, Popen
 from threading import Barrier
@@ -47,7 +48,8 @@ def test_non_mariadb_snapshot_uses_frappe_full_database_backup(
         str(backup.config_backup_path),
         "--ignore-backup-conf",
     ]
-    assert run.call_args.kwargs == {"cwd": site.bench.sites_path, "stream_output": True}
+    expected_env = {**os.environ, "TMPDIR": str(tmp_path / "tmp")} if database_engine == "sqlite" else None
+    assert run.call_args.kwargs == {"cwd": site.bench.sites_path, "stream_output": True, "env": expected_env}
     assert backup.exists
 
 
@@ -73,6 +75,7 @@ def migration_site(tmp_path: Path, database_engine: str) -> MagicMock:
     (site.path / "site_config.json").write_text(f'{{"db_type": "{database_engine}", "db_name": "site_db"}}')
     site.config_file = SiteConfigFile(site.path.parent, site.path.name)
     site.config.name = "site1.localhost"
+    site.bench.path = tmp_path
     site.bench.sites_path = tmp_path / "sites"
     site.bench.config.migration_backup = MigrationBackupConfig()
     site.bench.migrations.unresolved_for_site.return_value = [MagicMock(id="operation-1")]

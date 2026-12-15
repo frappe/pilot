@@ -1069,3 +1069,22 @@ def test_mariadb_reports_a_refused_connection_as_a_connect_error() -> None:
 
     with pytest.raises(DatabaseConnectError):
         db.execute("SELECT 1")
+
+
+def test_sqlite_collect_metrics_reports_file_wal_and_pages(tmp_path: Path) -> None:
+    import sqlite3
+    db_path = tmp_path / "metrics.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("CREATE TABLE t (id INTEGER)")
+    conn.commit()
+    try:
+        with patch("sqlite3.connect", wraps=sqlite3.connect) as connect:
+            metrics = SQLite(str(db_path)).collect_metrics()
+        assert connect.call_args.kwargs["timeout"] == 1.0
+        db_bytes = db_path.stat().st_size
+    finally:
+        conn.close()
+    assert metrics["db_bytes"] == db_bytes > 0 and metrics["wal_bytes"] > 0
+    assert metrics["page_count"] > 0 and metrics["journal_mode"] == "wal"
+    assert SQLite(str(tmp_path / "missing.db")).collect_metrics() == {}

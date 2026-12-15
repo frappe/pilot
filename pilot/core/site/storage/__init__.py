@@ -114,15 +114,19 @@ class SiteStorageCollector:
         ]
 
     def get_database_bytes(self, sites: list["Site"]) -> dict[str, int]:
-        """One server-wide query covers every site. SQLite has no server to
-        ask - each site owns a file under its own directory."""
-        if self.bench.config.db_type == "sqlite":
-            return {site.config.name: DiskUsage(site.path / "db").bytes for site in sites}
-        sizes = self.bench.db.get_schema_sizes()
-        return {
-            site.config.name: sizes.get(site.config_file.read().get("db_name", ""), 0)
-            for site in sites
+        """Measure SQLite sites from their own files; one server-wide query covers
+        the rest. Each site's own db_type wins, so mixed-engine benches stay accurate."""
+        configs = [(site, site.config_file.read()) for site in sites]
+        sizes = {
+            site.config.name: DiskUsage(site.path / "db").bytes
+            for site, config in configs
+            if (config.get("db_type") or self.bench.config.db_type) == "sqlite"
         }
+        server_sites = [(site, config.get("db_name", "")) for site, config in configs if site.config.name not in sizes]
+        if server_sites and self.bench.config.db_type != "sqlite":
+            schema_sizes = self.bench.db.get_schema_sizes()
+            sizes.update({site.config.name: schema_sizes.get(db, 0) for site, db in server_sites})
+        return {site.config.name: sizes.get(site.config.name, 0) for site in sites}
 
     @staticmethod
     def get_usage(site: "Site", database_bytes: int) -> SiteStorageUsage:

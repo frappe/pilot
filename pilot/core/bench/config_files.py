@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pilot.config.bench import SQLiteConfig
 from pilot.config.common_site_config import read_common_site_config, update_common_site_config
 from pilot.config.mail import CONFIG_KEYS as MAIL_CONFIG_KEYS
 from pilot.config.worker import FRAPPE_QUEUES
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
     from pilot.core.bench import Bench
 
 # One process holds one client cache, so lite mode gives it a ceiling.
+
+SQLITE_FIELDS = tuple(SQLiteConfig.__dataclass_fields__)
 
 # Keys Pilot writes from bench.toml or other settings; an edit would be overwritten.
 MANAGED_COMMON_SITE_CONFIG_KEYS = frozenset(
@@ -38,6 +41,7 @@ MANAGED_COMMON_SITE_CONFIG_KEYS = frozenset(
         "webserver_port",
         "workers",
         *MAIL_CONFIG_KEYS,
+        *(f"sqlite_{field}" for field in SQLITE_FIELDS),
     }
 )
 
@@ -130,6 +134,16 @@ class BenchConfigFiles:
                 config.pop("client_cache_max_bytes", None)
             self.set_worker_queues(config)
             self.set_database_address(config)
+            self.set_sqlite_settings(config)
+
+    def set_sqlite_settings(self, config: dict) -> None:
+        """Write the configured SQLite pragmas, dropping any left over when unset."""
+        for field in SQLITE_FIELDS:
+            value = getattr(self.bench.config.sqlite, field)
+            if value is None:
+                config.pop(f"sqlite_{field}", None)
+            else:
+                config[f"sqlite_{field}"] = value
 
     def set_database_address(self, config: dict) -> None:
         """Sites reach Pilot's MariaDB over its socket, which Frappe prefers. Apps that connect over TCP,

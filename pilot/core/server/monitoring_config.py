@@ -28,10 +28,12 @@ Type=simple
 WorkingDirectory={cli_root}
 Environment=PYTHONPATH={cli_root}
 Environment=PYTHONUNBUFFERED=1
+Environment=MALLOC_ARENA_MAX=2
 ExecStart={python} -m pilot.core.server.monitoring
 Restart=always
 RestartSec=5s
-MemoryMax=128M
+MemoryHigh=200M
+MemoryMax=256M
 StandardOutput=append:{cli_root}/system/logs/monitor.log
 StandardError=append:{cli_root}/system/logs/monitor.error.log
 

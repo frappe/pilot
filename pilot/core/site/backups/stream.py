@@ -84,6 +84,7 @@ class SiteBackupStream:
     def run_backup(self, readers: dict[str, FifoReader]) -> None:
         """Frappe closes the database file between its header and the dump, so pilot holds
         a writer on every FIFO until the backup exits; readers see one EOF at the end."""
+        from pilot.core.site.backups import backup_env
         from pilot.internal.command import run_command
 
         argv = [*self.site.bench.frappe_call, "frappe", "--site", self.site.config.name, "backup"]
@@ -95,7 +96,7 @@ class SiteBackupStream:
         try:
             for reader in readers.values():
                 holders.append(os.open(reader.path, os.O_WRONLY))
-            run_command(argv, cwd=self.site.bench.sites_path, stream_output=True)
+            run_command(argv, cwd=self.site.bench.sites_path, env=backup_env(self.site), stream_output=True)
             for reader in readers.values():
                 reader.is_complete = True
         finally:

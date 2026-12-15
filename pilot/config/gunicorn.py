@@ -11,6 +11,7 @@ class GunicornConfig:
     worker_class: str = "gthread"
     max_requests: int = 2000  # recycle web worker after N requests to release heap; 0 = disabled
     max_requests_jitter: int = 500
+    malloc_arena_max: int | None = None  # None = leave glibc's default arena count
 
     @classmethod
     def from_dict(cls, data: dict) -> "GunicornConfig":
@@ -23,6 +24,7 @@ class GunicornConfig:
             worker_class=data.get("worker_class", d.worker_class),
             max_requests=data.get("max_requests", d.max_requests),
             max_requests_jitter=data.get("max_requests_jitter", d.max_requests_jitter),
+            malloc_arena_max=data.get("malloc_arena_max", d.malloc_arena_max),
         )
 
     @property
@@ -55,3 +57,5 @@ class GunicornConfig:
             raise ConfigError(
                 f"gunicorn.max_requests_jitter must be a non-negative integer, got '{self.max_requests_jitter}'."
             )
+        if self.malloc_arena_max is not None and not self.is_positive_integer(self.malloc_arena_max):
+            raise ConfigError(f"gunicorn.malloc_arena_max must be positive, got '{self.malloc_arena_max}'.")

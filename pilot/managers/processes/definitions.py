@@ -182,6 +182,11 @@ class ProcessDefinitionBuilder:
         block-buffer app-code print() until ~8KB accumulates."""
         return {"PYTHONUNBUFFERED": "1"}
 
+    def web_env(self) -> dict:
+        """The web process env, adding a configured glibc arena cap."""
+        arena = self.bench.config.gunicorn.malloc_arena_max
+        return {**self.python_env(), **({"MALLOC_ARENA_MAX": str(arena)} if arena is not None else {})}
+
     def web_definition(self, dev: bool = False) -> ProcessDefinition:
         """The web process."""
         sites = self.bench.sites_path
@@ -204,7 +209,7 @@ class ProcessDefinitionBuilder:
                 name="web",
                 argv=argv,
                 log_file=self.bench.logs_path / "web.log",
-                env={**self.python_env(), "DEV_SERVER": "1"},
+                env={**self.web_env(), "DEV_SERVER": "1"},
                 working_dir=sites,
             )
         gunicorn = self.bench.env_path / "bin" / "gunicorn"
@@ -212,7 +217,7 @@ class ProcessDefinitionBuilder:
             name="web",
             argv=[str(gunicorn), "-c", "../config/gunicorn.conf.py", "frappe.app:application"],
             log_file=self.bench.logs_path / "web.log",
-            env=self.python_env(),
+            env=self.web_env(),
             working_dir=sites,
             # gunicorn takes systemd's socket when given one, and binds this address itself otherwise.
             listen_address=f"127.0.0.1:{self.bench.config.http_port}",
@@ -237,7 +242,8 @@ class ProcessDefinitionBuilder:
         ]
         # One threaded process: capping the glibc arenas keeps the heap from
         # fragmenting across them, and preloading only pays off before a fork.
-        env = {**self.python_env(), "MALLOC_ARENA_MAX": "2", "FRAPPE_PRELOAD_MODULES": "0"}
+        arena_max = self.bench.config.gunicorn.malloc_arena_max or 2
+        env = {**self.python_env(), "MALLOC_ARENA_MAX": str(arena_max), "FRAPPE_PRELOAD_MODULES": "0"}
         if dev:
             argv.append("--verbose")
         if dev and self.bench.has_python_reloader:

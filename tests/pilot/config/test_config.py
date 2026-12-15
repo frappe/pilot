@@ -769,6 +769,14 @@ def test_every_field_survives_a_round_trip(tmp_path: Path) -> None:
     config.gunicorn.worker_class = "sync"
     config.gunicorn.max_requests = 2001
     config.gunicorn.max_requests_jitter = 501
+    config.gunicorn.malloc_arena_max = 4
+    config.sqlite.busy_timeout_seconds = 30
+    config.sqlite.synchronous = "NORMAL"
+    config.sqlite.cache_size_kb = 65536
+    config.sqlite.mmap_size = 268435456
+    config.sqlite.temp_store = "MEMORY"
+    config.sqlite.wal_autocheckpoint = 1000
+    config.sqlite.journal_size_limit = 104857600
 
     config.letsencrypt.email = "ops@example.com"
     config.letsencrypt.webroot_path = Path("/custom/webroot")
@@ -831,3 +839,4 @@ def test_every_field_survives_a_round_trip(tmp_path: Path) -> None:
     reloaded = BenchConfig.read(bench_dir)
 
     assert reloaded == config
+

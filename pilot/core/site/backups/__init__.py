@@ -1,6 +1,7 @@
 """Apply a retention policy to one site's backups, local and offsite."""
 
 import json
+import os
 import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -33,6 +34,18 @@ def ensure_free_space(path: Path, needed_bytes: int, purpose: str) -> None:
     free = shutil.disk_usage(path).free
     if free - SYSTEM_RESERVED_BYTES < needed_bytes:
         raise InsufficientDiskSpaceError(purpose, needed_bytes, free, SYSTEM_RESERVED_BYTES)
+
+
+def backup_env(site: "Site") -> dict | None:
+    """Bench-local TMPDIR for SQLite backups, so large snapshots stay off /tmp."""
+    try:
+        engine = site.config_file.read().get("db_type") or site.bench.config.db_type
+    except (OSError, AttributeError, ValueError):
+        return None
+    if engine != "sqlite":
+        return None
+    (site.bench.path / "tmp").mkdir(parents=True, exist_ok=True)
+    return {**os.environ, "TMPDIR": str(site.bench.path / "tmp")}
 
 
 def parse_backup_timestamp(filename: str) -> str | None:
@@ -76,7 +89,7 @@ class SiteBackups:
             if with_files:
                 argv.append("--with-files")
             # cwd matters: frappe's bench helper reads apps.txt from the current dir.
-            run_command(argv, cwd=self.site.bench.sites_path, stream_output=True)
+            run_command(argv, cwd=self.site.bench.sites_path, env=backup_env(self.site), stream_output=True)
             files = self._publish(sorted(Path(staging).iterdir()))
         timestamp = parse_backup_timestamp(files[0].name) if files else None
         if not timestamp:

@@ -32,3 +32,13 @@ def test_other_databases_keep_their_own_address(tmp_path: Path, db_type: str, ex
 
     assert "db_host" not in config
     assert "db_port" not in config
+
+
+def test_sqlite_settings_are_propagated_and_unset_ones_removed(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path)
+    bench.sites_path.mkdir(parents=True)
+    bench.config.sqlite.busy_timeout_seconds = 30
+    (bench.sites_path / "common_site_config.json").write_text(json.dumps({"sqlite_mmap_size": 1}))
+    bench.write_common_site_config()
+    config = json.loads((bench.sites_path / "common_site_config.json").read_text())
+    assert config["sqlite_busy_timeout_seconds"] == 30 and "sqlite_mmap_size" not in config

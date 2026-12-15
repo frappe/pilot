@@ -181,6 +181,8 @@ class SiteMigrationBackup:
 
     def _create_full_database_backup(self) -> None:
         """Take a full database backup with bench backup."""
+        from pilot.core.site.backups import backup_env
+
         command = self.site._frappe_call(
             "frappe",
             "--site",
@@ -192,7 +194,7 @@ class SiteMigrationBackup:
             str(self.config_backup_path),
             "--ignore-backup-conf",
         )
-        run_command(command, cwd=self.site.bench.sites_path, stream_output=True)
+        run_command(command, cwd=self.site.bench.sites_path, env=backup_env(self.site), stream_output=True)
         if not self.database_backup_path.is_file():
             raise BenchError(f"Frappe did not create a database backup for {self.site.config.name}")
 

@@ -229,3 +229,14 @@ def test_history_is_empty_for_an_unreadable_file(tmp_path: Path) -> None:
     bench.site_storage.history_path.write_text("not json")
 
     assert bench.site_storage.get_history("site1.local") == []
+
+
+def test_mixed_engine_bench_measures_each_site_and_skips_a_missing_db_server(tmp_path: Path) -> None:
+    bench = _bench(tmp_path, db_type="sqlite")
+    sqlite_site = _make_site(bench, "sqlite.local", db_name="sqlite_db")
+    (sqlite_site / "db").mkdir()
+    (sqlite_site / "db" / "sqlite_db.db").write_bytes(b"x" * 40960)
+    maria_site = _make_site(bench, "maria.local", db_name="maria_db")
+    (maria_site / "site_config.json").write_text(json.dumps({"db_type": "mariadb", "db_name": "maria_db"}))
+    usage = {s.name: s.database_bytes for s in bench.site_storage.collect().sites}
+    assert usage["sqlite.local"] >= 40960 and usage["maria.local"] == 0
