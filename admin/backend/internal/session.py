@@ -258,7 +258,11 @@ class Session:
         if jti := claims.get("jti"):
             return jti in ActiveTokens(self.bench)
         site = claims.get("site")
-        return claims.get("scope") == "site" and isinstance(site, str) and self._is_current_site_token(site, token)
+        return (
+            claims.get("scope") == "site"
+            and isinstance(site, str)
+            and self._is_current_site_token(site, token)
+        )
 
     def revoke_token(self, token: str) -> bool:
         """Revoke one encoded token until its signed expiry."""

@@ -84,11 +84,26 @@ def test_issue_site_token_custom_ttl(tmp_path: Path) -> None:
     assert claims["exp"] - claims["iat"] == 3600
 
 
+def _site_with_pilot_token(session: Session, site: str = "a.com") -> str:
+    token = session.issue_pilot_token(site)
+    config = session.bench.path / "sites" / site / "site_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"pilot_auth_token": token}))
+    return token
+
+
 def test_issue_pilot_token_lives_for_one_year(tmp_path: Path) -> None:
     session = Session(_bench(tmp_path))
-    claims = session.verify_token(session.issue_pilot_token("a.com"))
+    claims = session.verify_token(_site_with_pilot_token(session))
 
     assert claims["exp"] - claims["iat"] == 365 * 24 * 3600
+
+
+def test_pilot_token_is_accepted_only_while_it_is_the_sites_token(tmp_path: Path) -> None:
+    session = Session(_bench(tmp_path))
+    _site_with_pilot_token(session)
+
+    assert session.verify_token(session.issue_pilot_token("a.com")) is None
 
 
 def test_revoke_token_rejects_a_site_token_until_expiry(tmp_path: Path) -> None:
@@ -150,15 +165,26 @@ def test_active_jtis_tracks_issued_and_drops_revoked(tmp_path: Path) -> None:
     assert set(session.active_jtis()) == {jti_b}
 
 
-def test_verify_registers_unseen_valid_jti(tmp_path: Path) -> None:
+def test_verify_rejects_a_validly_signed_token_with_an_unknown_jti(tmp_path: Path) -> None:
     session = Session(_bench(tmp_path))
     token, jti = session.issue_session_token()
-    # Simulate the tracker not knowing this jti yet (e.g. issued by another worker).
     (session.bench.path / ActiveTokens.FILENAME).unlink()
+
+    assert session.verify_token(token) is None
     assert jti not in ActiveTokens(session.bench)
 
-    assert session.verify_token(token) is not None
-    assert jti in ActiveTokens(session.bench)
+
+@pytest.mark.parametrize("claims", [{"scope": "bench"}, {"scope": "site", "site": "a.com"}])
+def test_verify_rejects_a_validly_signed_token_this_bench_did_not_issue(tmp_path: Path, claims: dict) -> None:
+    from pilot.internal import hs256_jwt
+
+    session = Session(_bench(tmp_path))
+    _site_with_pilot_token(session)
+    forged = hs256_jwt.encode(
+        {"sub": "admin", "exp": int(time.time()) + 300, **claims}, session.ensure_jwt_secret()
+    )
+
+    assert session.verify_token(forged) is None
 
 
 def test_expired_jtis_are_purged_from_disk_on_read(tmp_path: Path) -> None:
