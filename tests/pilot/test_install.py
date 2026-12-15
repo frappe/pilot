@@ -382,6 +382,7 @@ CI_DROPPED_PACKAGES = {
         "supervisor",
         "libnginx-mod-http-modsecurity",
         "libnss3",
+        "libxkbcommon0",
     ],
     "ubuntu": [
         "mariadb-server",
@@ -391,6 +392,7 @@ CI_DROPPED_PACKAGES = {
         "supervisor",
         "libnginx-mod-http-modsecurity",
         "libnss3",
+        "libxkbcommon0",
     ],
     "fedora": [
         "mariadb-server",
@@ -400,8 +402,9 @@ CI_DROPPED_PACKAGES = {
         "supervisor",
         "nginx-mod-modsecurity",
         "nss",
+        "libxkbcommon",
     ],
-    "arch": ["mariadb", "postgresql", "nginx", "certbot", "supervisor", "nss"],
+    "arch": ["mariadb", "postgresql", "nginx", "certbot", "supervisor", "nss", "libxkbcommon"],
 }
 
 
