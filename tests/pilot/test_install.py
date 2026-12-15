@@ -383,6 +383,8 @@ CI_DROPPED_PACKAGES = {
         "libnginx-mod-http-modsecurity",
         "libnss3",
         "libxkbcommon0",
+        "fonts-liberation",
+        "fonts-noto-core",
     ],
     "ubuntu": [
         "mariadb-server",
@@ -393,6 +395,8 @@ CI_DROPPED_PACKAGES = {
         "libnginx-mod-http-modsecurity",
         "libnss3",
         "libxkbcommon0",
+        "fonts-liberation",
+        "fonts-noto-core",
     ],
     "fedora": [
         "mariadb-server",
