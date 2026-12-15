@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
+import stat
 import subprocess
 import tarfile
 from pathlib import Path
@@ -40,15 +42,43 @@ def fingerprint(path: Path) -> dict | None:
     }
 
 
-def pack(path: Path, archive: Path) -> dict | None:
+def file_key(path: Path) -> str:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise BenchError(f"Expected a regular dependency file: {path}")
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest() if info.st_size < 262144 else digest(path)
+    return f"{info.st_mode & 0o777}:{checksum}"
+
+
+def pack(path: Path, archive: Path, index: Path | None = None) -> dict | None:
     """Keep links out of the tar. Recreate only internal Yarn bin links on install."""
-    modules = path / "node_modules"
     if not NodeDependencies.get_resolved_key(path):
         return None
     key = fingerprint(path)
     if not key:
         return None
+    links, files = pack_modules(path, archive, index is not None)
+    metadata = {"key": key, "sha256": digest(archive), "bins": links}
+    if index:
+        saved = json.loads(index.read_text()) if index.is_file() else {}
+        previous = saved.get("files", {})
+        if previous == files:
+            previous = saved.get("previous", {})
+        else:
+            index.parent.mkdir(parents=True, exist_ok=True)
+            index.write_text(json.dumps({"previous": previous, "files": files}))
+        if previous:
+            delta = archive.with_name(archive.name.replace("frappe-node-", "frappe-delta-", 1))
+            if delta != archive:
+                pack_delta(path, delta, previous, files)
+                metadata["delta"] = digest(delta)
+    return metadata
+
+
+def pack_modules(path: Path, archive: Path, index: bool) -> tuple[dict, dict]:
+    modules = path / "node_modules"
     links = {}
+    files: dict[str, str] = {}
 
     def select(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
         if member.name in {"node_modules/.pilot-install-key", "node_modules/.cache"}:
@@ -62,11 +92,53 @@ def pack(path: Path, archive: Path) -> dict | None:
             return None
         if member.islnk():
             raise BenchError(f"Unsupported hard link: {member.name}")
+        if index and member.isfile():
+            files[member.name] = file_key(path / member.name)
         return member
 
     with tarfile.open(archive, "w:gz", compresslevel=3) as tar:
         tar.add(modules, arcname="node_modules", filter=select)
-    return {"key": key, "sha256": digest(archive), "bins": links}
+    return links, files
+
+
+def pack_delta(path: Path, archive: Path, previous: dict, files: dict) -> None:
+    """Ship changed files and a list of local files the installer must verify."""
+    import io
+
+    reuse = {}
+    with tarfile.open(archive, "w:gz", compresslevel=3) as tar:
+        for name, key in files.items():
+            if previous.get(name) == key:
+                reuse[name] = key
+            else:
+                tar.add(path / name, arcname=name, recursive=False)
+        data = json.dumps(reuse).encode()
+        info = tarfile.TarInfo("reuse.json")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+
+
+def reuse_files(path: Path, root: Path) -> bool:
+    """Link only verified files into the new tree. Removed files stay behind."""
+    files = json.loads((root / "reuse.json").read_text())
+    directories = set()
+    try:
+        for name, key in files.items():
+            parts = TarArchive.get_safe_parts(name)
+            if len(parts) < 2 or parts[0] != "node_modules":
+                raise BenchError("Invalid dependency path")
+            source = path.joinpath(*parts)
+            target = root.joinpath(*parts)
+            if source.parent not in directories:
+                TarArchive.reject_symlink_in_path(path, source.parent)
+                target.parent.mkdir(exist_ok=True, parents=True)
+                directories.add(source.parent)
+            if file_key(source) != key:
+                return False
+            os.link(source, target)
+    except OSError:
+        return False
+    return True
 
 
 def restore_bins(root: Path, links: dict[str, str]) -> None:
@@ -83,17 +155,22 @@ def restore_bins(root: Path, links: dict[str, str]) -> None:
             raise BenchError(f"Invalid dependency bin: {name}")
         pending.append((link, target))
     for link, target in pending:
+        link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(os.path.relpath(target, link.parent))
 
 
-def install(path: Path, archive: Path, metadata: dict) -> None:
+def install(path: Path, archive: Path, metadata: dict, *, delta: bool = False) -> bool:
     root = archive.parent / "unpacked"
     TarArchive(archive).extract_to(root)
+    if delta and not reuse_files(path, root):
+        return False
     modules = root / "node_modules"
     restore_bins(root, metadata["bins"])
     if not NodeDependencies.get_resolved_key(root) or fingerprint(path) != metadata["key"]:
         raise BenchError("Prebuilt Node packages do not match the checkout")
-    (modules / ".pilot-install-key").write_text(NodeDependencies.get_key(path))
+    with (modules / ".pilot-install-key").open("x") as stamp:
+        stamp.write(NodeDependencies.get_key(path))
     from pilot.managers.python_assets import PythonAssetBuilder
 
     PythonAssetBuilder.publish_bundle_tree(modules, path / "node_modules")
+    return True

@@ -122,18 +122,30 @@ class PrebuiltAssets:
         key = prebuilt_node.fingerprint(path)
         if not key or key != self.node.get("key"):
             return False
-        name = f"frappe-node-{self.app.installed_hash}.tar.gz"
+        if (
+            self.node.get("delta")
+            and (path / "node_modules/.yarn-integrity").is_file()
+            and self._fetch_dependencies(self.node, delta=True)
+        ):
+            return True
+        return self._fetch_dependencies(self.node, delta=False)
+
+    def _fetch_dependencies(self, metadata: dict, *, delta: bool) -> bool:
+        from pilot.core.app import prebuilt_node
+
+        path = self.app.path
+        kind = "delta" if delta else "node"
+        name = f"frappe-{kind}-{self.app.installed_hash}.tar.gz"
         with tempfile.TemporaryDirectory(dir=path.parent, prefix=".pilot-deps-") as work:
             archive = Path(work) / name
             try:
                 digest = self._download(f"{self.release_url}/{name}", archive)
             except (urllib.error.URLError, OSError) as error:
-                print(f"  Could not download {name} ({error}), installing dependencies locally.")
+                print(f"  Could not download {name} ({error}).")
                 return False
-            if digest != self.node.get("sha256"):
+            if digest != metadata["delta" if delta else "sha256"]:
                 raise BenchError(f"Prebuilt dependencies for {name} do not match their checksum.")
-            prebuilt_node.install(path, archive, self.node)
-        return True
+            return prebuilt_node.install(path, archive, metadata, delta=delta)
 
     @property
     def release_url(self) -> str | None:

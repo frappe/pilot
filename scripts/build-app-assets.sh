@@ -230,7 +230,10 @@ manifest = {"app": app, "commit": commit, "paths": paths}
 if app == "frappe" and (Path(app_dir) / "yarn.lock").exists():
     from pilot.core.app.prebuilt_node import pack
 
-    manifest["node"] = pack(Path(app_dir), Path(out_dir) / f"frappe-node-{commit}.tar.gz")
+    import os
+
+    index = os.getenv("PILOT_NODE_INDEX")
+    manifest["node"] = pack(Path(app_dir), Path(out_dir) / f"frappe-node-{commit}.tar.gz", Path(index) if index else None)
 for name in ("assets.json", "assets-rtl.json"):
     source = Path(assets_dir) / name
     entries = json.loads(source.read_text()) if source.exists() else {}
