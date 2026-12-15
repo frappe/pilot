@@ -178,6 +178,42 @@ def test_apply_merges_the_config_patches(tmp_path: Path) -> None:
     assert json.loads((bench.sites_path / "common_site_config.json").read_text())["max_file_size"] == 1024
 
 
+def _site_config(bench, name: str, config: dict) -> Path:
+    path = bench.sites_path / name / "site_config.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(config))
+    return path
+
+
+def test_apply_mints_the_admin_tokens_an_image_left_out(tmp_path: Path) -> None:
+    from admin.backend.internal.session import Session
+    from pilot.core.bench import Bench
+
+    bench = _awaiting_bench(tmp_path)
+    site_config = _site_config(bench, "site.local", {"db_name": "site"})
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    saved = Bench(bench.path)
+    assert saved.config.admin.jwt_secret
+    token = json.loads(site_config.read_text())["pilot_auth_token"]
+    assert Session(saved).verify_token(token)["site"] == "site.local"
+
+
+def test_apply_keeps_the_admin_tokens_a_host_already_has(tmp_path: Path) -> None:
+    from admin.backend.internal.session import Session
+    from pilot.core.bench import Bench
+
+    bench = _awaiting_bench(tmp_path)
+    secret = Session(bench).ensure_jwt_secret()
+    site_config = _site_config(bench, "site.local", {"pilot_auth_token": "kept"})
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    assert Bench(bench.path).config.admin.jwt_secret == secret
+    assert json.loads(site_config.read_text())["pilot_auth_token"] == "kept"
+
+
 def test_a_bad_config_patch_leaves_the_host_awaiting(tmp_path: Path) -> None:
     bench = _awaiting_bench(tmp_path)
     hostile = {"telemetry": {**_TELEMETRY, "endpoint": "http://169.254.169.254/"}}

@@ -5,6 +5,7 @@ import os
 import urllib.request
 from typing import TYPE_CHECKING, Any
 
+from pilot.exceptions import ConfigError
 from pilot.integrations.central.client import CentralClientError
 
 if TYPE_CHECKING:
@@ -144,7 +145,15 @@ def apply_central_config(
     if on_credentials is not None:
         on_credentials(credentials)
 
+    from pilot.core.bench import Bench
+
     config_patch.apply(bench)
+    # Read again: the patch can change the admin settings the site token config uses.
+    try:
+        issue_missing_admin_tokens(Bench(bench.path))
+    except ConfigError:
+        # An invalid config must not hold up bootstrap; the admin cannot serve on it either.
+        raise RuntimeError("Unable to add missing configuration for this bench") from None
 
     from pilot.config.common import CommonConfig
 
@@ -160,6 +169,18 @@ def apply_central_config(
 
     _mark_bootstrapped(bench.config, credentials)
     return True
+
+
+def issue_missing_admin_tokens(bench: "Bench") -> None:
+    """Give the bench a JWT secret and each site a Pilot token when the image left none."""
+    from admin.backend.internal.session import Session
+    from pilot.core.site.provisioning import SiteProvisioner
+
+    Session(bench).ensure_jwt_secret()
+    for site in bench.sites():
+        config = json.loads((site.path / "site_config.json").read_text())
+        if "pilot_auth_token" not in config:
+            SiteProvisioner(bench, site.config.name, [], None).write_pilot_communication_config(site)
 
 
 def _mark_bootstrapped(config: "BenchConfig", credentials: dict[str, Any]) -> None:
