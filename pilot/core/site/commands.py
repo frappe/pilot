@@ -38,6 +38,7 @@ class SiteCommands:
             cwd=self.site.bench.sites_path,
             stdin_text=json.dumps({"site": self.site.config.name, "password": password}),
             redactions=[password],
+            timeout=120,
         )
 
     def create(self, db_type: str | None = None) -> None:

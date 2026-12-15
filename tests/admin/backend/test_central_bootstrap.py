@@ -208,9 +208,9 @@ def test_the_watcher_stops_as_soon_as_the_credential_lands(tmp_path: Path) -> No
     assert slept == []
 
 
-def test_an_unrelated_validation_problem_does_not_stop_bootstrap(tmp_path: Path) -> None:
-    """Only central.enabled decides this, so a config that is invalid elsewhere
-    must not be what leaves a Central-managed host unconfigured forever."""
+def test_an_invalid_config_keeps_the_host_awaiting_bootstrap(tmp_path: Path) -> None:
+    """The watch starts on an invalid config, but bootstrap waits for a fix: the
+    admin tokens it issues need a config that validates."""
     bench_root = _awaiting_host(tmp_path)
     # An admin domain that is not a hostname: the file parses, validation fails.
     toml_path = bench_root / "bench.toml"
@@ -226,11 +226,10 @@ def test_an_unrelated_validation_problem_does_not_stop_bootstrap(tmp_path: Path)
         assert install_central_bootstrap_watcher(Flask(__name__), bench_root) is not None
     install.assert_called_once()
 
-    # Starting the watch is not enough: the check itself has to survive the same
-    # config, or the thread dies and the host is never bootstrapped.
+    # The check survives the config, so the thread keeps retrying until it is fixed.
     with _staged(json.dumps(_ATTRIBUTE)):
-        assert CentralBootstrapWatcher(bench_root).check_once() is True
-    assert CommonConfig.read(bench_root.parent).central.bootstrapped is True
+        assert CentralBootstrapWatcher(bench_root).check_once() is False
+    assert CommonConfig.read(bench_root.parent).central.bootstrapped is False
 
 
 def test_an_unexpected_failure_keeps_the_watch_alive(tmp_path: Path) -> None:
