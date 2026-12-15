@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
@@ -191,7 +191,7 @@ def test_apply_merges_the_config_patches(tmp_path: Path) -> None:
 def _site_config(bench, name: str, config: dict) -> Path:
     path = bench.sites_path / name / "site_config.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(config))
+    path.write_text(json.dumps({"db_name": f"_{name.split('.')[0]}", **config}))
     return path
 
 
@@ -225,18 +225,11 @@ def test_apply_keeps_the_admin_tokens_a_host_already_has(tmp_path: Path) -> None
 
 
 def test_apply_gives_the_host_its_own_database_root_password(tmp_path: Path, mariadb_manager) -> None:
-    from pilot.config.common import CommonConfig
-
     bench = _awaiting_bench(tmp_path)
-    image_password = CommonConfig.read(bench.path.parent).mariadb.root_password
 
     assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
 
-    saved = CommonConfig.read(bench.path.parent).mariadb.root_password
-    assert saved != image_password
-    manager = mariadb_manager.return_value
-    assert manager.config.root_password == saved
-    manager.secure_installation.assert_called_once_with()
+    mariadb_manager.return_value.rotate_root_password.assert_called_once_with(bench.path.parent)
 
 
 def test_apply_leaves_an_existing_database_server_alone(tmp_path: Path, mariadb_manager) -> None:
@@ -264,18 +257,27 @@ def test_apply_gives_the_host_its_own_pilot_admin_password(tmp_path: Path) -> No
     assert not saved.verify_password("image-password")
 
 
-def test_apply_gives_each_site_its_own_administrator_password(tmp_path: Path) -> None:
+def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
+    tmp_path: Path, mariadb_manager
+) -> None:
     from pilot.core.site.commands import SiteCommands
 
     bench = _awaiting_bench(tmp_path)
-    for name in ("a.local", "b.local"):
-        _site_config(bench, name, {"pilot_auth_token": "kept"})
+    configs = {
+        name: _site_config(bench, name, {"pilot_auth_token": "kept", "db_password": "image"})
+        for name in ("a.local", "b.local")
+    }
 
     assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
 
     calls = SiteCommands.set_admin_password.call_args_list
     assert sorted(call.args[0].site.config.name for call in calls) == ["a.local", "b.local"]
     assert len({call.args[1] for call in calls}) == 2
+    saved = {name: json.loads(path.read_text())["db_password"] for name, path in configs.items()}
+    assert mariadb_manager.return_value.set_user_password.call_args_list == [
+        call(f"_{name.split('.')[0]}", saved[name]) for name in ("a.local", "b.local")
+    ]
+    assert "image" not in saved.values()
 
 
 def test_only_the_first_of_racing_bootstraps_changes_credentials(tmp_path: Path) -> None:

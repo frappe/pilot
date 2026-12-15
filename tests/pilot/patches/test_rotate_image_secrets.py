@@ -16,12 +16,16 @@ from tests.pilot.integrations.test_central_metadata import _awaiting_bench
 
 
 @pytest.fixture(autouse=True)
+def mariadb_manager():
+    """Keep the patch from changing a real MariaDB on the machine running the tests."""
+    with patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class:
+        yield manager_class
+
+
+@pytest.fixture(autouse=True)
 def site_passwords():
-    """Keep the patch from changing a real MariaDB or site on the machine running the tests."""
-    with (
-        patch("pilot.managers.database.mariadb.MariaDBManager"),
-        patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True) as set_password,
-    ):
+    """Keep the patch from changing a real site on the machine running the tests."""
+    with patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True) as set_password:
         yield set_password
 
 
@@ -32,11 +36,11 @@ def _image_site(bench) -> tuple[str, Path]:
     token = Session(bench).issue_pilot_token("site.local")
     site_config = bench.sites_path / "site.local" / "site_config.json"
     site_config.parent.mkdir(parents=True)
-    site_config.write_text(json.dumps({"pilot_auth_token": token}))
+    site_config.write_text(json.dumps({"db_name": "_site", "pilot_auth_token": token}))
     return token, site_config
 
 
-def test_a_central_bench_gets_its_own_secrets_once(tmp_path: Path, site_passwords) -> None:
+def test_a_central_bench_gets_its_own_secrets_once(tmp_path: Path, site_passwords, mariadb_manager) -> None:
     from admin.backend.internal.session import Session
 
     bench = _awaiting_bench(tmp_path)
@@ -52,7 +56,8 @@ def test_a_central_bench_gets_its_own_secrets_once(tmp_path: Path, site_password
     assert rotated.config.admin.jwt_secret != image_secret
     assert Session(rotated).verify_token(image_token) is None
     assert Session(rotated).verify_token(token)["site"] == "site.local"
-    assert CommonConfig.read(bench.path.parent).mariadb.root_password != "root"
+    mariadb_manager.return_value.rotate_root_password.assert_called_once_with(bench.path.parent)
+    mariadb_manager.return_value.set_user_password.assert_called_once()
     assert not rotated.config.admin.verify_password("image-password")
     site_passwords.assert_called_once()
     assert is_applied(bench.path, PATCH_NAME)
