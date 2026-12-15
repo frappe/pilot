@@ -1,0 +1,3 @@
+# These run in the bench's own Python, which can be 3.10.
+extend = "../../../../ruff.toml"
+target-version = "py310"
