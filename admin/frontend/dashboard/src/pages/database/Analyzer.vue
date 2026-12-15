@@ -36,7 +36,6 @@ import type {
   LockWaitRow,
   UnsupportedDatabaseDiagnostics,
 } from '@/types/database'
-import { useDatabaseSize } from '@/utils/databaseSize'
 import { errorMessage } from '@/utils/error'
 import { formatBytes } from '@/utils/format'
 import { formatSql } from '@/utils/sql'
@@ -110,15 +109,9 @@ const binlogs = ref<BinlogFile[]>([])
 const binlogsLoading = ref(false)
 const binlogsError = ref('')
 
-const { size, loading: sizeLoading, error: sizeError, refresh: loadSize } = useDatabaseSize<DatabaseSize>(
-  computed(() => diagnostics.value?.supported && picked.value === 'size' ? selectedSite.value : null),
-  async (site) => {
-    const result = await databaseApi.size(site)
-    if (hasApiError(result)) throw new Error(apiErrorMessage(result, 'Could not read the database size.'))
-    return result
-  },
-  (caught) => errorMessage(caught, 'Could not read the database size.'),
-)
+const size = ref<DatabaseSize | null>(null)
+const sizeLoading = ref(false)
+const sizeError = ref('')
 
 const killTarget = ref<DatabaseProcess | null>(null)
 const showKillDialog = ref(false)
@@ -395,6 +388,36 @@ const fetchLockWaits = async () => {
   }
 }
 
+let sizeSite: string | undefined
+let sizeLoadedAt = 0
+let sizeRequest = 0
+
+const loadSize = async () => {
+  const site = selectedSite.value
+  if (sizeLoading.value && sizeSite === site) return
+  const request = ++sizeRequest
+  if (sizeSite !== site) size.value = null
+  sizeSite = site
+  sizeLoading.value = true
+  sizeError.value = ''
+  try {
+    const result = await databaseApi.size(site)
+    if (request !== sizeRequest) return
+    if (hasApiError(result)) {
+      throw new Error(apiErrorMessage(result, 'Could not read the database size.'))
+    }
+
+    size.value = result
+    sizeLoadedAt = Date.now()
+  } catch (caught) {
+    if (request !== sizeRequest) return
+    size.value = null
+    sizeError.value = errorMessage(caught, 'Could not read the database size.')
+  } finally {
+    if (request === sizeRequest) sizeLoading.value = false
+  }
+}
+
 const loadBinlogs = async () => {
   binlogsLoading.value = true
   binlogsError.value = ''
@@ -461,6 +484,12 @@ watch(
   (site) => (selectedSite.value = site),
 )
 
+// A size query opens every table. Only run it while Size is visible.
+watch([diagnostics, picked, selectedSite], ([status, section, site]) => {
+  if (!status?.supported || section !== 'size') return
+  if (site !== sizeSite || !size.value || Date.now() - sizeLoadedAt >= 30_000) loadSize()
+})
+
 // Binary logs are server-wide, so only the scoped panels refetch, and only once opened.
 watch(selectedSite, (site) => {
   if (site !== String(route.query.site ?? '')) {
@@ -485,7 +514,6 @@ const load = async () => {
     diagnostics.value = result
     configuredEngine.value = result.engine
     if (!result.supported) return
-    // The rest of the sections load themselves when first picked.
     await loadSites()
   } catch (caught) {
     error.value = errorMessage(caught, 'Could not load database diagnostics.')

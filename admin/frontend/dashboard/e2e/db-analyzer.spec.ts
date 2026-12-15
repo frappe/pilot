@@ -25,6 +25,30 @@ test('Shows table sizes for a site', async ({ page }) => {
   await expect(page.getByRole('cell', { name: 'tabDocType', exact: true })).toBeVisible()
 })
 
+test('Only asks for table sizes when Size opens or refreshes', async ({ page }) => {
+  const site = await firstSite(page)
+  const requests: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname === '/api/v1/database/size') requests.push(url.searchParams.get('site') ?? '')
+  })
+  const processes = page.waitForResponse((response) => response.url().includes('/database/processlist'))
+  await page.goto(`/database/analyzer/processes?site=${encodeURIComponent(site)}`)
+  await processes
+  expect(requests).toEqual([])
+
+  await page.getByRole('tab', { name: 'Size', exact: true }).click()
+  await expect(page.getByText('Updated just now')).toBeVisible()
+  expect(requests).toEqual([site])
+  await page.getByRole('tab', { name: 'Processes' }).click()
+  await page.getByRole('tab', { name: 'Size', exact: true }).click()
+  await expect(page.getByText('Updated just now')).toBeVisible()
+  expect(requests).toEqual([site])
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect.poll(() => requests.length).toBe(2)
+  expect(requests).toEqual([site, site])
+})
+
 test('Kills a running query', async ({ page }) => {
   const site = await firstSite(page)
   const query = `SELECT SLEEP(${60 + (Date.now() % 60)})`
