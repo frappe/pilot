@@ -22,6 +22,10 @@ def _bench(tmp_path: Path, password: str = "secret", jwt_secret: str | None = No
     return Bench(BenchConfig.from_file(toml_path), tmp_path)
 
 
+def _bench_from_disk(tmp_path: Path) -> Bench:
+    return Bench(BenchConfig.from_file(tmp_path / "bench.toml"), tmp_path)
+
+
 def test_issue_session_token_is_verifiable_and_active(tmp_path: Path) -> None:
     session = Session(_bench(tmp_path))
     token, jti = session.issue_session_token()
@@ -42,6 +46,17 @@ def test_ensure_jwt_secret_generates_and_persists(tmp_path: Path) -> None:
 
     reloaded = Bench(BenchConfig.from_file(tmp_path / "bench.toml"), tmp_path)
     assert Session(reloaded).ensure_jwt_secret() == secret
+
+
+def test_rotate_jwt_secret_ends_tokens_signed_with_the_old_one(tmp_path: Path) -> None:
+    session = Session(_bench(tmp_path))
+    token, _ = session.issue_session_token()
+    old = session.ensure_jwt_secret()
+
+    session.rotate_jwt_secret()
+
+    assert Session(_bench_from_disk(tmp_path)).admin_config.jwt_secret not in ("", old)
+    assert session.verify_token(token) is None
 
 
 def test_verify_token_without_secret_returns_none(tmp_path: Path) -> None:

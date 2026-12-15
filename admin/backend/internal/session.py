@@ -193,6 +193,14 @@ class Session:
                 self.admin_config.jwt_secret = config.admin.jwt_secret
         return self.admin_config.jwt_secret
 
+    def rotate_jwt_secret(self) -> None:
+        """Replace this bench's JWT secret, which ends every token signed with the old one."""
+        secret = secrets.token_urlsafe(32)
+        # Raw, so the shared config read with bench.toml is not written back.
+        with BenchConfig.open(self.bench.path, mode="raw") as data:
+            data.setdefault("admin", {})["jwt_secret"] = secret
+        self.admin_config.jwt_secret = secret
+
     def issue_session_token(
         self, scope: str = "bench", site: str | None = None, ttl: int = DEFAULT_TTL, ip: str = "unknown"
     ) -> tuple[str, str]:

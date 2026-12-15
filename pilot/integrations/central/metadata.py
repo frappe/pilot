@@ -187,22 +187,6 @@ def issue_missing_admin_tokens(bench: "Bench") -> None:
             SiteProvisioner(bench, site.config.name, [], None).write_pilot_communication_config(site)
 
 
-def rotate_admin_tokens(bench: "Bench") -> None:
-    """Replace the bench's JWT secret, which ends every token signed with it, and give each
-    site a new Pilot token signed with the new one."""
-    from admin.backend.internal.session import Session
-    from pilot.config.bench import BenchConfig
-    from pilot.core.bench import Bench
-    from pilot.core.site.provisioning import SiteProvisioner
-
-    with BenchConfig.open(bench.path, mode="raw") as data:
-        data.get("admin", {}).pop("jwt_secret", None)
-    bench = Bench(bench.path)
-    Session(bench).ensure_jwt_secret()
-    for site in bench.sites():
-        SiteProvisioner(bench, site.config.name, [], None).write_pilot_communication_config(site)
-
-
 def rotate_image_passwords(bench: "Bench") -> None:
     """Give the host its own database root, site database, Pilot admin and site Administrator
     passwords, in place of the ones every machine from the same image starts with."""
