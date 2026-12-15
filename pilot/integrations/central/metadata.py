@@ -204,37 +204,23 @@ def rotate_admin_tokens(bench: "Bench") -> None:
 
 
 def rotate_image_passwords(bench: "Bench") -> None:
-    """Give the host its own database root, Pilot admin and site Administrator passwords,
-    in place of the ones every machine from the same image starts with."""
+    """Give the host its own database root, site database, Pilot admin and site Administrator
+    passwords, in place of the ones every machine from the same image starts with."""
     from pilot.config.bench import BenchConfig
     from pilot.core.site.commands import SiteCommands
     from pilot.internal.password_hash import hash_password
+    from pilot.managers.database.mariadb import MariaDBManager
 
-    # Database
-    rotate_database_root_password(bench)
+    owns_mariadb = bench.config.db_type == "mariadb" and not bench.config.mariadb.existing
+    if owns_mariadb:
+        MariaDBManager(bench.config.mariadb).rotate_root_password(bench.path.parent)
     # Raw, so the shared config read with it is not written back over the root password.
     with BenchConfig.open(bench.path, mode="raw") as data:
         data.setdefault("admin", {})["password"] = hash_password(secrets.token_urlsafe(24))
-    # Site admin password
     for site in bench.sites():
+        if owns_mariadb:
+            site.rotate_database_password()
         SiteCommands(site).set_admin_password(secrets.token_urlsafe(24))
-
-
-def rotate_database_root_password(bench: "Bench") -> None:
-    """Save a new root password, then set it over the bench user's socket access, which
-    needs no password: a crash between the two is healed by the next attempt."""
-    from pilot.config.common import CommonConfig
-    from pilot.managers.database.mariadb import MariaDBManager
-
-    if bench.config.db_type != "mariadb" or bench.config.mariadb.existing:
-        return
-    manager = MariaDBManager(bench.config.mariadb)
-    with manager.database_action_lock():
-        password = secrets.token_hex(16)
-        with CommonConfig.open(bench.path.parent) as common:
-            common.mariadb.root_password = password
-        manager.config.root_password = password
-        manager.secure_installation()
 
 
 def _mark_bootstrapped(config: "BenchConfig", credentials: dict[str, Any]) -> None:

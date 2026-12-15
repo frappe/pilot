@@ -236,6 +236,16 @@ class Site:
         if "database" in parts:
             self.bench.processes.apply()
 
+    def rotate_database_password(self) -> None:
+        """Give the site's MariaDB user a new random password and save it in site_config.json."""
+        from pilot.managers.database.mariadb import MariaDBManager
+
+        with self.config_file.updating() as config:
+            password = secrets.token_hex(16)
+            user = config.get("db_user") or config["db_name"]
+            MariaDBManager(self.bench.config.mariadb).set_user_password(user, password)
+            config["db_password"] = password
+
     def reinstall(self, admin_password: str) -> None:
         """Reinstall the site with a new admin password."""
         from pilot.core.site.commands import SiteCommands
