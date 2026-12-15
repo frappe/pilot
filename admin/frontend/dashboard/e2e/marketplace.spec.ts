@@ -9,7 +9,7 @@ test('Finds the app in a public repo', async ({ page }) => {
   const dialog = page.getByRole('dialog', { name: 'Import app from GitHub' })
   await dialog.getByLabel('Repository URL').fill('github.com/frappe/crm')
 
-  await expect(dialog.getByText(/^crm( [0-9a-f]{7})?$/)).toBeVisible()
+  await expect(dialog.getByText(/^crm( [0-9a-f]{7})?\s*$/)).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Import app' })).toBeEnabled()
 })
 
