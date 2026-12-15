@@ -39,7 +39,7 @@ ping_site() {
 ping_site
 git -C "$b/apps/frappe" fetch "$PWD/update.bundle" HEAD
 git -C "$b/apps/frappe" merge --ff-only FETCH_HEAD
-step build frappe
+step build
 (cd "$b/sites"; python "$GITHUB_WORKSPACE/$p/measure.py" "$b/env/bin/python" -m frappe.utils.bench_helper frappe --site site1.localhost migrate)
 ping_site
 (cd "$b/apps/frappe"; node -e "require('socket.io');require('esbuild').transformSync('let x=2');if(!require('is-odd')(3))process.exit(1)"; grep -l pilot-test-v2 frappe/public/dist/js/desk.bundle.*.js)
