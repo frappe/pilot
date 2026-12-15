@@ -173,13 +173,37 @@ class PythonAssetBuilder:
     def build_app_assets(self, app: "App", force: bool = False, skip_frontend: bool = False) -> None:
         """Build an app within an active asset batch."""
         if app.module_name == "frappe" and not skip_frontend:
-            NodePackages(app.path).ensure_installed()
+            self.ensure_frappe_dependencies(app)
         if self._has_usable_prebuilt(app, force) and self.install_prebuilt_assets(
             app, skip_frontend=skip_frontend
         ):
             return
         with app.record_lockfiles_on_failure():
             self.build_app_from_source(app)
+
+    def ensure_frappe_dependencies(self, app: "App") -> None:
+        """Reuse a portable Yarn install on a fresh checkout, even with prebuilt assets."""
+        from pilot.managers.node_cache import NodeDependencyCache
+
+        packages = NodePackages(app.path)
+        modules = app.path / "node_modules"
+        # Never replace an existing install or a developer's linked directory.
+        if app.is_linked or modules.is_symlink() or modules.exists() or not packages.has_package_json:
+            packages.ensure_installed()
+            return
+
+        # Cloning or an image build can populate the cache. Do not duplicate a
+        # fresh install on the server just to populate a speculative cache entry.
+        cache = NodeDependencyCache(self.bench)
+        if cache.root.is_dir():
+            packages.validate_lockfiles()
+            try:
+                if cache.restore(app.path) and packages.is_installed:
+                    return
+            except (OSError, CommandError, ValueError) as error:
+                logging.warning("Skipping Node dependency cache restore: %s", error)
+
+        packages.ensure_installed()
 
     def needs_full_manifest_rebuild(self, apps: list["App"]) -> bool:
         selected_modules = {app.module_name for app in apps}

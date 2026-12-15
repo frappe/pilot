@@ -1,5 +1,6 @@
 import json
 import shutil
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -194,3 +195,81 @@ def test_capture_prunes_entries_beyond_limit(install, monkeypatch):
     capture_install(source, cache)
     assert not stale.exists()
     assert (cache.root / NodeDependencies.get_key(source)).is_dir()
+
+
+def test_prebuilt_frappe_reuses_cached_dependencies(install):
+    from pilot.managers.python_assets import PythonAssetBuilder
+
+    source, target, cache = install
+    capture_install(source, cache)
+    builder = PythonAssetBuilder(SimpleNamespace(bench=SimpleNamespace(path=target.parents[1])))
+    app = SimpleNamespace(module_name="frappe", path=target, is_linked=False, has_source_changes=False)
+    with (
+        patch.object(builder, "install_prebuilt_assets", return_value=True),
+        patch.object(NodePackages, "install", side_effect=AssertionError("unexpected Yarn install")),
+    ):
+        builder.build_app_assets(app)
+    assert NodePackages(target).is_installed
+    assert (target / "node_modules/.bin/dependency").resolve() == target / "node_modules/dependency.js"
+
+
+@pytest.mark.parametrize("force,changed", [(True, False), (False, True)])
+def test_dependency_hit_does_not_skip_source_build(install, force, changed):
+    from pilot.managers.python_assets import PythonAssetBuilder
+
+    source, target, cache = install
+    capture_install(source, cache)
+    builder = PythonAssetBuilder(SimpleNamespace(bench=SimpleNamespace(path=target.parents[1])))
+    app = SimpleNamespace(
+        module_name="frappe",
+        path=target,
+        is_linked=False,
+        has_source_changes=changed,
+        record_lockfiles_on_failure=nullcontext,
+    )
+    with (
+        patch.object(builder, "install_prebuilt_assets") as published,
+        patch.object(builder, "build_app_from_source") as compile_app,
+    ):
+        builder.build_app_assets(app, force=force)
+    assert NodePackages(target).is_installed
+    published.assert_not_called()
+    compile_app.assert_called_once_with(app)
+
+
+def test_interrupted_restore_never_publishes_an_install_marker(install):
+    source, target, cache = install
+    capture_install(source, cache)
+
+    def interrupt(original, destination):
+        destination.mkdir()
+        shutil.copy2(original / ".yarn-integrity", destination)
+        raise OSError("interrupted")
+
+    with (
+        patch("pilot.core.bench.artifacts.BenchArtifacts.copy_directory", side_effect=interrupt),
+        pytest.raises(OSError, match="interrupted"),
+    ):
+        cache.restore(target)
+    assert not (target / "node_modules").exists()
+
+
+@pytest.mark.parametrize("reason", ["linked", "existing", "changed", "failed"])
+def test_frappe_preserves_normal_dependency_install(install, reason):
+    from pilot.managers.python_assets import PythonAssetBuilder
+
+    source, target, cache = install
+    capture_install(source, cache)
+    builder = PythonAssetBuilder(SimpleNamespace(bench=SimpleNamespace(path=target.parents[1])))
+    app = SimpleNamespace(path=target, is_linked=reason == "linked")
+    if reason == "changed":
+        (target / "yarn.lock").write_text("different")
+    if reason == "existing":
+        (target / "node_modules").mkdir()
+    with patch.object(NodePackages, "install") as yarn:
+        if reason == "failed":
+            with patch.object(NodeDependencyCache, "restore", side_effect=OSError("copy failed")):
+                builder.ensure_frappe_dependencies(app)
+        else:
+            builder.ensure_frappe_dependencies(app)
+        yarn.assert_called_once()

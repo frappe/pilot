@@ -159,6 +159,24 @@ pilot/scripts/build-app-assets.sh <app checkout> <frappe branch> <output dir>
 
 It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps also needs uv, which the script installs into `~/.local` when it is missing. It installs JS dependencies with the same rules as Pilot on a server. See [JS dependencies](production.md#js-dependencies). When yarn or pnpm is missing, it installs the tool into `~/.local`. It writes the archive and its checksum to the output directory.
 
+## Reusing dependencies and translations
+
+On a fresh Frappe checkout, Pilot can restore a matching portable Yarn installation from the host's existing clone cache. The cache supplies dependencies only. Pilot still selects the asset archive for the checked-out commit or builds from source. Changed dependency inputs fall back to installation. A new host with an empty cache still needs Yarn.
+
+To prepare translations separately, run the following from a build bench with the same apps, revisions and Python dependencies as the deployment. Use a new output directory and a Frappe version supporting a separate translation output root.
+
+```sh
+env/bin/python ~/pilot/scripts/prebuild-translations.py build /tmp/pilot-catalogs
+```
+
+Transfer the entire directory from a trusted build system. Run this from the target bench after updating apps and before starting services.
+
+```sh
+env/bin/python ~/pilot/scripts/prebuild-translations.py install /tmp/pilot-catalogs
+```
+
+This optional step checks the compiler, source files and catalogs before replacing changed files individually. Rebuild a mismatched bundle. Review obsolete catalogs before removal. Ordinary builds still work without a bundle.
+
 ## Troubleshooting
 
 | Problem | Cause | Fix |
