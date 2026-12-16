@@ -180,7 +180,7 @@ if [ -f "$bench/apps/frappe/frappe/gettext/translate.py" ] &&
     echo "==> Compiling translations for $app"
     prepare_python
     (cd "$bench" && PYTHONPATH="$pilot_root:$app_dir" "$work/env/bin/python" \
-        -m pilot.core.app.translation_assets "$app" "$work/translations")
+        "$pilot_root/scripts/build-translations.py" "$app" "$work/translations")
 fi
 
 # esbuild bundles are optional (an app may only ship a SPA); declared SPA paths are not.

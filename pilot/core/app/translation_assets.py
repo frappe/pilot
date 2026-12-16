@@ -1,12 +1,10 @@
-"""Build one app's gettext catalogs in CI and install them with its prebuilt assets."""
+"""Install one app's gettext catalogs with its prebuilt assets."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 
@@ -31,26 +29,6 @@ def inputs(app_path: Path, app: str) -> dict[str, str]:
             raise ValueError(f"Invalid locale {source.name!r}")
         sources[f"{source.stem}/LC_MESSAGES/{app}.mo"] = digest(source)
     return sources
-
-
-def build(bench: Path, app: str, output: Path) -> None:
-    sources = inputs(bench / "apps" / app, app)
-    if not sources:
-        raise ValueError("No translation sources found")
-    output.mkdir(parents=True, exist_ok=False)
-    os.environ["FRAPPE_BENCH_ROOT"] = str(output)
-    from frappe.gettext.translate import compile_translations, get_mo_path
-
-    root = output / "sites/assets/locale"
-    if get_mo_path(app, "de") != root / f"de/LC_MESSAGES/{app}.mo":
-        raise ValueError("This framework version does not support a separate output directory")
-    compile_translations(app, force=True, verbose=False)
-    manifest = {
-        "compiler": digest(bench / "apps/frappe/frappe/gettext/translate.py"),
-        "sources": sources,
-        "catalogs": {key: digest(root / key) for key in sources},
-    }
-    (output / "manifest.json").write_text(json.dumps(manifest, sort_keys=True))
 
 
 def install(bench: Path, app_path: Path, app: str, output: Path) -> None:
@@ -89,7 +67,3 @@ def _install(bench: Path, app_path: Path, app: str, output: Path) -> None:
             copy.chmod(0o644)
             copy.replace(target)
     print(f"Installed {len(changes)} of {len(sources)} catalogs")
-
-
-if __name__ == "__main__":
-    build(Path.cwd(), sys.argv[1], Path(sys.argv[2]).resolve())
