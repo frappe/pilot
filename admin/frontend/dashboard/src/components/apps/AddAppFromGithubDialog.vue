@@ -15,9 +15,12 @@ import { useRouter } from 'vue-router'
 import { appsApi } from '@/api/apps'
 import { apiErrorMessage } from '@/api/client'
 import { gitApi } from '@/api/git'
+import AppIcon from '@/components/apps/AppIcon.vue'
+import { useAppRegistry } from '@/composables/apps/useAppRegistry'
 import type { BranchCommit, GitConnection, GitRepository } from '@/types/git'
 import { branchComboboxOptions } from '@/utils/branchComboboxOptions'
 import { errorMessage } from '@/utils/error'
+import { getCommitUrl } from '@/utils/siteApps'
 import { openTaskDetailPage } from '@/utils/taskRoute'
 
 interface Props {
@@ -43,6 +46,8 @@ const manualBranchOptions = computed(() =>
     branch.value = typed
   }),
 )
+
+const { logoMap, load: loadRegistry } = useAppRegistry()
 
 const gitStatus = ref<GitConnection | null>(null)
 const gitConnected = computed(() =>
@@ -72,7 +77,6 @@ const goToGithubSettings = () => {
 
 const resolving = ref(false)
 const foundName = ref('')
-const foundDescription = ref('')
 const commit = ref<BranchCommit | null>(null)
 const canSubmit = computed(() =>
   Boolean(repo.value.trim() && branch.value.trim() && foundName.value && !resolving.value),
@@ -89,6 +93,8 @@ const normalizedRepo = computed(() => {
   return /^https?:\/\//i.test(url) ? url : `https://${url}`
 })
 
+const commitUrl = computed(() => getCommitUrl(normalizedRepo.value, commit.value?.sha))
+
 // host/owner/repo, with or without a scheme.
 const REPO_PATTERN = /^(https?:\/\/)?[^/\s]+\.[^/\s]+\/[^/\s]+\/[^/\s]+$/
 
@@ -98,7 +104,6 @@ watch(repo, (value) => {
   fetched.value = false
   branches.value = []
   foundName.value = ''
-  foundDescription.value = ''
   commit.value = null
   if (tab.value !== 'public') return
   clearTimeout(repoDebounce)
@@ -114,7 +119,6 @@ const reset = () => {
   fetched.value = false
   branches.value = []
   foundName.value = ''
-  foundDescription.value = ''
   commit.value = null
   error.value = ''
 }
@@ -168,14 +172,12 @@ watch(branch, () => {
 const resolveApp = async () => {
   resolving.value = true
   foundName.value = ''
-  foundDescription.value = ''
   commit.value = null
   error.value = ''
   try {
     const d = await gitApi.resolve(normalizedRepo.value, branch.value.trim())
     if (d.name) {
       foundName.value = d.name
-      foundDescription.value = d.description
       commit.value = d.commit
     } else error.value = apiErrorMessage(d, 'Could not find a Frappe app in this repository.')
   } catch (e) {
@@ -212,6 +214,7 @@ watch(
     if (!isOpen) return
 
     reset()
+    loadRegistry()
     loadGitStatus().then(loadRepos)
   },
   { immediate: true },
@@ -221,6 +224,8 @@ watch(
 <template>
   <Dialog v-model="open" title="Import app from GitHub" size="md">
     <div class="space-y-4">
+      <p v-if="siteName" class="-mt-4 text-sm text-ink-gray-5">on {{ siteName }}</p>
+
       <RadioGroup
         v-model="tab"
         orientation="horizontal"
@@ -338,30 +343,40 @@ watch(
           {{ fetching ? 'Loading branches…' : 'Checking repository…' }}
         </p>
 
-        <div v-else-if="foundName" class="rounded-5 border border-outline-gray-1.5">
-          <div class="flex items-start gap-3 p-3">
-            <span class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
-              <span class="lucide-package size-4 text-ink-gray-6" aria-hidden="true" />
-            </span>
+        <div
+          v-else-if="foundName"
+          class="flex items-start gap-3 p-3 border border-outline-gray-1.5 rounded-5"
+        >
+          <AppIcon v-if="logoMap[foundName]" :name="foundName" size="xl" />
 
-            <div class="min-w-0 flex-1">
-              <p class="text-base-medium text-ink-gray-8">{{ foundName }}</p>
-              <p v-if="foundDescription" class="text-p-sm text-ink-gray-6">
-                {{ foundDescription }}
-              </p>
-            </div>
+          <span v-else class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
+            <span class="lucide-package size-4 text-ink-gray-6" aria-hidden="true" />
+          </span>
+
+          <div class="min-w-0 flex-1 text-p-base">
+            <p class="flex items-center gap-1.5 text-base-medium text-ink-gray-8">
+              {{ foundName }}
+
+              <span class="lucide-check size-3.5 text-ink-green-7" aria-hidden="true" />
+
+              <a
+                v-if="commit && commitUrl"
+                :href="commitUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 ml-auto font-mono text-ink-gray-6 hover:text-ink-gray-9 text-sm"
+              >
+                {{ commit.sha.slice(0, 7) }}
+                <span class="size-3.5 text-ink-gray-4 lucide-arrow-up-right" aria-hidden="true" />
+              </a>
+
+              <span v-else-if="commit" class="ml-auto font-mono text-ink-gray-6 text-sm">
+                {{ commit.sha.slice(0, 7) }}
+              </span>
+            </p>
+
+            <p v-if="commit" class="text-ink-gray-5 truncate">{{ commit.message }}</p>
           </div>
-
-          <p
-            v-if="commit"
-            class="flex items-start gap-2 border-t border-outline-gray-1.5 px-3 py-2.5 text-p-sm text-ink-gray-5"
-          >
-            <span
-              class="lucide-git-commit-horizontal mt-1 size-3.5 shrink-0 text-ink-gray-4"
-              aria-hidden="true"
-            />
-            {{ commit.message }}
-          </p>
         </div>
       </div>
     </div>
@@ -378,11 +393,6 @@ watch(
             <span class="lucide-arrow-up-right size-3.5 text-ink-gray-5" aria-hidden="true" />
           </span>
         </Button>
-
-        <span v-if="siteName" class="flex min-w-0 items-center gap-1.5 text-sm text-ink-gray-6">
-          <span class="lucide-globe size-3.5 shrink-0 text-ink-gray-4" aria-hidden="true" />
-          {{ siteName }}
-        </span>
 
         <Button class="ml-auto" @click="open = false">Cancel</Button>
         <Button v-if="needsGithubConnection" variant="solid" @click="goToGithubSettings"
