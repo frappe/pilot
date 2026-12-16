@@ -18,7 +18,10 @@ from tests.pilot.integrations.test_central_metadata import _awaiting_bench
 @pytest.fixture(autouse=True)
 def mariadb_manager():
     """Keep the patch from changing a real MariaDB on the machine running the tests."""
-    with patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class:
+    with (
+        patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
+        patch("pilot.core.bench.Bench.reload_workers", autospec=True),
+    ):
         yield manager_class
 
 

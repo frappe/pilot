@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 
@@ -31,6 +31,7 @@ def mariadb_manager():
     with (
         patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
         patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True),
+        patch("pilot.core.bench.Bench.reload_workers", autospec=True),
     ):
         yield manager_class
 
@@ -232,8 +233,19 @@ def test_apply_gives_the_host_its_own_database_root_password(tmp_path: Path, mar
     mariadb_manager.return_value.rotate_root_password.assert_called_once_with(bench.path.parent)
 
 
+def test_apply_reloads_the_web_workers_so_they_read_the_new_database_passwords(tmp_path: Path) -> None:
+    from pilot.core.bench import Bench
+
+    bench = _awaiting_bench(tmp_path)
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    Bench.reload_workers.assert_called_once_with(ANY, web_only=True)
+
+
 def test_apply_leaves_an_existing_database_server_alone(tmp_path: Path, mariadb_manager) -> None:
     from pilot.config.common import CommonConfig
+    from pilot.core.bench import Bench
 
     bench = _awaiting_bench(tmp_path)
     with CommonConfig.open(bench.path.parent) as common:
@@ -243,6 +255,7 @@ def test_apply_leaves_an_existing_database_server_alone(tmp_path: Path, mariadb_
 
     mariadb_manager.assert_not_called()
     assert CommonConfig.read(bench.path.parent).mariadb.root_password == "root"
+    Bench.reload_workers.assert_not_called()
 
 
 def test_apply_gives_the_host_its_own_pilot_admin_password(tmp_path: Path) -> None:

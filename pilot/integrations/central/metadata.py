@@ -208,6 +208,8 @@ def rotate_image_passwords(bench: "Bench") -> None:
         if owns_mariadb:
             site.rotate_database_password()
         SiteCommands(site).set_admin_password(secrets.token_urlsafe(24))
+    if owns_mariadb:
+        bench.reload_workers(web_only=True)
 
 
 def _mark_bootstrapped(config: "BenchConfig", credentials: dict[str, Any]) -> None:
