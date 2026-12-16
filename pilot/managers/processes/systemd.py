@@ -9,7 +9,6 @@ from pilot.exceptions import BenchError
 from pilot.internal.atomic_file import fsync_directory_files
 from pilot.internal.command import run_command
 from pilot.managers.environment import AdminEnvManager
-from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.platform import Privileges
 from pilot.managers.processes.base import (
     ManagedProcessManager,
@@ -28,15 +27,10 @@ from pilot.managers.systemd_user import SystemdUserMixin, get_sandbox_error
 class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
     """Manages bench processes via systemd --user (no sudo required)."""
 
-    # Until write_config compares them, assume both admin units changed.
     # Longer than systemd's 90-second start limit, so systemd reports a slow start first.
-    # Seconds of inactivity before the socket-activated admin stops. This outlives the
-    # window a host image builder keeps a machine running before it captures a memory
-    # snapshot, so the admin is still resident in the snapshot instead of cold on resume.
-    admin_idle_timeout = 600
-
     systemctl_timeout = 120
 
+    # Until write_config compares them, assume both admin units changed.
     admin_service_changed = True
     admin_socket_changed = True
     # Workload sockets write_config rewrote, which install_config must hand their ports to.
@@ -57,7 +51,6 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         AdminEnvManager(Server().root).ensure()
         self._ensure_redis_config()
         self._ensure_gunicorn_config()
-        GunicornManager(self.bench).generate_admin_config()
         self.systemd_conf_dir.mkdir(parents=True, exist_ok=True)
 
         # Build and probe first, so a broken app declaration or sandbox leaves the current units in place.
@@ -123,7 +116,9 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         workload_units: list[str] = []
         for pd in defs:
             if pd.name == "admin":
-                (self.systemd_conf_dir / self._unit_name("admin")).write_text(self._admin_service_text())
+                (self.systemd_conf_dir / self._unit_name("admin")).write_text(
+                    renderer.render_admin_service(pd, self._admin_socket_name())
+                )
                 (self.systemd_conf_dir / self._admin_socket_name()).write_text(
                     renderer.render_admin_socket(self.bench.config.admin.internal_port)
                 )
@@ -461,27 +456,6 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         """The bench target name."""
         return f"{self.bench.config.name}.target"
 
-    def _admin_service_text(self) -> str:
-        """The Admin service unit."""
-        from pilot.core.server import Server
-
-        root = Server().root
-        gunicorn = AdminEnvManager(root).gunicorn
-        admin_conf = GunicornManager(self.bench).admin_config_path
-        pd = ProcessDefinition(
-            name="admin",
-            argv=[str(gunicorn), "-c", str(admin_conf), "admin.backend.wsgi:application"],
-            log_file=self.bench.logs_path / "admin.log",
-            env={
-                "BENCH_ADMIN_ROOT": str(self.bench.path),
-                "PYTHONPATH": str(root),
-                "BENCH_ADMIN_IDLE_TIMEOUT": str(self.admin_idle_timeout),
-                "MALLOC_ARENA_MAX": "2",
-            },
-            working_dir=root,
-        )
-        return SystemdRenderer(self.bench.config.name).render_admin_service(pd, self._admin_socket_name())
-
     def _control_admin(self, action: str, env: dict) -> None:
         """Run an action on the Admin units."""
         if action == "start":
@@ -497,7 +471,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
 
     def _activate_admin(self, env: dict) -> None:
         """The kernel queues requests on a listening socket while the service restarts.
-        Restarting the socket drops them, so only a changed or idle socket restarts."""
+        Restarting the socket drops them, so only a changed or idle socket restarts.
+        The service then runs, as it runs the bench's task worker."""
         socket_state = subprocess.run(
             self._systemctl("is-active", self._admin_socket_name()), capture_output=True, env=env
         )
@@ -506,9 +481,12 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         elif self.admin_service_changed:
             self._control_admin("restart", env)
         self.admin_service_changed = self.admin_socket_changed = False
+        run_command(
+            self._systemctl("start", self._unit_name("admin")), env=env, timeout=self.systemctl_timeout
+        )
 
     def _activate_admin_socket(self, env: dict) -> None:
-        """Start the Admin through its socket."""
+        """Restart the Admin socket."""
         # Stop the service first: a stale port hold would make the new socket 502.
         socket = self._admin_socket_name()
         service = self._unit_name("admin")
@@ -518,7 +496,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         run_command(self._systemctl("restart", socket), env=env, timeout=self.systemctl_timeout)
 
     def _installed_bench_units(self) -> set[str]:
-        """The installed units of this bench."""
+        """The installed units of this bench. The name glob also matches a bench named `<bench>-...`,
+        so a unit linked from another directory is left out."""
         result = subprocess.run(
             self._systemctl(
                 "list-units",
@@ -535,9 +514,20 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         units = set()
         for line in result.stdout.splitlines():
             parts = line.split()
-            if parts and (parts[0].endswith(".service") or parts[0].endswith(".socket")):
+            if (
+                parts
+                and parts[0].endswith((".service", ".socket"))
+                and not self.is_linked_elsewhere(parts[0])
+            ):
                 units.add(parts[0])
         return units
+
+    def is_linked_elsewhere(self, unit: str) -> bool:
+        """Whether the unit's link in the user unit directory points outside this bench's unit directory."""
+        link = self.user_unit_dir / unit
+        if not link.is_symlink():
+            return False
+        return link.resolve(strict=False).parent != self.systemd_conf_dir.resolve()
 
     def _reap_stale_units(self, desired: set[str]) -> None:
         """Stop and remove units that are no longer wanted."""

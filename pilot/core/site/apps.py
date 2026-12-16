@@ -185,7 +185,7 @@ class SiteApps:
 
     def _toggle_app(self, command: str, app: "App") -> None:
         """Captured, not streamed: a waiting caller needs Frappe's reason for refusing.
-        Bounded under the admin gunicorn's 120s so a stuck toggle still answers."""
+        Bounded, so a stuck toggle still answers."""
         run_command(
             self.site._frappe_call("frappe", "--site", self.site.config.name, command, app.config.name),
             cwd=self.site.bench.sites_path,

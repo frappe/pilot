@@ -113,6 +113,18 @@ class ProcessManager:
                 return manager
         return cls.for_bench(bench)
 
+    @classmethod
+    def detect_admin_manager(cls, bench: "Bench") -> "ProcessManager":
+        """The process manager that runs the bench's Admin now, else the one that runs the bench. A bench
+        in the setup wizard of a production host runs only its Admin under a managed one."""
+        from pilot.managers.processes.supervisor import SupervisorProcessManager
+        from pilot.managers.processes.systemd import SystemdProcessManager
+
+        for manager in (SystemdProcessManager(bench), SupervisorProcessManager(bench)):
+            if manager.is_admin_running():
+                return manager
+        return cls.detect_running(bench)
+
     @property
     def procfile_path(self) -> Path:
         """The Procfile."""
@@ -219,7 +231,7 @@ class ProcessManager:
         pass
 
     def wake_admin(self) -> None:
-        """Start an Admin that stopped on idle. Only a socket-activated Admin stops."""
+        """Do nothing; pilot start and supervisord already run the Admin with the bench."""
 
     def is_admin_running(self) -> bool:
         """Whether the Admin port is open."""

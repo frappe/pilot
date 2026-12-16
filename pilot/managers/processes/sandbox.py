@@ -31,7 +31,6 @@ CONTROL_FILES = (
     "site-templates.json",
     "realtime-folders.txt",
     "gunicorn.conf.py",
-    "admin-gunicorn.conf.py",
     "Procfile",
     "redis_cache.conf",
     "redis_queue.conf",
