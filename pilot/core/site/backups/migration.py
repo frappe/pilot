@@ -418,7 +418,8 @@ class SiteMigrationBackup:
 
     def _conn_args(self, config: dict) -> list[str]:
         """The client connection arguments for the site database."""
-        args = [f"--user={config['db_name']}", f"--password={config['db_password']}"]
+        user = config.get("db_user") or config["db_name"]
+        args = [f"--user={user}", f"--password={config['db_password']}"]
         socket = config.get("db_socket") or self.site.bench.config.mariadb.socket_path
         if socket:
             args.append(f"--socket={socket}")

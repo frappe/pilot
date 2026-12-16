@@ -80,6 +80,18 @@ def migration_site(tmp_path: Path, database_engine: str) -> MagicMock:
     return site
 
 
+@pytest.mark.parametrize(
+    ("config", "user"),
+    [({"db_name": "_site"}, "_site"), ({"db_name": "_site", "db_user": "_site_1a2b"}, "_site_1a2b")],
+)
+def test_the_dump_connects_as_the_site_database_user(tmp_path: Path, config: dict, user: str) -> None:
+    backup = SiteMigrationBackup(migration_site(tmp_path, "mariadb"))
+
+    args = backup._conn_args({**config, "db_password": "secret", "db_socket": "/run/mysqld.sock"})
+
+    assert args[:2] == [f"--user={user}", "--password=secret"]
+
+
 @pytest.mark.parametrize("rows", [1, 50000])
 def test_a_failed_table_import_says_why(tmp_path: Path, rows: int) -> None:
     import gzip
