@@ -198,10 +198,10 @@ class SystemdRenderer(ServiceRenderer):
             f"WorkingDirectory={pd.working_dir}\n"
             f"{env}"
             f"ExecStart={shlex.join(pd.argv)}\n"
-            # Re-activation is via the socket, not a restart loop.
-            f"Restart=no\n"
-            # Signal gunicorn only; never cgroup-kill - tasks run as its children
-            # and must outlive it idle-stopping or restarting its socket.
+            # The daemon runs the task worker, so it must always run.
+            f"Restart=always\n"
+            f"RestartSec=2s\n"
+            # Signal the daemon only; tasks run as its children and must outlive it.
             f"KillMode=process\n"
             f"StandardOutput=append:{pd.log_file}\n"
             f"StandardError=append:{pd.log_file}.error.log\n\n"

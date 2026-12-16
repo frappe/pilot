@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from flask import Flask, make_response, render_template, send_from_directory
@@ -196,33 +195,6 @@ def register_frontend(app: Flask) -> None:
             return _serve_index(dashboard_dir / "index.html", "/")
         except FileNotFoundError:
             return render_template("startup.html")
-
-
-def configure_idle_watchdog(
-    app: Flask,
-    bench_root: Path | None = None,
-):
-    """Stop the Admin after it is idle for the configured time."""
-    raw = os.environ.get("BENCH_ADMIN_IDLE_TIMEOUT")
-    if not raw:
-        return None
-    timeout = int(raw)
-    if timeout <= 0:
-        return None
-    from admin.backend.watchdog import (
-        AdminProcessOwner,
-        install_idle_watchdog,
-    )
-
-    root = bench_root or app.config.get("BENCH_ROOT")
-    if root is None:
-        raise ValueError("Bench root is required for the Admin idle watchdog")
-    return install_idle_watchdog(
-        app,
-        Path(root),
-        timeout,
-        AdminProcessOwner.parent(),
-    )
 
 
 def trusted_proxy_peers(bench_root: Path) -> tuple[str, ...]:

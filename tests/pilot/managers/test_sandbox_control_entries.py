@@ -23,6 +23,8 @@ CONFIG_NAME = re.compile(r'config_path\s*/\s*"([^"]+)"|"config"\s*/\s*"([^"]+)"'
 # Names in config/ that need no protection: files a workload may create (besides the lock files Frappe
 # writes there), and `console`, a lock that only the admin takes and nothing is loaded from.
 WRITABLE_BY_WORKLOAD = {"socketio.sock", "console"}
+# Names only a migration patch uses, to delete what an older Pilot wrote. Nothing loads them.
+REMOVED_BY_PATCHES = {"admin-gunicorn.conf.py"}
 
 
 def get_config_names() -> set[str]:
@@ -37,7 +39,7 @@ def get_config_names() -> set[str]:
 
 
 def test_every_config_path_pilot_uses_is_protected_or_listed_as_writable() -> None:
-    unknown = get_config_names() - set(CONTROL_ENTRIES) - WRITABLE_BY_WORKLOAD
+    unknown = get_config_names() - set(CONTROL_ENTRIES) - WRITABLE_BY_WORKLOAD - REMOVED_BY_PATCHES
 
     assert not unknown, f"Protect these in the sandbox or list them as writable: {sorted(unknown)}"
 

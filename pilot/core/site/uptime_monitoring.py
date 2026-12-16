@@ -1,7 +1,7 @@
 """Pings every production site's /api/method/ping on its local app server and
-appends the result to that site's bench's uptime log. The shared pilot-monitor
-service (pilot.core.server.monitoring) runs one pass every few seconds, covering
-every sibling bench."""
+appends the result to that site's bench's uptime log. The host monitor
+(pilot.core.server.monitoring), which a bench's Pilot daemon runs, runs one pass
+every few seconds, covering every sibling bench."""
 
 from __future__ import annotations
 
@@ -109,7 +109,9 @@ class UptimeMonitor:
         alerts = AlertLog(self.alerts_path, self.alert_window_seconds)
         alerts.retain(tracked)
         down = {
-            site: result for site, result in tracked.items() if not result["up"] and not result.get("maintenance")
+            site: result
+            for site, result in tracked.items()
+            if not result["up"] and not result.get("maintenance")
         }
         alerts.update(active=down, clear=[site for site, result in tracked.items() if result["up"]])
         alerts.deliver(self.bench, FIRING, lambda sites: self.get_down_payload(alerts.get_details(sites)[0]))
@@ -212,6 +214,7 @@ def get_ping_fault(status: int, body: bytes) -> str:
 def _production_uptime_monitors() -> list[UptimeMonitor]:
     """An uptime monitor for each production bench."""
     from pilot.core.bench import Bench
+
     return [
         UptimeMonitor(Bench(bench_config, bench_path))
         for bench_path, bench_config in Server().benches.iter_configs()
