@@ -14,7 +14,6 @@ from pilot.internal.tasks.store import TaskStore
 from pilot.internal.tasks.worker import TaskWorker
 from pilot.managers.processes.local import ProcessDefinition
 from pilot.managers.processes.supervisor import SupervisorRenderer
-from pilot.managers.processes.systemd import SystemdRenderer
 from pilot.tasks import TaskRunner
 
 
@@ -71,24 +70,6 @@ def test_task_survives_admin_shutdown(tmp_path: Path, mode: str) -> None:
             admin.wait(timeout=5)
         if task_pid is not None:
             stop_process_group(task_pid)
-
-
-def test_systemd_admin_shutdown_signals_only_the_admin_process(tmp_path: Path) -> None:
-    process = ProcessDefinition(
-        "admin",
-        "/env/bin/gunicorn admin.backend.wsgi:application",
-        tmp_path / "admin.log",
-        working_dir=tmp_path,
-    )
-
-    service = SystemdRenderer("test-bench").render_admin_service(
-        process,
-        "test-bench-admin.socket",
-    )
-
-    assert "KillMode=process" in service
-    assert "Restart=no" in service
-    assert "PartOf=" not in service
 
 
 def test_supervisor_admin_shutdown_signals_only_the_admin_group(tmp_path: Path) -> None:

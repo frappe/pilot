@@ -22,6 +22,10 @@ def _bench(tmp_path: Path, password: str = "secret", jwt_secret: str | None = No
     return Bench(BenchConfig.from_file(toml_path), tmp_path)
 
 
+def _bench_from_disk(tmp_path: Path) -> Bench:
+    return Bench(BenchConfig.from_file(tmp_path / "bench.toml"), tmp_path)
+
+
 def test_issue_session_token_is_verifiable_and_active(tmp_path: Path) -> None:
     session = Session(_bench(tmp_path))
     token, jti = session.issue_session_token()
@@ -42,6 +46,17 @@ def test_ensure_jwt_secret_generates_and_persists(tmp_path: Path) -> None:
 
     reloaded = Bench(BenchConfig.from_file(tmp_path / "bench.toml"), tmp_path)
     assert Session(reloaded).ensure_jwt_secret() == secret
+
+
+def test_rotate_jwt_secret_ends_tokens_signed_with_the_old_one(tmp_path: Path) -> None:
+    session = Session(_bench(tmp_path))
+    token, _ = session.issue_session_token()
+    old = session.ensure_jwt_secret()
+
+    session.rotate_jwt_secret()
+
+    assert Session(_bench_from_disk(tmp_path)).admin_config.jwt_secret not in ("", old)
+    assert session.verify_token(token) is None
 
 
 def test_verify_token_without_secret_returns_none(tmp_path: Path) -> None:
@@ -84,11 +99,31 @@ def test_issue_site_token_custom_ttl(tmp_path: Path) -> None:
     assert claims["exp"] - claims["iat"] == 3600
 
 
+def _site_with_pilot_token(session: Session, site: str = "a.com") -> str:
+    token = session.issue_pilot_token(site)
+    config = session.bench.path / "sites" / site / "site_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"pilot_auth_token": token}))
+    return token
+
+
 def test_issue_pilot_token_lives_for_one_year(tmp_path: Path) -> None:
     session = Session(_bench(tmp_path))
-    claims = session.verify_token(session.issue_pilot_token("a.com"))
+    claims = session.verify_token(_site_with_pilot_token(session))
 
     assert claims["exp"] - claims["iat"] == 365 * 24 * 3600
+
+
+def test_pilot_token_is_accepted_only_while_it_is_the_sites_token(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    session = Session(_bench(tmp_path))
+    _site_with_pilot_token(session)
+    # Tokens minted in the same second are identical, so mint the other one earlier.
+    with patch("admin.backend.internal.session.time.time", return_value=time.time() - 60):
+        other = session.issue_pilot_token("a.com")
+
+    assert session.verify_token(other) is None
 
 
 def test_revoke_token_rejects_a_site_token_until_expiry(tmp_path: Path) -> None:
@@ -150,15 +185,26 @@ def test_active_jtis_tracks_issued_and_drops_revoked(tmp_path: Path) -> None:
     assert set(session.active_jtis()) == {jti_b}
 
 
-def test_verify_registers_unseen_valid_jti(tmp_path: Path) -> None:
+def test_verify_rejects_a_validly_signed_token_with_an_unknown_jti(tmp_path: Path) -> None:
     session = Session(_bench(tmp_path))
     token, jti = session.issue_session_token()
-    # Simulate the tracker not knowing this jti yet (e.g. issued by another worker).
     (session.bench.path / ActiveTokens.FILENAME).unlink()
+
+    assert session.verify_token(token) is None
     assert jti not in ActiveTokens(session.bench)
 
-    assert session.verify_token(token) is not None
-    assert jti in ActiveTokens(session.bench)
+
+@pytest.mark.parametrize("claims", [{"scope": "bench"}, {"scope": "site", "site": "a.com"}])
+def test_verify_rejects_a_validly_signed_token_this_bench_did_not_issue(tmp_path: Path, claims: dict) -> None:
+    from pilot.internal import hs256_jwt
+
+    session = Session(_bench(tmp_path))
+    _site_with_pilot_token(session)
+    forged = hs256_jwt.encode(
+        {"sub": "admin", "exp": int(time.time()) + 300, **claims}, session.ensure_jwt_secret()
+    )
+
+    assert session.verify_token(forged) is None
 
 
 def test_expired_jtis_are_purged_from_disk_on_read(tmp_path: Path) -> None:

@@ -374,26 +374,21 @@ class ProcessDefinitionBuilder:
         )
 
     def admin_definition(self) -> ProcessDefinition:
-        """The Admin process."""
+        """The Admin process: the bench's Pilot daemon, serving its Admin and running its task worker."""
         from pilot.core.server import Server
 
         root = Server().root
-        admin = AdminEnvManager(root)
         return ProcessDefinition(
             name="admin",
             argv=[
-                str(admin.gunicorn),
-                "-c",
-                str(self.bench.config_path / "admin-gunicorn.conf.py"),
-                "admin.backend.wsgi:application",
+                str(AdminEnvManager(root).python),
+                "-m",
+                "pilot.core.server.daemon",
+                "--bench-root",
+                str(self.bench.path),
             ],
             log_file=self.bench.logs_path / "admin.log",
-            env={
-                **self.python_env(),
-                "BENCH_ADMIN_ROOT": str(self.bench.path),
-                "PYTHONPATH": str(root),
-                "MALLOC_ARENA_MAX": "2",
-            },
+            env={**self.python_env(), "PYTHONPATH": str(root), "MALLOC_ARENA_MAX": "2"},
             working_dir=root,
         )
 

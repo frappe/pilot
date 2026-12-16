@@ -187,6 +187,12 @@ const killDuration = computed(() => {
   return seconds === null || seconds === undefined ? '' : formatSeconds(seconds)
 })
 
+const killMeta = computed(() =>
+  [killTarget.value?.user, killTarget.value?.database].filter(Boolean).join(' · '),
+)
+
+const killStatus = computed(() => [killTarget.value?.command, killDuration.value].filter(Boolean).join(' · '))
+
 const killQuery = computed(() => formatSql(killTarget.value?.query || ''))
 
 const pendingFiles = computed(() =>
@@ -760,21 +766,17 @@ onMounted(load)
             Connection {{ killTarget?.id }}
           </span>
 
-          <span v-if="killTarget?.database" class="truncate font-mono text-xs text-ink-gray-5">
-            {{ killTarget.database }}
-          </span>
+          <span v-if="killMeta" class="truncate font-mono text-xs text-ink-gray-5">{{ killMeta }}</span>
 
           <span v-else class="truncate text-sm text-ink-gray-5">Lock blocker</span>
         </div>
 
-        <span v-if="killDuration" class="shrink-0 text-sm tabular-nums text-ink-gray-7">
-          {{ killDuration }}
-        </span>
+        <span v-if="killStatus" class="shrink-0 text-sm tabular-nums text-ink-gray-7">{{ killStatus }}</span>
       </div>
 
       <p class="text-p-sm text-ink-gray-6">Rolls back its open transaction.</p>
 
-      <SqlCodeBlock v-if="killQuery" :code="killQuery" />
+      <SqlCodeBlock v-if="killQuery" :code="killQuery" :copyable="false" />
 
       <ErrorMessage v-if="killError" :message="killError" />
     </div>
