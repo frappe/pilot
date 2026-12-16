@@ -229,6 +229,7 @@ ensure_homebrew() {
 # Bare images ship almost nothing: the tools this script and Pilot both need
 # before first use, plus the build deps for the admin venv and frappe wheels,
 # and shared libraries for Frappe v16+ headless Chromium PDF generator.
+# Fonts give PDFs metric-compatible Arial and Times and most non-Latin scripts.
 # cron runs scheduled backups; Frappe's restore runs `file` to tell a gzipped dump apart.
 bootstrap_packages() {
     case "$DISTRO" in
@@ -240,28 +241,30 @@ bootstrap_packages() {
             else
                 # Headless browsers for E2E; backend CI jobs bring their own or none.
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep \
-                    libnss3 libatk1.0-0 libatk-bridge2.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
+                    libnss3 libatk1.0-0 libatk-bridge2.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libxkbcommon0 \
+                    fontconfig fonts-liberation fonts-noto-core
             fi ;;
         ubuntu)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep
             else
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep \
-                    libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64
+                    libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libxkbcommon0 \
+                    fontconfig fonts-liberation fonts-noto-core
             fi ;;
         fedora)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo shadow-utils python3 python3-devel gcc gcc-c++ make tzdata cronie file ripgrep
             else
                 printf '%s\n' git curl bash sudo shadow-utils python3 python3-devel gcc gcc-c++ make tzdata cronie file ripgrep \
-                    nss atk at-spi2-atk libXcomposite libXdamage libXfixes libXrandr mesa-libgbm alsa-lib
+                    nss atk at-spi2-atk libXcomposite libXdamage libXfixes libXrandr mesa-libgbm alsa-lib libxkbcommon
             fi ;;
         arch)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo python base-devel tzdata cronie file ripgrep
             else
                 printf '%s\n' git curl bash sudo python base-devel tzdata cronie file ripgrep \
-                    nss atk at-spi2-atk libxcomposite libxdamage libxfixes libxrandr mesa alsa-lib
+                    nss atk at-spi2-atk libxcomposite libxdamage libxfixes libxrandr mesa alsa-lib libxkbcommon
             fi ;;
     esac
 }
