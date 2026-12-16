@@ -28,11 +28,10 @@ def complete_dev_wizard(
     page.get_by_placeholder("Password").fill(admin_password)
     page.get_by_role("button", name="Continue").click()
     # The wizard mounts in a 'loading' state, then resolves to the first step.
-    expect(page.get_by_text("Step 1 of", exact=False)).to_be_visible(timeout=30_000)
+    expect(page.get_by_text("Choose the country for this bench")).to_be_visible(timeout=30_000)
     # Keep the default country (the server's, else India).
-    expect(page.get_by_text("Choose the country for this bench")).to_be_visible()
     page.get_by_role("button", name="Next").click()
-    _choose_select(page, "Database engine", "PostgreSQL" if db_type == "postgres" else "MariaDB")
+    _choose_select(page, "Engine", "PostgreSQL" if db_type == "postgres" else "MariaDB")
     # "Use existing database" / "Create new database" need no input here - only
     # "Connect to external database" shows host/user/password fields.
     page.get_by_role("button", name="Next").click()
@@ -45,14 +44,14 @@ def complete_dev_wizard(
 
     page.get_by_role("button", name="Set up bench").click()
     # pilot init clones the framework and builds the venv; this is the long pole.
-    expect(page.get_by_text("Setting up your bench")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Setting up your bench")).to_be_visible(timeout=60_000)
 
-    # The wizard resolves to exactly one terminal state: success ("Your bench is
-    # ready.") or failure (Setup.vue's failWith() sets an error and shows a "Back
-    # to configuration" button). Wait for whichever appears first, so a failed
+    # The wizard resolves to exactly one terminal state: success or failure
+    # (Setup.vue's failWith() sets an error and shows a "Back to configuration"
+    # button). Wait for whichever appears first, so a failed
     # setup fails the test immediately instead of hanging until the success
     # locator times out 45 minutes later.
-    ready = page.get_by_text("Your bench is ready.")
+    ready = page.get_by_role("heading", name="Your bench is ready")
     failed = page.get_by_role("button", name="Back to configuration")
     expect(ready.or_(failed).filter(visible=True).first).to_be_visible(timeout=SETUP_TIMEOUT_MS)
 

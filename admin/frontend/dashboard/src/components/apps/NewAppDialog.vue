@@ -98,6 +98,7 @@ const submit = async () => {
         label="App name"
         v-model="name"
         placeholder="people_ops"
+        :description="appName && appName !== name.trim() ? `Will be created as ${appName}.` : ''"
         pattern="[A-Za-z][A-Za-z0-9_ -]*"
         required
       />
@@ -111,25 +112,19 @@ const submit = async () => {
         required
       />
 
-      <div class="flex gap-2">
-        <TextInput label="Publisher" v-model="publisher" class="flex-1" required />
-        <TextInput label="Email" type="email" v-model="email" class="flex-1" required />
-      </div>
-
-      <div class="flex gap-2">
-        <Select side="bottom" label="License" v-model="license" :options="licenseOptions" class="flex-1" />
-        <TextInput label="Initial branch" v-model="branch" class="flex-1" />
+      <div class="grid grid-cols-2 gap-4">
+        <TextInput label="Publisher" v-model="publisher" required />
+        <TextInput label="Email" type="email" v-model="email" required />
+        <Select side="bottom" label="License" v-model="license" :options="licenseOptions" />
+        <TextInput label="Initial branch" v-model="branch" />
       </div>
 
       <Checkbox v-model="githubWorkflow" label="Add a GitHub Actions unittest workflow" />
 
       <ErrorMessage v-if="error" :message="error" />
 
-      <p v-else-if="appName && appName !== name.trim()" class="text-ink-gray-5 text-sm">
-        Will be created as {{ appName }}
-      </p>
       <div class="flex justify-end gap-2 mt-2">
-        <Button @click="open = false">Cancel</Button>
+        <Button variant="subtle" @click="open = false">Cancel</Button>
         <Button type="submit" variant="solid" :loading="loading">Create app</Button>
       </div>
     </form>

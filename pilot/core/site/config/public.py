@@ -30,6 +30,7 @@ class PublicConfig:
             "installed_apps",
             "pilot_auth_token",
             "pilot_endpoint",
+            "retiring_db_user",
             "route",
             "ssl",
         }

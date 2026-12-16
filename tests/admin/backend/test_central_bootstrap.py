@@ -20,13 +20,16 @@ from pilot.exceptions import ConfigError, DatabaseError
 from pilot.integrations.central import CentralClientError
 from tests.admin.backend.test_jwks import _jwks_document
 from tests.pilot.integrations.test_central_client import _bench
-from tests.pilot.integrations.test_central_metadata import _ATTRIBUTE
+from tests.pilot.integrations.test_central_metadata import _ATTRIBUTE, _site_config
 
 
 @pytest.fixture(autouse=True)
 def mariadb_manager():
     """Keep the boot run from restarting a real MariaDB on the machine running the tests."""
-    with patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class:
+    with (
+        patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
+        patch("pilot.integrations.central.metadata.retire_image_database_users_later"),
+    ):
         yield manager_class
 
 
@@ -208,9 +211,9 @@ def test_the_watcher_stops_as_soon_as_the_credential_lands(tmp_path: Path) -> No
     assert slept == []
 
 
-def test_an_unrelated_validation_problem_does_not_stop_bootstrap(tmp_path: Path) -> None:
-    """Only central.enabled decides this, so a config that is invalid elsewhere
-    must not be what leaves a Central-managed host unconfigured forever."""
+def test_an_invalid_config_keeps_the_host_awaiting_bootstrap(tmp_path: Path) -> None:
+    """The watch starts on an invalid config, but bootstrap waits for a fix: the
+    admin tokens it issues need a config that validates."""
     bench_root = _awaiting_host(tmp_path)
     # An admin domain that is not a hostname: the file parses, validation fails.
     toml_path = bench_root / "bench.toml"
@@ -226,11 +229,10 @@ def test_an_unrelated_validation_problem_does_not_stop_bootstrap(tmp_path: Path)
         assert install_central_bootstrap_watcher(Flask(__name__), bench_root) is not None
     install.assert_called_once()
 
-    # Starting the watch is not enough: the check itself has to survive the same
-    # config, or the thread dies and the host is never bootstrapped.
+    # The check survives the config, so the thread keeps retrying until it is fixed.
     with _staged(json.dumps(_ATTRIBUTE)):
-        assert CentralBootstrapWatcher(bench_root).check_once() is True
-    assert CommonConfig.read(bench_root.parent).central.bootstrapped is True
+        assert CentralBootstrapWatcher(bench_root).check_once() is False
+    assert CommonConfig.read(bench_root.parent).central.bootstrapped is False
 
 
 def test_an_unexpected_failure_keeps_the_watch_alive(tmp_path: Path) -> None:
@@ -288,6 +290,20 @@ def test_boot_run_leaves_mariadb_alone_once_bootstrapped(tmp_path: Path, mariadb
         main()
 
     mariadb_manager.return_value.tune_to_host.assert_not_called()
+
+
+def test_boot_run_drops_a_database_user_an_earlier_boot_left_retiring(
+    tmp_path: Path, mariadb_manager
+) -> None:
+    bench = _bench(tmp_path)
+    retiring = {"db_user": "_site_1a2b", "retiring_db_user": "_site"}
+    config = _site_config(bench, "site.local", retiring)
+
+    with _staged(None), patch("sys.argv", ["central_bootstrap", "--bench-root", str(bench.path)]):
+        main()
+
+    mariadb_manager.return_value.drop_user.assert_called_once_with("_site")
+    assert "retiring_db_user" not in json.loads(config.read_text())
 
 
 @pytest.mark.parametrize(

@@ -78,7 +78,7 @@ const COMMAND_LABELS: Record<string, string> = {
 export const TASK_TYPES = [
   {
     value: 'sites',
-    icon: 'lucide-pilot-site',
+    icon: 'lucide-globe',
     label: 'Sites',
     commands: [
       'new-site',
@@ -311,7 +311,7 @@ export const taskInputs = (task: ScopedTask) => {
 
     inputs.push({
       label: count === 1 ? 'Site' : 'Sites',
-      icon: 'lucide-pilot-site',
+      icon: 'lucide-globe',
       value: count === 1 ? String(args.sites[0]) : `${count} sites`,
     })
   }

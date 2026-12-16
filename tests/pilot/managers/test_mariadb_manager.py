@@ -1127,6 +1127,7 @@ def test_run_sql_as_superuser_no_sudo() -> None:
     cmd = run.call_args[0][0]
     assert "sudo" not in cmd
     assert cmd[0] == "mariadb"
+    assert run.call_args.kwargs["timeout"] == m.admin_sql_timeout
 
 
 def test_is_reachable_on_macos_ignores_local_socket_path() -> None:
@@ -1569,3 +1570,75 @@ def test_sites_reach_pilots_server_on_the_loopback_address(existing: bool, is_ma
     manager = MariaDBManager(MariaDBConfig(host="db.example.com", existing=existing))
     with patch.object(HostPlatform, "is_macos", new_callable=PropertyMock, return_value=is_macos):
         assert manager.site_host == host
+
+
+def test_rotate_root_password_saves_the_password_before_setting_it(tmp_path) -> None:
+    from contextlib import nullcontext
+
+    from pilot.config.common import CommonConfig
+
+    CommonConfig(mariadb=MariaDBConfig(root_password="image")).write(tmp_path)
+    m = _manager("image")
+    saved_when_set = []
+
+    def secure_installation() -> None:
+        saved_when_set.append(CommonConfig.read(tmp_path).mariadb.root_password)
+
+    with (
+        patch.object(m, "database_action_lock", nullcontext),
+        patch.object(m, "secure_installation", side_effect=secure_installation),
+    ):
+        m.rotate_root_password(tmp_path)
+
+    assert m.config.root_password not in ("", "image")
+    assert saved_when_set == [m.config.root_password]
+
+
+def _connection(hosts: list[tuple[str]]) -> MagicMock:
+    connection = MagicMock()
+    connection.cursor.return_value.__enter__.return_value.fetchall.return_value = hosts
+    return connection
+
+
+def test_a_site_user_is_created_on_every_host_of_the_user_it_replaces() -> None:
+    m = _manager()
+    connection = _connection([("%",), ("localhost",)])
+
+    with patch.object(m, "connect", return_value=connection):
+        m.create_site_user("_site_1a2b", "new", "_site", like="_site")
+
+    cursor = connection.cursor.return_value.__enter__.return_value
+    assert cursor.execute.call_args_list[1:] == [
+        call("CREATE USER %s@%s IDENTIFIED BY %s", ("_site_1a2b", "%", "new")),
+        call("GRANT ALL PRIVILEGES ON `_site`.* TO %s@%s", ("_site_1a2b", "%")),
+        call("CREATE USER %s@%s IDENTIFIED BY %s", ("_site_1a2b", "localhost", "new")),
+        call("GRANT ALL PRIVILEGES ON `_site`.* TO %s@%s", ("_site_1a2b", "localhost")),
+    ]
+    connection.close.assert_called_once()
+
+
+def test_a_site_user_is_not_created_like_an_unknown_user() -> None:
+    m = _manager()
+    connection = _connection([])
+
+    with (
+        patch.object(m, "connect", return_value=connection),
+        pytest.raises(DatabaseError, match="does not exist"),
+    ):
+        m.create_site_user("_site_1a2b", "new", "_site", like="_gone")
+
+    connection.close.assert_called_once()
+
+
+def test_dropping_a_user_drops_it_on_every_host() -> None:
+    m = _manager()
+    connection = _connection([("%",), ("localhost",)])
+
+    with patch.object(m, "connect", return_value=connection):
+        m.drop_user("_site")
+
+    cursor = connection.cursor.return_value.__enter__.return_value
+    assert cursor.execute.call_args_list[1:] == [
+        call("DROP USER IF EXISTS %s@%s", ("_site", "%")),
+        call("DROP USER IF EXISTS %s@%s", ("_site", "localhost")),
+    ]

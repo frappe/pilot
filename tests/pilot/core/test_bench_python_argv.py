@@ -88,6 +88,7 @@ def test_setting_the_admin_password_runs_the_bench_python_with_its_safe_argv(tmp
 
     assert run_command.call_args.args[0][:2] == [str(bench.python), "-P"]
     assert run_command.call_args.kwargs["cwd"] == bench.sites_path
+    assert run_command.call_args.kwargs["timeout"] == 120
 
 
 def _sandboxed_bench(tmp_path: Path) -> Bench:
