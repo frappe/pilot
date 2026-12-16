@@ -144,7 +144,6 @@ def apply_central_config(
 
     from pilot.config.common import CommonConfig
     from pilot.core.bench import Bench
-    from pilot.core.site.commands import SiteCommands
     from pilot.internal.atomic_file import exclusive_file_lock
 
     # The boot unit and every Admin watcher race to here. Only the first may change
@@ -162,8 +161,6 @@ def apply_central_config(
         issue_missing_admin_tokens(configured)
         rotate_image_passwords(configured)
         for site in configured.sites():
-            # Just in case however frappe now signs with secret instead.
-            SiteCommands(site).rotate_encryption_key()
             # Frappe signs links with `secret`, falling back to the encryption key.
             site.config_file.set_values({"secret": secrets.token_urlsafe(32)})
 

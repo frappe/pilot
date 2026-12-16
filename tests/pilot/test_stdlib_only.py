@@ -28,7 +28,6 @@ ADMIN_VENV_IMPORTS = {
 BENCH_PYTHON_IMPORTS = {
     "pilot/core/site/console/jedi_helper.py": {"jedi"},
     "pilot/core/database/bench_query.py": {"pymysql", "psycopg2", "psycopg"},
-    "pilot/core/site/frappe_scripts/rotate_encryption_key.py": {"frappe", "cryptography"},
     "pilot/core/site/frappe_scripts/set_admin_password.py": {"frappe"},
 }
 NON_CLI_IMPORTS = {**ADMIN_VENV_IMPORTS, **BENCH_PYTHON_IMPORTS}

@@ -39,11 +39,6 @@ class SiteCommands:
             raise BenchError("Site Administrator password must not be empty.")
         self.run_frappe_script("set_admin_password", {"password": password}, redactions=[password])
 
-    def rotate_encryption_key(self) -> None:
-        """Give the site a new encryption key and re-encrypt its stored secrets with it.
-        Signed links made with the old key stop working."""
-        self.run_frappe_script("rotate_encryption_key", {})
-
     def create(self, db_type: str | None = None) -> None:
         """Create the site with bench new-site."""
         if (
