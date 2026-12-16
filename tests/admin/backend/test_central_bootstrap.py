@@ -20,13 +20,16 @@ from pilot.exceptions import ConfigError, DatabaseError
 from pilot.integrations.central import CentralClientError
 from tests.admin.backend.test_jwks import _jwks_document
 from tests.pilot.integrations.test_central_client import _bench
-from tests.pilot.integrations.test_central_metadata import _ATTRIBUTE
+from tests.pilot.integrations.test_central_metadata import _ATTRIBUTE, _site_config
 
 
 @pytest.fixture(autouse=True)
 def mariadb_manager():
     """Keep the boot run from restarting a real MariaDB on the machine running the tests."""
-    with patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class:
+    with (
+        patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
+        patch("pilot.integrations.central.metadata.retire_image_database_users_later"),
+    ):
         yield manager_class
 
 
@@ -287,6 +290,20 @@ def test_boot_run_leaves_mariadb_alone_once_bootstrapped(tmp_path: Path, mariadb
         main()
 
     mariadb_manager.return_value.tune_to_host.assert_not_called()
+
+
+def test_boot_run_drops_a_database_user_an_earlier_boot_left_retiring(
+    tmp_path: Path, mariadb_manager
+) -> None:
+    bench = _bench(tmp_path)
+    retiring = {"db_user": "_site_1a2b", "retiring_db_user": "_site"}
+    config = _site_config(bench, "site.local", retiring)
+
+    with _staged(None), patch("sys.argv", ["central_bootstrap", "--bench-root", str(bench.path)]):
+        main()
+
+    mariadb_manager.return_value.drop_user.assert_called_once_with("_site")
+    assert "retiring_db_user" not in json.loads(config.read_text())
 
 
 @pytest.mark.parametrize(

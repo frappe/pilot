@@ -31,7 +31,10 @@ def mariadb_manager():
     with (
         patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
         patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True),
-        patch("pilot.core.bench.Bench.reload_workers", autospec=True),
+        patch(
+            "pilot.integrations.central.metadata.retire_image_database_users_later",
+            autospec=True,
+        ),
     ):
         yield manager_class
 
@@ -233,19 +236,8 @@ def test_apply_gives_the_host_its_own_database_root_password(tmp_path: Path, mar
     mariadb_manager.return_value.rotate_root_password.assert_called_once_with(bench.path.parent)
 
 
-def test_apply_reloads_the_web_workers_so_they_read_the_new_database_passwords(tmp_path: Path) -> None:
-    from pilot.core.bench import Bench
-
-    bench = _awaiting_bench(tmp_path)
-
-    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
-
-    Bench.reload_workers.assert_called_once_with(ANY, web_only=True)
-
-
 def test_apply_leaves_an_existing_database_server_alone(tmp_path: Path, mariadb_manager) -> None:
     from pilot.config.common import CommonConfig
-    from pilot.core.bench import Bench
 
     bench = _awaiting_bench(tmp_path)
     with CommonConfig.open(bench.path.parent) as common:
@@ -255,7 +247,6 @@ def test_apply_leaves_an_existing_database_server_alone(tmp_path: Path, mariadb_
 
     mariadb_manager.assert_not_called()
     assert CommonConfig.read(bench.path.parent).mariadb.root_password == "root"
-    Bench.reload_workers.assert_not_called()
 
 
 def test_apply_gives_the_host_its_own_pilot_admin_password(tmp_path: Path) -> None:
@@ -274,6 +265,7 @@ def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
     tmp_path: Path, mariadb_manager
 ) -> None:
     from pilot.core.site.commands import SiteCommands
+    from pilot.integrations.central import metadata
 
     bench = _awaiting_bench(tmp_path)
     configs = {
@@ -286,11 +278,15 @@ def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
     calls = SiteCommands.set_admin_password.call_args_list
     assert sorted(call.args[0].site.config.name for call in calls) == ["a.local", "b.local"]
     assert len({call.args[1] for call in calls}) == 2
-    saved = {name: json.loads(path.read_text())["db_password"] for name, path in configs.items()}
-    assert mariadb_manager.return_value.set_user_password.call_args_list == [
-        call(f"_{name.split('.')[0]}", saved[name]) for name in ("a.local", "b.local")
+    saved = {name: json.loads(path.read_text()) for name, path in configs.items()}
+    assert mariadb_manager.return_value.create_site_user.call_args_list == [
+        call(saved[name]["db_user"], saved[name]["db_password"], f"_{name[0]}", like=f"_{name[0]}")
+        for name in ("a.local", "b.local")
     ]
-    assert "image" not in saved.values()
+    assert all(config["retiring_db_user"] == config["db_name"] for config in saved.values())
+    mariadb_manager.return_value.drop_user.assert_not_called()
+    metadata.retire_image_database_users_later.assert_called_once_with(ANY)
+    assert "image" not in {config["db_password"] for config in saved.values()}
 
 
 def test_apply_gives_each_site_its_own_link_signing_secret(tmp_path: Path) -> None:
