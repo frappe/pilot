@@ -1600,22 +1600,24 @@ def _connection(hosts: list[tuple[str]]) -> MagicMock:
     return connection
 
 
-def test_set_user_password_changes_the_user_on_every_host() -> None:
+def test_a_site_user_is_created_on_every_host_of_the_user_it_replaces() -> None:
     m = _manager()
     connection = _connection([("%",), ("localhost",)])
 
     with patch.object(m, "connect", return_value=connection):
-        m.set_user_password("_site", "new")
+        m.create_site_user("_site_1a2b", "new", "_site", like="_site")
 
     cursor = connection.cursor.return_value.__enter__.return_value
     assert cursor.execute.call_args_list[1:] == [
-        call("ALTER USER %s@%s IDENTIFIED BY %s", ("_site", "%", "new")),
-        call("ALTER USER %s@%s IDENTIFIED BY %s", ("_site", "localhost", "new")),
+        call("CREATE USER %s@%s IDENTIFIED BY %s", ("_site_1a2b", "%", "new")),
+        call("GRANT ALL PRIVILEGES ON `_site`.* TO %s@%s", ("_site_1a2b", "%")),
+        call("CREATE USER %s@%s IDENTIFIED BY %s", ("_site_1a2b", "localhost", "new")),
+        call("GRANT ALL PRIVILEGES ON `_site`.* TO %s@%s", ("_site_1a2b", "localhost")),
     ]
     connection.close.assert_called_once()
 
 
-def test_set_user_password_refuses_an_unknown_user() -> None:
+def test_a_site_user_is_not_created_like_an_unknown_user() -> None:
     m = _manager()
     connection = _connection([])
 
@@ -1623,6 +1625,20 @@ def test_set_user_password_refuses_an_unknown_user() -> None:
         patch.object(m, "connect", return_value=connection),
         pytest.raises(DatabaseError, match="does not exist"),
     ):
-        m.set_user_password("_gone", "new")
+        m.create_site_user("_site_1a2b", "new", "_site", like="_gone")
 
     connection.close.assert_called_once()
+
+
+def test_dropping_a_user_drops_it_on_every_host() -> None:
+    m = _manager()
+    connection = _connection([("%",), ("localhost",)])
+
+    with patch.object(m, "connect", return_value=connection):
+        m.drop_user("_site")
+
+    cursor = connection.cursor.return_value.__enter__.return_value
+    assert cursor.execute.call_args_list[1:] == [
+        call("DROP USER IF EXISTS %s@%s", ("_site", "%")),
+        call("DROP USER IF EXISTS %s@%s", ("_site", "localhost")),
+    ]

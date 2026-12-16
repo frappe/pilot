@@ -18,7 +18,10 @@ from tests.pilot.integrations.test_central_metadata import _awaiting_bench
 @pytest.fixture(autouse=True)
 def mariadb_manager():
     """Keep the patch from changing a real MariaDB on the machine running the tests."""
-    with patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class:
+    with (
+        patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
+        patch("pilot.integrations.central.metadata.retire_image_database_users_later"),
+    ):
         yield manager_class
 
 
@@ -44,6 +47,7 @@ def _image_site(bench) -> tuple[str, Path]:
 
 def test_a_central_bench_gets_its_own_secrets_once(tmp_path: Path, site_passwords, mariadb_manager) -> None:
     from admin.backend.internal.session import Session
+    from pilot.integrations.central import metadata
 
     bench = _awaiting_bench(tmp_path)
     with BenchConfig.open(bench.path) as config:
@@ -59,7 +63,9 @@ def test_a_central_bench_gets_its_own_secrets_once(tmp_path: Path, site_password
     assert Session(rotated).verify_token(image_token) is None
     assert Session(rotated).verify_token(token)["site"] == "site.local"
     mariadb_manager.return_value.rotate_root_password.assert_called_once_with(bench.path.parent)
-    mariadb_manager.return_value.set_user_password.assert_called_once()
+    mariadb_manager.return_value.create_site_user.assert_called_once()
+    assert json.loads(site_config.read_text())["retiring_db_user"] == "_site"
+    metadata.retire_image_database_users_later.assert_called_once()
     assert not rotated.config.admin.verify_password("image-password")
     site_passwords.assert_called_once()
     assert is_applied(bench.path, PATCH_NAME)
