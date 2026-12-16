@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 
@@ -31,6 +31,10 @@ def mariadb_manager():
     with (
         patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
         patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True),
+        patch(
+            "pilot.integrations.central.metadata.retire_image_database_users_later",
+            autospec=True,
+        ),
     ):
         yield manager_class
 
@@ -261,6 +265,7 @@ def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
     tmp_path: Path, mariadb_manager
 ) -> None:
     from pilot.core.site.commands import SiteCommands
+    from pilot.integrations.central import metadata
 
     bench = _awaiting_bench(tmp_path)
     configs = {
@@ -273,11 +278,25 @@ def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
     calls = SiteCommands.set_admin_password.call_args_list
     assert sorted(call.args[0].site.config.name for call in calls) == ["a.local", "b.local"]
     assert len({call.args[1] for call in calls}) == 2
-    saved = {name: json.loads(path.read_text())["db_password"] for name, path in configs.items()}
-    assert mariadb_manager.return_value.set_user_password.call_args_list == [
-        call(f"_{name.split('.')[0]}", saved[name]) for name in ("a.local", "b.local")
+    saved = {name: json.loads(path.read_text()) for name, path in configs.items()}
+    assert mariadb_manager.return_value.create_site_user.call_args_list == [
+        call(saved[name]["db_user"], saved[name]["db_password"], f"_{name[0]}", like=f"_{name[0]}")
+        for name in ("a.local", "b.local")
     ]
-    assert "image" not in saved.values()
+    assert all(config["retiring_db_user"] == config["db_name"] for config in saved.values())
+    mariadb_manager.return_value.drop_user.assert_not_called()
+    metadata.retire_image_database_users_later.assert_called_once_with(ANY)
+    assert "image" not in {config["db_password"] for config in saved.values()}
+
+
+def test_apply_gives_each_site_its_own_link_signing_secret(tmp_path: Path) -> None:
+    bench = _awaiting_bench(tmp_path)
+    configs = [_site_config(bench, name, {"pilot_auth_token": "kept"}) for name in ("a.local", "b.local")]
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    secrets_set = [json.loads(path.read_text())["secret"] for path in configs]
+    assert all(secrets_set) and len(set(secrets_set)) == 2
 
 
 def test_only_the_first_of_racing_bootstraps_changes_credentials(tmp_path: Path) -> None:

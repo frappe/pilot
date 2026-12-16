@@ -236,21 +236,39 @@ class Site:
         if "database" in parts:
             self.bench.processes.apply()
 
-    def rotate_database_password(self) -> None:
-        """Give the site's MariaDB user a new random password and save it in site_config.json.
-        When the save fails, the user gets its old password back, so the site can still connect."""
+    def rotate_database_user(self) -> None:
+        """Move the site to a new MariaDB user with a random password. The old user keeps working,
+        named in retiring_db_user, so web workers that cached the old config still connect, until
+        retire_database_user drops it. A site still retiring a user already has one of its own."""
         from pilot.managers.database.mariadb import MariaDBManager
 
-        manager = MariaDBManager(self.bench.config.mariadb)
         config = self.config_file.read()
-        user, old_password = config.get("db_user") or config["db_name"], config["db_password"]
-        password = secrets.token_hex(16)
-        manager.set_user_password(user, password)
+        if config.get("retiring_db_user"):
+            return
+        manager = MariaDBManager(self.bench.config.mariadb)
+        old_user = config.get("db_user") or config["db_name"]
+        user, password = f"{config['db_name']}_{secrets.token_hex(4)}", secrets.token_hex(16)
+        manager.create_site_user(user, password, config["db_name"], like=old_user)
         try:
-            self.config_file.set_values({"db_password": password})
+            self.config_file.set_values(
+                {"db_user": user, "db_password": password, "retiring_db_user": old_user}
+            )
         except BaseException:
-            manager.set_user_password(user, old_password)
+            manager.drop_user(user)
             raise
+
+    def retire_database_user(self) -> None:
+        """Drop the user rotate_database_user replaced. Call it once no worker can still be using it."""
+        from pilot.managers.database.mariadb import MariaDBManager
+
+        config = self.config_file.read()
+        user = config.get("retiring_db_user")
+        if not user:
+            return
+        if user != (config.get("db_user") or config["db_name"]):
+            MariaDBManager(self.bench.config.mariadb).drop_user(user)
+        with self.config_file.updating() as current:
+            current.pop("retiring_db_user", None)
 
     def reinstall(self, admin_password: str) -> None:
         """Reinstall the site with a new admin password."""
