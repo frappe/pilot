@@ -1232,17 +1232,32 @@ class MariaDBManager(UserOwnedDBManager):
             self.config.root_password = password
             self.secure_installation()
 
-    def set_user_password(self, user: str, password: str) -> None:
-        """Change a user's password on every host it connects from."""
+    def create_site_user(self, user: str, password: str, database: str, like: str) -> None:
+        """Create `user` on every host `like` connects from, with all privileges on `database`,
+        as Frappe grants its site users."""
+        connection = self.connect()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", (like,))
+                hosts = [row[0] for row in cursor.fetchall()]
+                if not hosts:
+                    raise DatabaseError(f"Database user '{like}' does not exist.")
+                for host in hosts:
+                    cursor.execute("CREATE USER %s@%s IDENTIFIED BY %s", (user, host, password))
+                    cursor.execute(
+                        f"GRANT ALL PRIVILEGES ON `{database.replace('`', '')}`.* TO %s@%s", (user, host)
+                    )
+        finally:
+            connection.close()
+
+    def drop_user(self, user: str) -> None:
+        """Drop the user on every host it connects from. Its open connections stay open."""
         connection = self.connect()
         try:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", (user,))
-                hosts = [row[0] for row in cursor.fetchall()]
-                if not hosts:
-                    raise DatabaseError(f"Database user '{user}' does not exist.")
-                for host in hosts:
-                    cursor.execute("ALTER USER %s@%s IDENTIFIED BY %s", (user, host, password))
+                for (host,) in cursor.fetchall():
+                    cursor.execute("DROP USER IF EXISTS %s@%s", (user, host))
         finally:
             connection.close()
 

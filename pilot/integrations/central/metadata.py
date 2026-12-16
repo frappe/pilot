@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 METADATA_BASE = "http://169.254.169.254/latest"
 TOKEN_TTL_SECONDS = 21600
+# Past Frappe's one-minute site config cache, with room for a request that reconnects.
+RETIRE_DATABASE_USERS_AFTER = 120
 REQUIRED_KEYS = ("central_endpoint", "central_auth_token", "jwks_url", "jwks_audience_id")
 # The cloud caps each metadata value at 1 KiB, so each config file has its own attribute.
 CONFIG_ATTRIBUTES = {
@@ -206,10 +208,37 @@ def rotate_image_passwords(bench: "Bench") -> None:
         data.setdefault("admin", {})["password"] = hash_password(secrets.token_urlsafe(24))
     for site in bench.sites():
         if owns_mariadb:
-            site.rotate_database_password()
+            site.rotate_database_user()
         SiteCommands(site).set_admin_password(secrets.token_urlsafe(24))
     if owns_mariadb:
-        bench.reload_workers(web_only=True)
+        retire_image_database_users_later(bench)
+
+
+def retire_image_database_users_later(bench: "Bench") -> None:
+    """Drop the site database users rotate_image_passwords replaced, from a transient systemd
+    timer, once Frappe web workers have dropped the site config they cache for a minute."""
+    from pilot.core.server import Server
+    from pilot.internal.command import run_command
+    from pilot.managers.environment import AdminEnvManager
+    from pilot.managers.systemd_user import systemctl_env
+
+    root = Server().root
+    run_command(
+        [
+            "systemd-run",
+            "--user",
+            "--quiet",
+            "--collect",
+            f"--on-active={RETIRE_DATABASE_USERS_AFTER}",
+            f"--working-directory={root}",
+            f"--setenv=PYTHONPATH={root}",
+            str(AdminEnvManager(root).python),
+            "-m",
+            "pilot.integrations.central.retire_database_users",
+            str(bench.path),
+        ],
+        env=systemctl_env(),
+    )
 
 
 def _mark_bootstrapped(config: "BenchConfig", credentials: dict[str, Any]) -> None:

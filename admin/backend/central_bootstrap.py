@@ -107,17 +107,21 @@ def tune_database(config: "BenchConfig") -> None:
 
 
 def main() -> None:
-    """Apply the Central credential at boot."""
+    """Apply the Central credential at boot, or drop the site database users an earlier boot replaced."""
     parser = argparse.ArgumentParser(description="Apply this host's Central credential.")
     parser.add_argument("--bench-root", required=True, type=Path, help="Path of the bench directory.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     from pilot.config import BenchConfig
+    from pilot.core.bench import Bench
 
     config = BenchConfig.read(args.bench_root, validate=False)
     if not config.central.is_awaiting_bootstrap:
         logging.info("This host is not awaiting a Central credential.")
+        # No worker survives a reboot, so a user the timer did not drop can go now.
+        for site in Bench(args.bench_root).sites():
+            site.retire_database_user()
         return
 
     tune_database(config)
