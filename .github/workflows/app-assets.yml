@@ -55,17 +55,8 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Reuse the previous Frappe dependency file list
-        if: github.event.repository.name == 'frappe'
-        uses: actions/cache@v4
-        with:
-          path: .pilot-index
-          key: pilot-node-v1-${{ github.ref_name }}-${{ hashFiles('app/package.json', 'app/yarn.lock') }}
-          restore-keys: pilot-node-v1-${{ github.ref_name }}-
-
       - name: Build
         env:
-          PILOT_NODE_INDEX: ${{ github.workspace }}/.pilot-index/files.json
           FRAPPE_BRANCH: ${{ inputs.frappe-branch }}
         run: |
           if [ -z "$FRAPPE_BRANCH" ]; then
@@ -98,7 +89,7 @@ jobs:
           fi
           gh release upload "$tag" dist/* --clobber
 
-          # Keep each commit's assets, checksum and optional dependency archives together.
+          # Keep the newest commits of each kind: two files (archive and checksum) per commit.
           # The release's own assets-<branch> tag does not make its commit a release.
           tagged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" \
             --jq '.[] | select(.name | startswith("assets-") | not) | .commit.sha' | tr '\n' ' ')

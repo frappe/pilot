@@ -1,85 +1,86 @@
-"""Prepare Frappe catalogs in CI, or install a trusted matching directory on a Pilot bench.
-
-Run from the bench root using env/bin/python. Transfer the whole output directory.
-Build on the same app revisions as the target. Install before starting the updated site.
-"""
+"""Build one app's gettext catalogs in CI and install them with its prebuilt assets."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
-from pilot.core.app.prebuilt_assets import digest
+from pilot.exceptions import BenchError
 
 
-def apps(bench: Path) -> set[str]:
-    names = set()
-    for app in (bench / "sites/apps.txt").read_text().splitlines():
-        app = app.strip()
-        if not app:
-            continue
-        if not app.isidentifier():
-            raise ValueError(f"Invalid app module {app!r}")
-        names.add(app)
-    return names
+class IncompatibleTranslations(Exception):
+    """The published translations do not match the local checkout."""
 
 
-def inputs(bench: Path, app_name: str | None = None) -> dict[str, str]:
-    result = {}
-    for app in {app_name} if app_name else apps(bench):
-        for source in (bench / "apps" / app / app / "locale").glob("*.po"):
-            if source.stem in {".", ".."}:
-                raise ValueError(f"Invalid locale {source.name!r}")
-            result[f"{source.stem}/LC_MESSAGES/{app}.mo"] = digest(source)
-    if not result:
+def digest(file: Path) -> str:
+    with file.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def inputs(app_path: Path, app: str) -> dict[str, str]:
+    if not app.isidentifier():
+        raise ValueError(f"Invalid app module {app!r}")
+    sources = {}
+    for source in (app_path / app / "locale").glob("*.po"):
+        if source.stem in {".", ".."}:
+            raise ValueError(f"Invalid locale {source.name!r}")
+        sources[f"{source.stem}/LC_MESSAGES/{app}.mo"] = digest(source)
+    return sources
+
+
+def build(bench: Path, app: str, output: Path) -> None:
+    sources = inputs(bench / "apps" / app, app)
+    if not sources:
         raise ValueError("No translation sources found")
-    return result
-
-
-def build(bench: Path, output: Path, app_name: str | None = None) -> None:
-    sources = inputs(bench, app_name)
-    compiler = bench / "apps/frappe/frappe/gettext/translate.py"
-    version = digest(compiler)
     output.mkdir(parents=True, exist_ok=False)
     os.environ["FRAPPE_BENCH_ROOT"] = str(output)
     from frappe.gettext.translate import compile_translations, get_mo_path
 
     root = output / "sites/assets/locale"
-    if get_mo_path("frappe", "de") != root / "de/LC_MESSAGES/frappe.mo":
+    if get_mo_path(app, "de") != root / f"de/LC_MESSAGES/{app}.mo":
         raise ValueError("This framework version does not support a separate output directory")
-    for app in sorted({Path(key).stem for key in sources}):
-        compile_translations(app, force=True, verbose=False)
-    if sources != inputs(bench, app_name) or version != digest(compiler):
-        raise ValueError("Sources changed during compilation")
+    compile_translations(app, force=True, verbose=False)
     manifest = {
-        "compiler": version,
+        "compiler": digest(bench / "apps/frappe/frappe/gettext/translate.py"),
         "sources": sources,
         "catalogs": {key: digest(root / key) for key in sources},
     }
-    (output / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2))
-    print(f"Built {len(sources)} catalogs")
+    (output / "manifest.json").write_text(json.dumps(manifest, sort_keys=True))
 
 
-class IncompatibleTranslations(ValueError):
-    """The app or framework changed since publication."""
+def install(bench: Path, app_path: Path, app: str, output: Path) -> None:
+    try:
+        _install(bench, app_path, app, output)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise BenchError(f"Invalid prebuilt translations for {app}: {error}") from error
 
 
-def install(bench: Path, output: Path, app_name: str | None = None) -> None:
+def _install(bench: Path, app_path: Path, app: str, output: Path) -> None:
     manifest = json.loads((output / "manifest.json").read_text())
-    sources = inputs(bench, app_name)
-    if manifest["compiler"] != digest(bench / "apps/frappe/frappe/gettext/translate.py"):
-        raise IncompatibleTranslations("Translation compiler changed, rebuild the bundle")
-    if manifest["sources"] != sources:
-        raise IncompatibleTranslations("Translation inputs changed, rebuild the bundle")
-    relative = Path("sites/assets/locale")
-    installed = {app_name} if app_name else apps(bench)
-    for file in (bench / relative).glob("*/LC_MESSAGES/*.mo"):
-        if file.stem in installed and file.relative_to(bench / relative).as_posix() not in sources:
-            raise ValueError(f"Review obsolete catalog before installing: {file}")
-    changes = changed_catalogs(bench, output, sources, manifest["catalogs"])
+    compiler = bench / "apps/frappe/frappe/gettext/translate.py"
+    if not compiler.is_file() or manifest["compiler"] != digest(compiler):
+        raise IncompatibleTranslations("Translation compiler changed")
+    sources = inputs(app_path, app)
+    if not sources or manifest["sources"] != sources:
+        raise IncompatibleTranslations("Translation sources changed")
+
+    # Validate every catalog before publishing any. Only use locally derived paths.
+    changes = []
+    for key in sources:
+        relative = Path("sites/assets/locale") / key
+        source = output / relative
+        target = bench / relative
+        expected = manifest["catalogs"][key]
+        if source.is_symlink() or digest(source) != expected:
+            raise ValueError(f"Invalid catalog {key}")
+        if not target.is_file() or digest(target) != expected:
+            changes.append((source, target))
+
     for source, target in changes:
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=target.parent) as stage:
@@ -90,18 +91,5 @@ def install(bench: Path, output: Path, app_name: str | None = None) -> None:
     print(f"Installed {len(changes)} of {len(sources)} catalogs")
 
 
-def changed_catalogs(
-    bench: Path, output: Path, sources: dict[str, str], catalogs: dict[str, str]
-) -> list[tuple[Path, Path]]:
-    relative = Path("sites/assets/locale")
-    # Validate all catalogs before publishing any of them. Use only locally derived paths.
-    changes = []
-    for key in sources:
-        source = output / relative / key
-        target = bench / relative / key
-        expected = catalogs[key]
-        if source.is_symlink() or digest(source) != expected:
-            raise ValueError(f"Invalid catalog {key}")
-        if not target.is_file() or digest(target) != expected:
-            changes.append((source, target))
-    return changes
+if __name__ == "__main__":
+    build(Path.cwd(), sys.argv[1], Path(sys.argv[2]).resolve())

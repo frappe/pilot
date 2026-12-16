@@ -7,10 +7,10 @@ import shutil
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pilot.core.app import translation_assets
 from pilot.exceptions import BenchError
 
 if TYPE_CHECKING:
@@ -23,11 +23,6 @@ PAGE_ISLAND_DIR = Path("frappe/public/dist/page-island")
 PAGE_ISLAND_URL = "/assets/frappe/dist/page-island/"
 # Newer Frappe (frappe/frappe#49270) has each app build its own here, so the app's archive carries them.
 APP_PAGE_ISLAND_DIR = Path("public/dist/island/pages")
-
-
-def digest(file: Path) -> str:
-    with file.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _asset_tables(app: App) -> list[dict]:
@@ -75,8 +70,6 @@ class PrebuiltAssets:
         self.asset_maps: dict[str, dict[str, str]] | None = None
         self.has_page_islands = False
         self.has_studio_apps = False
-        self.node: dict | None = None
-        self.ensure_dependencies: Callable[[], None] = lambda: None
 
     def install(self) -> bool:
         """Swap in the assets built for HEAD. False when none are published or the download
@@ -103,49 +96,12 @@ class PrebuiltAssets:
                 return False
             if digest != expected:
                 raise BenchError(f"Prebuilt assets for {name} do not match their checksum.")
-            from pilot.core.app.translation_assets import IncompatibleTranslations
-
             try:
                 self._swap_in(archive, Path(work) / "files", commit)
-            except IncompatibleTranslations as error:
+            except translation_assets.IncompatibleTranslations as error:
                 print(f"  Building from source: {error}")
                 return False
         return True
-
-    def install_node_dependencies(self) -> bool:
-        """Only fetch the separate archive when the target needs this exact install."""
-        from pilot.core.app import prebuilt_node
-
-        path = self.app.path
-        if not self.node or self.app.module_name != "frappe" or (path / "node_modules").is_symlink():
-            return False
-        key = prebuilt_node.fingerprint(path)
-        if not key or key != self.node.get("key"):
-            return False
-        if (
-            self.node.get("delta")
-            and (path / "node_modules/.yarn-integrity").is_file()
-            and self._fetch_dependencies(self.node, delta=True)
-        ):
-            return True
-        return self._fetch_dependencies(self.node, delta=False)
-
-    def _fetch_dependencies(self, metadata: dict, *, delta: bool) -> bool:
-        from pilot.core.app import prebuilt_node
-
-        path = self.app.path
-        kind = "delta" if delta else "node"
-        name = f"frappe-{kind}-{self.app.installed_hash}.tar.gz"
-        with tempfile.TemporaryDirectory(dir=path.parent, prefix=".pilot-deps-") as work:
-            archive = Path(work) / name
-            try:
-                digest = self._download(f"{self.release_url}/{name}", archive)
-            except (urllib.error.URLError, OSError) as error:
-                print(f"  Could not download {name} ({error}).")
-                return False
-            if digest != metadata["delta" if delta else "sha256"]:
-                raise BenchError(f"Prebuilt dependencies for {name} do not match their checksum.")
-            return prebuilt_node.install(path, archive, metadata, delta=delta)
 
     @property
     def release_url(self) -> str | None:
@@ -168,7 +124,7 @@ class PrebuiltAssets:
         """Replace each published path whole, so files a newer build dropped do not linger."""
         from pilot.internal.archive import TarArchive
 
-        TarArchive(archive).extract_to_staging(extracted)
+        TarArchive(archive).extract_to(extracted)
         manifest = self._read_manifest(extracted / "manifest.json")
         if manifest.get("app") != self.app.module_name or manifest.get("commit") != commit:
             raise BenchError(f"Prebuilt assets for {self.app.module_name} were built for another commit.")
@@ -183,13 +139,9 @@ class PrebuiltAssets:
                 raise BenchError(f"Prebuilt assets list {str(path)!r} but do not contain it.")
         self.asset_maps = self._asset_maps(manifest)
         self._validate_asset_files(extracted, paths)
-        self.node = manifest.get("node")
-        self.ensure_dependencies()
         translations = extracted / "translations"
         if translations.is_dir():
-            from pilot.core.app import translation_assets
-
-            translation_assets.install(self.app.bench.path, translations, self.app.module_name)
+            translation_assets.install(self.app.bench.path, self.app.path, self.app.module_name, translations)
         self.has_studio_apps = Path(self.app.module_name, "public", "app_builds") in paths
         has_own = (extracted / self.app.module_name / APP_PAGE_ISLAND_DIR).is_dir()
         # Other apps' pages still live in the shared build: keep it, so Frappe's page build moves them.

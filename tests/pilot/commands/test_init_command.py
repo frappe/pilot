@@ -17,17 +17,6 @@ def _initializer() -> BenchInitializer:
     return BenchInitializer(MagicMock())
 
 
-@pytest.mark.parametrize("skip", [False, True])
-def test_init_checks_for_prebuilt_packages_before_installing_dependencies(skip):
-    initializer = MagicMock(skip_frontend=skip)
-    steps = []
-    initializer._build_framework_assets.side_effect = lambda manager: steps.append("assets")
-    with patch("pilot.managers.environment.PythonEnvManager") as manager:
-        manager.return_value.install_node_dependencies.side_effect = lambda: steps.append("dependencies")
-        BenchInitializer._run_steps(initializer, lambda message: None)
-    assert steps == (["assets"] if skip else ["assets", "dependencies"])
-
-
 def test_provisions_a_pilot_owned_server() -> None:
     manager = MagicMock()
     manager.config.existing = False

@@ -3,6 +3,7 @@ import json
 import pytest
 
 from pilot.core.app import translation_assets
+from pilot.exceptions import BenchError
 
 
 @pytest.fixture
@@ -18,7 +19,7 @@ def catalogs(tmp_path):
     (app / "locale").mkdir()
     for locale in ("hi", "fr"):
         (app / f"locale/{locale}.po").write_text(locale)
-    sources = translation_assets.inputs(bench)
+    sources = translation_assets.inputs(app.parent, "frappe")
     catalogs = {}
     for key in sources:
         mo = bundle / "sites/assets/locale" / key
@@ -27,7 +28,10 @@ def catalogs(tmp_path):
         catalogs[key] = translation_assets.digest(mo)
     manifest = {"compiler": translation_assets.digest(compiler), "sources": sources, "catalogs": catalogs}
     (bundle / "manifest.json").write_text(json.dumps(manifest))
-    return bench, bundle, translation_assets.install
+    def install(bench, bundle):
+        translation_assets.install(bench, app.parent, "frappe", bundle)
+
+    return bench, bundle, install
 
 
 def test_install_preserves_matching_files_and_other_apps(catalogs):
@@ -52,7 +56,7 @@ def test_install_rejects_mismatches_before_publishing(catalogs, changed):
         "catalog": bundle / "sites/assets/locale/fr/LC_MESSAGES/frappe.mo",
     }[changed]
     path.write_text("changed")
-    with pytest.raises(ValueError):
+    with pytest.raises(BenchError if changed == "catalog" else translation_assets.IncompatibleTranslations):
         install(bench, bundle)
     assert not (bench / "sites/assets").exists()
 
@@ -66,11 +70,11 @@ def test_changed_catalog_is_replaced(catalogs):
     assert target.read_text() == "compiled"
 
 
-def test_removed_locale_requires_review(catalogs):
+def test_unrelated_local_locale_does_not_block_update(catalogs):
     bench, bundle, install = catalogs
     old = bench / "sites/assets/locale/de/LC_MESSAGES/frappe.mo"
     old.parent.mkdir(parents=True)
     old.write_text("local")
-    with pytest.raises(ValueError, match="obsolete"):
-        install(bench, bundle)
+    install(bench, bundle)
+    assert (bench / "sites/assets/locale/hi/LC_MESSAGES/frappe.mo").is_file()
     assert old.read_text() == "local"

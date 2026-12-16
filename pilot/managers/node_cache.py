@@ -63,8 +63,6 @@ class NodeDependencyCache:
 
     def restore(self, path: Path) -> bool:
         """Copy cached node packages in; return whether that worked."""
-        from pilot.managers.python_assets import PythonAssetBuilder
-
         key = self.get_key(path)
         if key is None or not self.root.is_dir():
             return False
@@ -73,15 +71,13 @@ class NodeDependencyCache:
             if not NodeDependencies.has_matching_install(target, key):
                 return False
             os.utime(target)
-            # Never expose a half-copied Yarn integrity marker after an interrupted restore.
-            with tempfile.TemporaryDirectory(dir=path, prefix=".pilot-node-") as temporary:
-                staging = Path(temporary)
-                staged = staging / "node_modules"
-                BenchArtifacts.copy_directory(target / "node_modules", staged)
-                BenchArtifacts.relocate_links(target.resolve(), path.resolve(), root=staged)
-                if self.get_key(path) != key or not NodeDependencies.has_matching_install(staging, key):
-                    return False
-                PythonAssetBuilder.publish_bundle_tree(staged, path / "node_modules")
+            modules = path / "node_modules"
+            if modules.is_symlink():
+                modules.unlink()
+            elif modules.exists():
+                shutil.rmtree(modules)
+            BenchArtifacts.copy_directory(target / "node_modules", modules)
+        BenchArtifacts.relocate_links(target.resolve(), path.resolve(), root=modules)
         return True
 
     @staticmethod

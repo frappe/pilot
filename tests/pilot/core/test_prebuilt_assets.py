@@ -353,3 +353,33 @@ def test_prebuilt_assets_use_the_python_module_name(tmp_path: Path, release: Pat
     )
 
     assert PrebuiltAssets(app).install()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_translations_follow_the_app_checkout(tmp_path: Path, release: Path, changed: bool) -> None:
+    app = _app(tmp_path)
+    app.bench = SimpleNamespace(path=tmp_path)
+    app.path = app.path.rename(tmp_path / "apps" / "custom-checkout")
+    compiler = tmp_path / "apps/frappe/frappe/gettext/translate.py"
+    compiler.parent.mkdir(parents=True)
+    compiler.write_text("compiler")
+    locale = app.path / "myapp/locale"
+    locale.mkdir()
+    (locale / "de.po").write_text("changed" if changed else "original")
+    key = "de/LC_MESSAGES/myapp.mo"
+    manifest = {
+        "compiler": hashlib.sha256(b"compiler").hexdigest(),
+        "sources": {key: hashlib.sha256(b"original").hexdigest()},
+        "catalogs": {key: hashlib.sha256(b"compiled").hexdigest()},
+    }
+    _publish(release, app, extra={
+        "translations/manifest.json": json.dumps(manifest),
+        f"translations/sites/assets/locale/{key}": "compiled",
+    })
+    assert PrebuiltAssets(app).install() is not changed
+    target = tmp_path / "sites/assets/locale" / key
+    if changed:
+        assert not target.exists()
+        assert (app.path / "myapp/public/dist/js/old.bundle.AAAAAAAA.js").exists()
+    else:
+        assert target.read_text() == "compiled"

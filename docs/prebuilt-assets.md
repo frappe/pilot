@@ -157,31 +157,17 @@ git clone https://github.com/frappe/pilot
 pilot/scripts/build-app-assets.sh <app checkout> <frappe branch> <output dir>
 ```
 
-It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps also needs uv, which the script installs into `~/.local` when it is missing. It installs JS dependencies with the same rules as Pilot on a server. See [JS dependencies](production.md#js-dependencies). When yarn or pnpm is missing, it installs the tool into `~/.local`. It writes the archive and its checksum to the output directory.
+It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps or gettext translations also needs uv, which the script installs into `~/.local` when it is missing. It installs JS dependencies with the same rules as Pilot on a server. See [JS dependencies](production.md#js-dependencies). When yarn or pnpm is missing, it installs the tool into `~/.local`. It writes the archive and its checksum to the output directory.
 
-## Reusing dependencies and translations
+## Translations
 
-Pilot still fetches assets for the checked-out commit. It reuses installed JS packages or a matching local cache when possible. For Frappe, CI also publishes a separate `frappe-node-<commit>.tar.gz`. Pilot only downloads it when packages are needed and the project inputs, OS, architecture, libc and Node ABI match. Pilot checks its checksum against the main manifest. An unavailable or incompatible archive falls back to the package manager.
+For apps with gettext sources on supported Frappe versions, CI compiles the app's
+translations into the existing asset archive. Pilot checks the compiler and source
+files against the checkout, verifies all catalogs and replaces only changed files
+in `sites/assets/locale`. Other apps and locally added catalogs are left alone.
 
-When the previous build's file list is available, CI also publishes `frappe-delta-<commit>.tar.gz`. It contains new and changed dependency files and a list of files to reuse. Pilot verifies the contents and permissions of each local file before linking it into a staging directory. Only files in the new release make it into the replacement directory. This removes obsolete dependencies and preserves the current installation if verification fails.
-
-If the smaller download is unavailable or a required local file is missing or changed, Pilot tries the full dependency archive. A download that fails its checksum stops the update. The app's JavaScript and CSS still come from the release for the current commit.
-
-For apps with gettext sources and a compatible Frappe compiler, CI includes translations in the main archive. Pilot compares the compiler and source files before installing changed catalogs. Older releases without these files still work.
-
-To prepare translations separately, run the following from a build bench with the same apps, revisions and Python dependencies as the deployment. Use a new output directory and a Frappe version supporting a separate translation output root.
-
-```sh
-env/bin/python ~/pilot/scripts/prebuild-translations.py build /tmp/pilot-catalogs
-```
-
-Transfer the entire directory from a trusted build system. Run this from the target bench after updating apps and before starting services.
-
-```sh
-env/bin/python ~/pilot/scripts/prebuild-translations.py install /tmp/pilot-catalogs
-```
-
-This optional step checks the compiler, source files and catalogs before replacing changed files individually. Rebuild a mismatched bundle. Review obsolete catalogs before removal. Ordinary builds still work without a bundle.
+A compiler or source mismatch falls back to a local build. Archives without
+translations still install as before. JS dependency installation is unchanged.
 
 ## Troubleshooting
 

@@ -74,21 +74,6 @@ def test_validate_rejects_too_many_members(tmp_path: Path) -> None:
         TarArchive(path, ArchiveLimits(max_members=1)).validate()
 
 
-def test_staging_never_reuses_an_existing_directory(tmp_path: Path) -> None:
-    archive = TarArchive(_archive(tmp_path / "safe.tar", [_file("file")]))
-    with pytest.raises(FileExistsError):
-        archive.extract_to_staging(tmp_path)
-    assert not (tmp_path / "file").exists()
-
-
-@pytest.mark.parametrize("name", ["../escape", "/absolute", "app.js", "app.js/nested"])
-def test_staging_rejects_invalid_late_members(tmp_path: Path, name: str) -> None:
-    archive = _archive(tmp_path / "bad.tar", [_file("app.js"), _file(name)])
-    with pytest.raises(UnsafeArchiveError):
-        TarArchive(archive).extract_to_staging(tmp_path / "stage")
-    assert not (tmp_path / "escape").exists()
-
-
 def test_extract_writes_regular_files_inside_destination(tmp_path: Path) -> None:
     path = _archive(tmp_path / "safe.tar", [_file("dist/app.js", b"app")])
     destination = tmp_path / "static"

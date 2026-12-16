@@ -179,8 +179,8 @@ if [ -f "$bench/apps/frappe/frappe/gettext/translate.py" ] &&
     compgen -G "$app_dir/$app/locale/*.po" >/dev/null; then
     echo "==> Compiling translations for $app"
     prepare_python
-    (cd "$bench" && PYTHONPATH="$app_dir" "$work/env/bin/python" \
-        "$pilot_root/scripts/prebuild-translations.py" build "$work/translations" --app "$app")
+    (cd "$bench" && PYTHONPATH="$pilot_root:$app_dir" "$work/env/bin/python" \
+        -m pilot.core.app.translation_assets "$app" "$work/translations")
 fi
 
 # esbuild bundles are optional (an app may only ship a SPA); declared SPA paths are not.
@@ -220,20 +220,13 @@ fi
 
 echo "==> Packing"
 # The app's assets.json entries, including keys file names do not tell (islands).
-PYTHONPATH="$pilot_root" python3 - "$app" "$commit" "$bench/sites/assets" "$app_dir" "$out_dir" ${paths[@]+"${paths[@]}"} > "$work/manifest.json" <<'EOF'
+python3 - "$app" "$commit" "$bench/sites/assets" "${paths[@]}" > "$work/manifest.json" <<'EOF'
 import json
 import sys
 from pathlib import Path
 
-app, commit, assets_dir, app_dir, out_dir, *paths = sys.argv[1:]
+app, commit, assets_dir, *paths = sys.argv[1:]
 manifest = {"app": app, "commit": commit, "paths": paths}
-if app == "frappe" and (Path(app_dir) / "yarn.lock").exists():
-    from pilot.core.app.prebuilt_node import pack
-
-    import os
-
-    index = os.getenv("PILOT_NODE_INDEX")
-    manifest["node"] = pack(Path(app_dir), Path(out_dir) / f"frappe-node-{commit}.tar.gz", Path(index) if index else None)
 for name in ("assets.json", "assets-rtl.json"):
     source = Path(assets_dir) / name
     entries = json.loads(source.read_text()) if source.exists() else {}
