@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from pilot.exceptions import DomainConflictError, DomainProviderError
+import pytest
+
+from pilot.exceptions import DomainConflictError, DomainProviderError, DomainProviderUnavailableError
 from tests.admin.backend.test_admin_app import _client
 
 
@@ -137,14 +139,17 @@ def test_site_creation_refuses_a_name_the_provider_holds(tmp_path: Path) -> None
     queue.assert_not_called()
 
 
-def test_site_creation_shows_why_the_provider_refuses_a_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("error_type", [DomainProviderError, DomainProviderUnavailableError])
+def test_site_creation_shows_why_the_provider_refuses_a_name(
+    tmp_path: Path, error_type: type[DomainProviderError]
+) -> None:
     client = _client(tmp_path / "benches" / "current")
     reason = "The domain proxy.example.com is reserved. Choose another name."
 
     with (
         patch(
             "pilot.core.adapters.domain_provider.DomainRouteProvider.check_new_site_name",
-            side_effect=DomainProviderError(reason),
+            side_effect=error_type(reason),
         ),
         patch("admin.backend.api.v1.sites.core.NewSiteTask.queue") as queue,
     ):

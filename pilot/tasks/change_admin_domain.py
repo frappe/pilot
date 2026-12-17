@@ -29,8 +29,12 @@ class ChangeAdminDomainTask(Task):
 
     @step("domain", lambda self: f"Move the admin to {self.domain}")
     def change_domain(self) -> None:
-        """Change the admin domain."""
-        self.bench.change_admin_domain(self.domain, self.tls, on_progress=self.report)
+        """Change the admin domain, again while the domain provider gives no answer."""
+        from pilot.core.adapters.provider_retry import ProviderRetry
+
+        ProviderRetry(self.bench, self.report).run(
+            lambda: self.bench.change_admin_domain(self.domain, self.tls, on_progress=self.report)
+        )
 
 
 if __name__ == "__main__":

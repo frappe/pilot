@@ -35,7 +35,7 @@ Only `generate-dns-records` receives the site name. The process inherits the cal
 
 This is a read-only preflight. Validate the domain and print DNS records the user can set. Do not provision proxy or DNS state here.
 
-Pilot also runs it before it queues a new site, with the new site name as both `<site>` and `<domain>`. That site does not exist yet. Exit `2` with a reason on stderr to refuse a name that is reserved or that another server holds, so the user sees the reason before the site task starts.
+Pilot also runs it before it queues a new site, with the new site name as both `<site>` and `<domain>`. That site does not exist yet. Pilot does the same before it queues a rename. Exit `2` with a reason on stderr to refuse a name that is reserved or that another server holds, so the user sees the reason before the site task starts.
 
 Stdout is a JSON object with `cname` and `a` record sets, or blank/`{}` if no manual records are needed.
 
@@ -126,9 +126,12 @@ Suggested exit codes:
 | Code | Meaning |
 |------|---------|
 | `0` | Success, fail-open, or fail-soft no-op |
-| `1` | Transport or provider config failure |
+| `1` | Provider config failure, or any other error |
 | `2` | Declined: taken, reserved, invalid, or at limit |
 | `64` | Usage error |
+| `75` | No answer from the control plane. The same request can succeed later |
+
+Pilot reads `75`, or no answer in 30 seconds, as a provider that is not ready yet. On a Central-managed host, a site rename or an admin domain change then runs again in the same task, for up to 2 minutes. A rename request also queues its task when `generate-dns-records` gives no answer. Every other non-zero exit code is final.
 
 ## Skeleton
 
