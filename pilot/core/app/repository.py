@@ -121,10 +121,10 @@ class AppRepository:
         )
 
     def _is_ahead_of_installed(self, commit: str, version: str) -> bool:
-        """Whether `commit` descends from HEAD. A stale registry can advertise an older
-        release, so only proven descent counts. A shallow clone fetches the history it
-        lacks first, since a branch can lower its version. When that fetch fails, the
-        version decides, then the commit date."""
+        """Whether `commit` descends from HEAD. A shallow clone fetches the history it lacks
+        first, since a branch can lower its version. Without proof of descent, the version
+        and the commit date decide: the fetch can fail, and it cuts the history at a merge
+        that has an old parent, such as a release merge."""
         installed = self.installed_hash
         if installed == commit:
             return False
@@ -136,28 +136,32 @@ class AppRepository:
             return True
         if not repo.has_commit(commit) or repo.is_ancestor(commit, installed):
             return False
-        if repo.is_shallow and self.fetch_history_since(installed, commit):
-            return repo.is_ancestor(installed, commit)
+        if (
+            repo.is_shallow
+            and self.fetch_history_since(installed, commit)
+            and repo.is_ancestor(installed, commit)
+        ):
+            return True
         return self._is_newer_than_installed(commit, version)
 
     def fetch_history_since(self, installed: str, commit: str) -> bool:
         """Fetch the history of `commit` back to a day before `installed` was committed,
-        which proves descent without the whole repository. False when the fetch fails."""
+        which can prove descent without the whole repository. False when the fetch fails."""
         since = self.repo.get_commit_time(installed) - self.history_margin_seconds
         return self.repo.fetch(f"--shallow-since=@{since}", commit, timeout=self.fetch_timeout_seconds)
 
     def _is_newer_than_installed(self, commit: str, version: str) -> bool:
-        """A newer version, or the same version at a later commit, since develop releases share one."""
+        """The same or a newer version at a later commit. Develop releases share one version,
+        and a stale registry can advertise an older commit with a higher version."""
         from pilot._vendor.packaging.version import InvalidVersion, Version
 
         try:
             release, installed = Version(version), Version(self.app.installed_version)
         except InvalidVersion:
             return False
-        if release != installed:
-            return release > installed
         repo = self.repo
-        return repo.get_commit_time(commit) > repo.get_commit_time(self.installed_hash)
+        is_later = repo.get_commit_time(commit) > repo.get_commit_time(self.installed_hash)
+        return release >= installed and is_later
 
     @property
     def remote_url(self) -> str:

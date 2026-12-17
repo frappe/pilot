@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 from pilot.config import PostgresConfig
+from pilot.core.postgres_memory import calculate_postgres_memory
 from pilot.exceptions import DatabaseError
+from pilot.internal.atomic_file import atomic_write_private_text
 from pilot.internal.command import run_command
 from pilot.managers.database.base import UserOwnedDBManager
 from pilot.managers.platform import HostPlatform
@@ -67,7 +72,7 @@ class PostgresManager(UserOwnedDBManager):
         """Whether the server is set up and secured."""
         if HostPlatform().is_macos:
             return self.is_running() and not self.is_unsecured()
-        return super().is_provisioned() and (self.config_dir / "postgresql.conf").exists()
+        return super().is_provisioned() and self.postgresql_conf_path.exists()
 
     def is_unsecured(self) -> bool:
         """True when the admin role has no password in pg_authid."""
@@ -118,6 +123,8 @@ class PostgresManager(UserOwnedDBManager):
             # No --username: the bootstrap superuser is the bench OS user.
             run_command([self._server_binary("initdb"), "-D", str(self.data_dir)])
             self._move_generated_config_into_config_dir()
+            self.write_memory_sizing()
+            self.include_memory_sizing()
             self._install_unit()
         self.enable_and_start()
 
@@ -129,12 +136,67 @@ class PostgresManager(UserOwnedDBManager):
         self.config_dir.mkdir(parents=True, exist_ok=True)
         for name in ("postgresql.conf", "pg_hba.conf", "pg_ident.conf"):
             (self.data_dir / name).replace(self.config_dir / name)
-        postgresql_conf = self.config_dir / "postgresql.conf"
+        postgresql_conf = self.postgresql_conf_path
         postgresql_conf.write_text(
             postgresql_conf.read_text()
             + f"\nhba_file = '{self.config_dir / 'pg_hba.conf'}'\n"
             + f"ident_file = '{self.config_dir / 'pg_ident.conf'}'\n"
         )
+
+    @property
+    def postgresql_conf_path(self) -> Path:
+        """The main config file."""
+        return self.config_dir / "postgresql.conf"
+
+    @property
+    def memory_sizing_path(self) -> Path:
+        """The settings Pilot sizes from host memory."""
+        return self.config_dir / "pilot-memory.conf"
+
+    @property
+    def memory_mb(self) -> int:
+        """The memory PostgreSQL is sized from: the host's, or a lower cgroup limit such as a container's."""
+        total_memory_mb = self._total_memory_mb()
+        return min(total_memory_mb, container_memory_limit_mb() or total_memory_mb)
+
+    def write_memory_sizing(self) -> None:
+        """Size shared_buffers, effective_cache_size and max_connections from host memory. The unit runs this
+        before each start, so a resized host changes them."""
+        sizing = calculate_postgres_memory(self.memory_mb)
+        atomic_write_private_text(self.memory_sizing_path, sizing.config_text)
+
+    @property
+    def memory_sizing_include(self) -> str:
+        """The postgresql.conf line that reads the sized settings."""
+        return f"include_if_exists '{self.memory_sizing_path}'"
+
+    @property
+    def is_memory_sizing_included(self) -> bool:
+        """Whether postgresql.conf reads the sized settings."""
+        return self.memory_sizing_include in self.postgresql_conf_path.read_text().splitlines()
+
+    def include_memory_sizing(self) -> None:
+        """Include the sized settings last in postgresql.conf, so they win over its own lines.
+        `ALTER SYSTEM` still wins over them."""
+        if self.is_memory_sizing_included:
+            return
+        text = self.postgresql_conf_path.read_text().rstrip()
+        atomic_write_private_text(self.postgresql_conf_path, f"{text}\n{self.memory_sizing_include}\n")
+
+    @property
+    def has_custom_memory_settings(self) -> bool:
+        """Whether postgresql.conf sets a sized setting to other than initdb's value, or includes other files
+        that could."""
+        initdb_values = {"shared_buffers": "128mb", "max_connections": "100", "effective_cache_size": "4gb"}
+        text = self.postgresql_conf_path.read_text().replace(self.memory_sizing_include, "")
+        if re.search(r"^[ \t]*include", text, re.MULTILINE | re.IGNORECASE):
+            return True
+        found = re.findall(
+            r"^[ \t]*(shared_buffers|max_connections|effective_cache_size)\b[ \t]*=?[ \t]*'?([^'\s#]+)",
+            text,
+            re.MULTILINE | re.IGNORECASE,
+        )
+        return any(value.lower() != initdb_values[name.lower()] for name, value in found)
 
     def _ensure_port_available(self) -> None:
         """Fail if an unowned process is already listening on the configured port."""
@@ -149,16 +211,57 @@ class PostgresManager(UserOwnedDBManager):
             f"bench.toml to an unused port, then retry."
         )
 
+    @property
+    def sizing_unit_path(self) -> Path:
+        """The unit that sizes PostgreSQL before each start."""
+        return self.user_unit_dir / "pilot-postgres-sizing.service"
+
+    @property
+    def sizing_unit_text(self) -> str:
+        """`-P` keeps the working directory off the import path."""
+        from pilot.core.server import Server
+
+        root = str(Server().root).replace("%", "%%")
+        python = shlex.quote(sys.executable).replace("%", "%%")
+        return (
+            "[Unit]\n"
+            "Description=Size PostgreSQL from host memory\n"
+            f"Before={self._UNIT_NAME}\n\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            f"WorkingDirectory={root}\n"
+            f'Environment="PYTHONPATH={root}"\n'
+            f"ExecStart={python} -P -m pilot.internal.postgres_startup\n"
+        )
+
+    @property
+    def sizing_dependency(self) -> str:
+        """PostgreSQL only wants the sizing unit: when it fails, PostgreSQL starts with its last settings."""
+        return f"Wants={self.sizing_unit_path.name}\nAfter={self.sizing_unit_path.name}\n"
+
+    def install_sizing_unit(self) -> None:
+        """Size memory before each start of an existing server. Its own unit gets only the dependency, so it
+        keeps its binary, port and edits."""
+        unit = self.unit_path.read_text()
+        if not unit.startswith("[Unit]\n"):
+            raise DatabaseError(f"{self.unit_path} has no valid Unit section, so it is not sized at start.")
+        atomic_write_private_text(self.sizing_unit_path, self.sizing_unit_text)
+        if self.sizing_dependency not in unit:
+            unit = unit.replace("[Unit]\n", f"[Unit]\n{self.sizing_dependency}", 1)
+            atomic_write_private_text(self.unit_path, unit)
+        run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
+
     def _install_unit(self) -> None:
         """Write the user systemd unit."""
         postgres = self._server_binary("postgres")
         content = (
             "[Unit]\n"
+            f"{self.sizing_dependency}"
             "Description=PostgreSQL (pilot, user-owned)\n\n"
             "[Service]\n"
             f"{self.notify_service_lines}"
             f"ExecStart={postgres} -D {self.data_dir} "
-            f"--config-file={self.config_dir / 'postgresql.conf'} -p {self.config.port} "
+            f"--config-file={self.postgresql_conf_path} -p {self.config.port} "
             f"-c listen_addresses=127.0.0.1 -c unix_socket_directories={self.socket_dir}\n"
             "Restart=on-failure\n\n"
             "[Install]\n"
@@ -166,6 +269,7 @@ class PostgresManager(UserOwnedDBManager):
         )
         unit_dir = self.user_unit_dir
         unit_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_private_text(self.sizing_unit_path, self.sizing_unit_text)
         self.unit_path.write_text(content)
         run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
 
@@ -310,3 +414,35 @@ class PostgresManager(UserOwnedDBManager):
     def _quote_ident(value: str) -> str:
         """Quote an identifier (role name)."""
         return '"' + value.replace('"', '""') + '"'
+
+
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROCESS_CGROUP = Path("/proc/self/cgroup")
+
+
+def container_memory_limit_mb() -> int | None:
+    """The lowest cgroup v2 memory limit on the user manager the databases run under and the groups above it,
+    such as a container's, or None without one. A limit on one unit below the manager caps only that unit."""
+    limits = [limit for group in user_manager_cgroups() if (limit := cgroup_memory_max_mb(group))]
+    return min(limits, default=None)
+
+
+def user_manager_cgroups() -> list[Path]:
+    """This process's user manager cgroup, or its own cgroup without one, and every cgroup above it."""
+    try:
+        entry = next(line for line in PROCESS_CGROUP.read_text().splitlines() if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return [CGROUP_ROOT]
+    parts = [part for part in entry[3:].split("/") if part]
+    manager = next((index for index, part in enumerate(parts) if part.startswith("user@")), len(parts) - 1)
+    group = CGROUP_ROOT.joinpath(*parts[: manager + 1])
+    return [group, *(parent for parent in group.parents if parent.is_relative_to(CGROUP_ROOT))]
+
+
+def cgroup_memory_max_mb(group: Path) -> int | None:
+    """The cgroup's memory.max in MB, or None when it has none."""
+    try:
+        limit = (group / "memory.max").read_text().strip()
+    except OSError:
+        return None
+    return int(limit) // (1024 * 1024) if limit.isdigit() else None

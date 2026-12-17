@@ -52,9 +52,10 @@ export const useAppRegistry = () => {
     frappe: FRAPPE_LOGO_URL,
   }))
 
-  const titleMap = computed<Record<string, string>>(() =>
-    Object.fromEntries(registry.value.map((app) => [app.name, app.title || app.name])),
-  )
+  const titleMap = computed<Record<string, string>>(() => ({
+    ...Object.fromEntries(registry.value.map((app) => [app.name, app.title || app.name])),
+    frappe: 'Frappe',
+  }))
 
   const descriptionMap = computed<Record<string, string>>(() =>
     Object.fromEntries(registry.value.map((app) => [app.name, app.description || ''])),

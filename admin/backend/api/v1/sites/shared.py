@@ -93,8 +93,9 @@ def site_name_failure(message: str):
     return error_response("invalid_site_name", message, 422)
 
 
-def new_site_name_error(bench_root: Path, name: str) -> str | None:
-    """Validate a new-site name before its task starts."""
+def new_site_name_error(bench_root: Path, name: str, is_provider_required: bool = True) -> str | None:
+    """Validate a new-site name before its task starts. Pass `is_provider_required=False` when the
+    task asks the domain provider again, so a provider that gives no answer is not an error."""
     from pilot.config import BenchConfig
     from pilot.core.bench.directory import BenchDirectory
     from pilot.internal.hostnames import normalize_host
@@ -119,14 +120,14 @@ def new_site_name_error(bench_root: Path, name: str) -> str | None:
         admin_domain = ""
     if admin_domain and normalize_host(name) == normalize_host(admin_domain):
         return f"Site '{name}' clashes with this bench's admin domain. An admin domain must not match a site domain."
-    return _provider_site_name_error(bench_root, name)
+    return _provider_site_name_error(bench_root, name, is_provider_required)
 
 
-def _provider_site_name_error(bench_root: Path, name: str) -> str | None:
+def _provider_site_name_error(bench_root: Path, name: str, is_provider_required: bool) -> str | None:
     """Check a new-site name against the domain provider's wildcards and records."""
     from pilot.core.adapters.domain_provider import DomainRouteProvider
     from pilot.core.bench import Bench
-    from pilot.exceptions import DomainConflictError, DomainProviderError
+    from pilot.exceptions import DomainConflictError, DomainProviderError, DomainProviderUnavailableError
     from pilot.internal.hostnames import matches_wildcard
 
     patterns = DomainRouteProvider.wildcard_domains()
@@ -134,6 +135,8 @@ def _provider_site_name_error(bench_root: Path, name: str) -> str | None:
         return f"Site name must match one of this bench's wildcard domains: {', '.join(patterns)}."
     try:
         DomainRouteProvider(Bench(bench_root)).check_new_site_name(name)
+    except DomainProviderUnavailableError as error:
+        return str(error) if is_provider_required else None
     except (DomainConflictError, DomainProviderError) as error:
         return str(error)
     return None

@@ -150,6 +150,7 @@ pkg_available() {{ return 0; }}
 pkg_installed() {{ [ "$1" = "{installed_package}" ]; }}
 pkg_install() {{ printf 'install:%s\\n' "$*"; }}
 enable_cron() {{ :; }}
+disable_man_db_auto_update() {{ :; }}
 disable_system_services() {{ :; }}
 install_node() {{ :; }}
 ensure_tzdata() {{ :; }}
@@ -425,6 +426,7 @@ pkg_available() {{ return 1; }}
 pkg_installed() {{ return 1; }}
 pkg_install() {{ printf 'install:%s\\n' "$*"; }}
 enable_cron() {{ :; }}
+disable_man_db_auto_update() {{ :; }}
 disable_system_services() {{ :; }}
 install_node() {{ :; }}
 ensure_tzdata() {{ :; }}
@@ -447,6 +449,80 @@ def test_ci_mode_drops_servers_and_production(distro: str, tmp_path: Path) -> No
     installed = _ci_install_packages(distro, tmp_path)
     assert "git" in installed
     assert not (set(CI_DROPPED_PACKAGES[distro]) & set(installed))
+
+
+@pytest.mark.parametrize("distro", ["debian", "ubuntu"])
+def test_mariadb_comes_from_the_signed_community_mirror(distro: str, tmp_path: Path) -> None:
+    result = run_installer_functions(
+        f"""
+DISTRO={distro}
+curl() {{ :; }}
+run_sudo() {{
+    case "$*" in
+        *"/sources /etc/apt/sources.list.d/mariadb.sources") cat "$5" ;;
+    esac
+}}
+add_distro_repos
+""",
+        tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"URIs: https://deb.mariadb.org/11.8/{distro}\n" in result.stdout
+    assert "Signed-By: /etc/apt/keyrings/mariadb-keyring.gpg\n" in result.stdout
+
+
+def test_ci_mode_disables_man_db_auto_update_on_debian_and_ubuntu(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    debconf = bin_dir / "debconf-set-selections"
+    debconf.write_text("#!/bin/sh\nexit 0\n")
+    debconf.chmod(debconf.stat().st_mode | stat.S_IXUSR)
+
+    result = run_installer_functions(
+        """
+DISTRO=ubuntu
+CI_MODE=1
+run_sudo() {
+    printf 'sudo:%s\\n' "$*"
+    if [ "$1" = "debconf-set-selections" ]; then
+        printf 'debconf:%s\\n' "$(cat "$2")"
+    fi
+}
+disable_man_db_auto_update
+""",
+        tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert "sudo:rm -f /var/lib/man-db/auto-update" in lines
+    assert "debconf:man-db man-db/auto-update boolean false" in lines
+
+    failed = run_installer_functions(
+        """
+set -e
+DISTRO=ubuntu
+CI_MODE=1
+run_sudo() { return 1; }
+disable_man_db_auto_update
+echo continued
+""",
+        tmp_path,
+    )
+    assert failed.returncode == 0, failed.stderr
+    assert failed.stdout.splitlines() == ["continued"]
+    assert failed.stderr.count("Warning: could not turn off man-db indexing") == 2
+
+    skipped = run_installer_functions(
+        """
+DISTRO=ubuntu
+CI_MODE=
+run_sudo() { printf 'sudo:%s\\n' "$*"; }
+disable_man_db_auto_update
+""",
+        tmp_path,
+    )
+    assert skipped.returncode == 0, skipped.stderr
+    assert skipped.stdout == ""
 
 
 def test_sudoers_grant_falls_back_when_wildcards_are_rejected(tmp_path: Path) -> None:
