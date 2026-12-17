@@ -60,6 +60,10 @@ class DomainProviderError(BenchError):
     pass
 
 
+class DomainProviderUnavailableError(DomainProviderError):
+    """The provider gave no answer, so the same request can succeed later."""
+
+
 class RegistryError(BenchError):
     """Base for marketplace-registry-related failures."""
 

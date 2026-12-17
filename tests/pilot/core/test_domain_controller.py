@@ -7,7 +7,12 @@ import pytest
 from pilot.config import BenchConfig, SiteConfig
 from pilot.core.adapters.domain_provider import DomainRouteProvider
 from pilot.core.bench import Bench
-from pilot.exceptions import BenchError, DomainConflictError, DomainProviderError
+from pilot.exceptions import (
+    BenchError,
+    DomainConflictError,
+    DomainProviderError,
+    DomainProviderUnavailableError,
+)
 from pilot.managers.nginx import NginxConfigRenderer
 from pilot.managers.platform import HostPlatform
 
@@ -117,6 +122,19 @@ def test_check_new_site_name_raises_when_the_provider_declines(tmp_path: Path, m
         DomainRouteProvider(_make_bench(tmp_path)).check_new_site_name("shop.example.com")
 
 
+@pytest.mark.parametrize(("exit_code", "is_unavailable"), [(75, True), (1, False)])
+def test_only_exit_code_75_means_that_the_provider_gave_no_answer(
+    tmp_path: Path, monkeypatch, exit_code: int, is_unavailable: bool
+) -> None:
+    body = f"#!/bin/sh\necho 'the reason' >&2\nexit {exit_code}\n"
+    _install_provider(tmp_path, monkeypatch, body)
+
+    with pytest.raises(DomainProviderError, match="the reason") as raised:
+        DomainRouteProvider(_make_bench(tmp_path)).check_new_site_name("shop.example.com")
+
+    assert isinstance(raised.value, DomainProviderUnavailableError) is is_unavailable
+
+
 def test_register_passes_domain_only_and_persists(tmp_path: Path, monkeypatch) -> None:
     log = _install_provider(tmp_path, monkeypatch)
     bench = _make_bench(tmp_path)
@@ -157,6 +175,16 @@ def test_register_releases_route_when_proxy_settings_fail(tmp_path: Path, monkey
     monkeypatch.setenv("PROVIDER_FAIL", "proxy-servers")
 
     with pytest.raises(DomainProviderError, match="proxy-servers"):
+        DomainRouteProvider(bench).register("mysite", "mysite")
+    assert _calls(log) == ["register mysite", "proxy-servers", "deregister mysite"]
+
+
+def test_register_stays_retryable_when_proxy_settings_give_no_answer(tmp_path: Path, monkeypatch) -> None:
+    provider = _DUMMY_PROVIDER.replace('print(json.dumps(["203.0.113.10", "203.0.113.11"]))', "sys.exit(75)")
+    log = _install_provider(tmp_path, monkeypatch, body=provider)
+    bench = _make_bench(tmp_path)
+
+    with pytest.raises(DomainProviderUnavailableError):
         DomainRouteProvider(bench).register("mysite", "mysite")
     assert _calls(log) == ["register mysite", "proxy-servers", "deregister mysite"]
 
@@ -310,5 +338,5 @@ def test_a_provider_that_does_not_answer_fails_within_its_timeout(monkeypatch) -
     monkeypatch.setattr(HostPlatform, "get_executable_path", lambda self, name: "/usr/local/bin/bench-domain-provider")
     monkeypatch.setattr(domain_provider.subprocess, "run", hang)
 
-    with pytest.raises(DomainProviderError, match="did not answer within 30 seconds"):
+    with pytest.raises(DomainProviderUnavailableError, match="did not answer within 30 seconds"):
         DomainRouteProvider.proxy_servers()
