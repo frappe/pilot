@@ -212,35 +212,43 @@ class PostgresManager(UserOwnedDBManager):
         )
 
     @property
-    def sizing_hook_line(self) -> str:
-        """The unit line that sizes memory before each start. `-` keeps a failed sizing from stopping the start,
-        and only the hook gets Pilot's PYTHONPATH. `-P` keeps the home directory a user unit starts in off the
-        import path."""
+    def sizing_unit_path(self) -> Path:
+        """The unit that sizes PostgreSQL before each start."""
+        return self.user_unit_dir / "pilot-postgres-sizing.service"
+
+    @property
+    def sizing_unit_text(self) -> str:
+        """`-P` keeps the working directory off the import path."""
         from pilot.core.server import Server
 
-        python_path = shlex.quote(f"PYTHONPATH={Server().root}").replace("%", "%%")
+        root = str(Server().root).replace("%", "%%")
         python = shlex.quote(sys.executable).replace("%", "%%")
-        command = f"{python} -P -m pilot.internal.postgres_startup"
-        return f"ExecStartPre=-/usr/bin/env {python_path} {command}\n"
-
-    def add_sizing_hook(self) -> None:
-        """Size memory before each start of an existing unit. Only the hook is added, so the unit keeps its
-        binary, port and edits."""
-        current = self.unit_path.read_text()
-        if "pilot.internal.postgres_startup" in current:
-            return
-        unit, found = re.subn(
-            r"^ExecStart\s*=",
-            lambda match: self.sizing_hook_line + match.group(0),
-            current,
-            count=1,
-            flags=re.MULTILINE,
+        return (
+            "[Unit]\n"
+            "Description=Size PostgreSQL from host memory\n"
+            f"Before={self._UNIT_NAME}\n\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            f"WorkingDirectory={root}\n"
+            f'Environment="PYTHONPATH={root}"\n'
+            f"ExecStart={python} -P -m pilot.internal.postgres_startup\n"
         )
-        if not found:
-            raise DatabaseError(
-                f"{self.unit_path} has no ExecStart line, so the memory sizing hook was not added."
-            )
-        atomic_write_private_text(self.unit_path, unit)
+
+    @property
+    def sizing_dependency(self) -> str:
+        """PostgreSQL only wants the sizing unit: when it fails, PostgreSQL starts with its last settings."""
+        return f"Wants={self.sizing_unit_path.name}\nAfter={self.sizing_unit_path.name}\n"
+
+    def install_sizing_unit(self) -> None:
+        """Size memory before each start of an existing server. Its own unit gets only the dependency, so it
+        keeps its binary, port and edits."""
+        unit = self.unit_path.read_text()
+        if not unit.startswith("[Unit]\n"):
+            raise DatabaseError(f"{self.unit_path} has no valid Unit section, so it is not sized at start.")
+        atomic_write_private_text(self.sizing_unit_path, self.sizing_unit_text)
+        if self.sizing_dependency not in unit:
+            unit = unit.replace("[Unit]\n", f"[Unit]\n{self.sizing_dependency}", 1)
+            atomic_write_private_text(self.unit_path, unit)
         run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
 
     def _install_unit(self) -> None:
@@ -248,10 +256,10 @@ class PostgresManager(UserOwnedDBManager):
         postgres = self._server_binary("postgres")
         content = (
             "[Unit]\n"
+            f"{self.sizing_dependency}"
             "Description=PostgreSQL (pilot, user-owned)\n\n"
             "[Service]\n"
             f"{self.notify_service_lines}"
-            f"{self.sizing_hook_line}"
             f"ExecStart={postgres} -D {self.data_dir} "
             f"--config-file={self.postgresql_conf_path} -p {self.config.port} "
             f"-c listen_addresses=127.0.0.1 -c unix_socket_directories={self.socket_dir}\n"
@@ -261,6 +269,7 @@ class PostgresManager(UserOwnedDBManager):
         )
         unit_dir = self.user_unit_dir
         unit_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_private_text(self.sizing_unit_path, self.sizing_unit_text)
         self.unit_path.write_text(content)
         run_command(self._systemctl("daemon-reload"), env=self._systemctl_env())
 

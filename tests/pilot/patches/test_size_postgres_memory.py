@@ -36,9 +36,9 @@ def _host(
         patch.object(PostgresManager, "is_provisioned", return_value=is_provisioned),
         patch.object(PostgresManager, "config_dir", new_callable=PropertyMock, return_value=config_dir),
         patch.object(PostgresManager, "_total_memory_mb", return_value=8192),
-        patch.object(PostgresManager, "add_sizing_hook") as add_sizing_hook,
+        patch.object(PostgresManager, "install_sizing_unit") as install_sizing_unit,
     ):
-        yield config_dir, add_sizing_hook
+        yield config_dir, install_sizing_unit
 
 
 def test_benches_on_pilots_postgres_size_it_once(tmp_path: Path) -> None:
@@ -47,24 +47,24 @@ def test_benches_on_pilots_postgres_size_it_once(tmp_path: Path) -> None:
     _bench(root, "two", "postgres")
     _bench(root, "three", "mariadb")
 
-    with _host(tmp_path) as (config_dir, add_sizing_hook):
+    with _host(tmp_path) as (config_dir, install_sizing_unit):
         run(root)
         run(root)
 
     assert (config_dir / "pilot-memory.conf").is_file()
     assert (config_dir / "postgresql.conf").read_text().count("include_if_exists") == 1
-    add_sizing_hook.assert_called_once()
+    install_sizing_unit.assert_called_once()
 
 
 def test_a_hand_tuned_server_is_left_alone(tmp_path: Path) -> None:
     root = tmp_path / "benches"
     _bench(root, "one", "postgres")
 
-    with _host(tmp_path, conf="max_connections = 500\n") as (config_dir, add_sizing_hook):
+    with _host(tmp_path, conf="max_connections = 500\n") as (config_dir, install_sizing_unit):
         run(root)
 
     assert (config_dir / "postgresql.conf").read_text() == "max_connections = 500\n"
-    add_sizing_hook.assert_not_called()
+    install_sizing_unit.assert_not_called()
 
 
 def test_an_existing_server_is_left_alone(tmp_path: Path) -> None:
@@ -72,42 +72,42 @@ def test_an_existing_server_is_left_alone(tmp_path: Path) -> None:
     _bench(root, "one", "postgres")
     (root / "common_config.toml").write_text('[postgres]\nexisting = true\nhost = "db.example.com"\n')
 
-    with _host(tmp_path) as (_, add_sizing_hook):
+    with _host(tmp_path) as (_, install_sizing_unit):
         run(root)
 
-    add_sizing_hook.assert_not_called()
+    install_sizing_unit.assert_not_called()
 
 
 def test_an_unprovisioned_server_is_left_alone(tmp_path: Path) -> None:
     root = tmp_path / "benches"
     _bench(root, "one", "postgres")
 
-    with _host(tmp_path, is_provisioned=False) as (_, add_sizing_hook):
+    with _host(tmp_path, is_provisioned=False) as (_, install_sizing_unit):
         run(root)
 
-    add_sizing_hook.assert_not_called()
+    install_sizing_unit.assert_not_called()
 
 
 def test_macos_is_left_alone(tmp_path: Path) -> None:
     root = tmp_path / "benches"
     _bench(root, "one", "postgres")
 
-    with _host(tmp_path, is_linux=False) as (_, add_sizing_hook):
+    with _host(tmp_path, is_linux=False) as (_, install_sizing_unit):
         run(root)
 
-    add_sizing_hook.assert_not_called()
+    install_sizing_unit.assert_not_called()
 
 
-def test_a_failed_hook_is_retried_on_the_next_run(tmp_path: Path) -> None:
+def test_a_failed_sizing_unit_is_retried_on_the_next_run(tmp_path: Path) -> None:
     root = tmp_path / "benches"
     _bench(root, "one", "postgres")
 
-    with _host(tmp_path) as (config_dir, add_sizing_hook):
-        add_sizing_hook.side_effect = [DatabaseError("no ExecStart line"), None]
+    with _host(tmp_path) as (config_dir, install_sizing_unit):
+        install_sizing_unit.side_effect = [DatabaseError("no valid Unit section"), None]
         with pytest.raises(DatabaseError):
             run(root)
         assert "include_if_exists" not in (config_dir / "postgresql.conf").read_text()
         run(root)
 
-    assert add_sizing_hook.call_count == 2
+    assert install_sizing_unit.call_count == 2
     assert "include_if_exists" in (config_dir / "postgresql.conf").read_text()

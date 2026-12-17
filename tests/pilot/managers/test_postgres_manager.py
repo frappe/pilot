@@ -316,43 +316,46 @@ def test_install_unit_uses_explicit_config_file(tmp_path) -> None:
         m._install_unit()
         content = m.unit_path.read_text()
         assert f"--config-file={m.config_dir / 'postgresql.conf'}" in content
-        assert "ExecStartPre=-/usr/bin/env PYTHONPATH=" in content
-        assert " -m pilot.internal.postgres_startup\n" in content
-        assert "Environment=PYTHONPATH" not in content
+        assert m.sizing_dependency in content
+        assert m.sizing_unit_path.read_text() == m.sizing_unit_text
+        assert "PYTHONPATH" not in content
 
 
-@pytest.mark.parametrize("exec_start", ["ExecStart=", "ExecStart = "])
-def test_sizing_hook_is_added_to_an_existing_unit_once(tmp_path, exec_start: str) -> None:
+def test_sizing_unit_is_added_to_an_existing_server_once(tmp_path) -> None:
     m = _mgr(port=5440)
-    unit = f"[Service]\nType=notify\n{exec_start}/usr/lib/postgresql/14/bin/postgres -D data -p 5440\n"
+    unit = "[Unit]\nDescription=edited\n\n[Service]\nExecStart=/usr/lib/postgresql/14/bin/postgres -p 5440\n"
     with (
         patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path),
-        patch(f"{MODULE}.run_command") as run_command,
+        patch(f"{MODULE}.run_command"),
     ):
         m.unit_path.write_text(unit)
-        m.add_sizing_hook()
-        m.add_sizing_hook()
-        content = m.unit_path.read_text()
+        m.install_sizing_unit()
+        m.install_sizing_unit()
 
-    assert content == unit.replace(exec_start, f"{m.sizing_hook_line}{exec_start}")
-    run_command.assert_called_once()
+        assert m.unit_path.read_text() == unit.replace("[Unit]\n", f"[Unit]\n{m.sizing_dependency}")
+        assert m.sizing_unit_path.read_text() == m.sizing_unit_text
 
 
-def test_a_unit_without_exec_start_is_refused(tmp_path) -> None:
+def test_a_unit_without_a_unit_section_is_refused(tmp_path) -> None:
     m = _mgr()
     with patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path):
         m.unit_path.write_text("[Service]\nType=notify\n")
-        with pytest.raises(DatabaseError, match="no ExecStart line"):
-            m.add_sizing_hook()
+        with pytest.raises(DatabaseError, match="no valid Unit section"):
+            m.install_sizing_unit()
+        assert not m.sizing_unit_path.exists()
 
 
-def test_sizing_hook_keeps_a_root_with_spaces_in_one_argument(tmp_path) -> None:
+def test_the_sizing_unit_runs_before_each_start_and_cannot_stop_it(tmp_path) -> None:
     root = tmp_path / "pilot 50%"
     with patch("pilot.core.server.Server.root", new_callable=PropertyMock, return_value=root):
-        line = _mgr().sizing_hook_line
+        m = _mgr()
+        text = m.sizing_unit_text
 
-    assert f" 'PYTHONPATH={root}'".replace("%", "%%") in line
-    assert " -P -m pilot.internal.postgres_startup\n" in line
+    assert "Before=pilot-postgres.service\n" in text
+    assert f'Environment="PYTHONPATH={root}"'.replace("%", "%%") in text
+    assert " -P -m pilot.internal.postgres_startup\n" in text
+    assert "RemainAfterExit" not in text
+    assert m.sizing_dependency.startswith("Wants=pilot-postgres-sizing.service\nAfter=")
 
 
 def test_ensure_port_available_raises_when_port_taken() -> None:
