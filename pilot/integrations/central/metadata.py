@@ -198,7 +198,9 @@ def rotate_image_passwords(bench: "Bench") -> None:
     from pilot.config.bench import BenchConfig
     from pilot.core.site.commands import SiteCommands
     from pilot.internal.password_hash import hash_password
+    from pilot.internal.patch_state import mark_applied
     from pilot.managers.database.mariadb import MariaDBManager
+    from pilot.patches.rotate_image_secrets import PATCH_NAME
 
     owns_mariadb = bench.config.db_type == "mariadb" and not bench.config.mariadb.existing
     if owns_mariadb:
@@ -212,6 +214,8 @@ def rotate_image_passwords(bench: "Bench") -> None:
         SiteCommands(site).set_admin_password(secrets.token_urlsafe(24))
     if owns_mariadb:
         retire_image_database_users_later(bench)
+    # Bootstrap rotates them too, so a later update must not rotate them again.
+    mark_applied(bench.path, PATCH_NAME)
 
 
 def retire_image_database_users_later(bench: "Bench") -> None:
