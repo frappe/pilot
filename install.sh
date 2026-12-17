@@ -156,14 +156,19 @@ disable_man_db_auto_update() {
         *) return 0 ;;
     esac
     # Debian/Ubuntu's man-db dpkg trigger checks this sentinel file; removing it
-    # skips manual-page indexing on every subsequent apt-get install.
-    run_sudo rm -f /var/lib/man-db/auto-update
+    # skips manual-page indexing on every subsequent apt-get install. It only
+    # saves time, so a failure warns and the install goes on.
+    run_sudo rm -f /var/lib/man-db/auto-update || warn_man_db_skipped
     if command -v debconf-set-selections >/dev/null 2>&1; then
         tmp="$(mktemp)"
         printf '%s\n' 'man-db man-db/auto-update boolean false' > "$tmp"
-        run_sudo debconf-set-selections "$tmp"
+        run_sudo debconf-set-selections "$tmp" || warn_man_db_skipped
         rm -f "$tmp"
     fi
+}
+
+warn_man_db_skipped() {
+    echo "Warning: could not turn off man-db indexing; apt installs may be slower." >&2
 }
 
 pkg_installed() {

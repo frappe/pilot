@@ -477,6 +477,21 @@ disable_man_db_auto_update
     assert "sudo:rm -f /var/lib/man-db/auto-update" in lines
     assert "debconf:man-db man-db/auto-update boolean false" in lines
 
+    failed = run_installer_functions(
+        """
+set -e
+DISTRO=ubuntu
+CI_MODE=1
+run_sudo() { return 1; }
+disable_man_db_auto_update
+echo continued
+""",
+        tmp_path,
+    )
+    assert failed.returncode == 0, failed.stderr
+    assert failed.stdout.splitlines() == ["continued"]
+    assert failed.stderr.count("Warning: could not turn off man-db indexing") == 2
+
     skipped = run_installer_functions(
         """
 DISTRO=ubuntu
