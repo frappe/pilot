@@ -47,10 +47,32 @@ const trialPlans = () => ({
   },
 })
 
+// A team that reaches the payment step with its invoice details already filled in.
+const completeProfile = () => ({
+  message: {
+    currency: 'USD', legal_name: 'Acme Inc', email: '', address_line1: '1 Main St', city: 'Austin', state: '',
+    country: 'United States', pincode: '', gstin: '', supported_currencies: ['USD', 'INR'],
+  },
+})
+
 const upgrade = {
   get_plan_options: trialPlans,
   change_plan: () => ({ message: { queued: false, resized: false, progress_url: null } }),
+  get_billing_profile: completeProfile,
+  save_billing_profile: () => ({ message: { saved: true } }),
 }
+
+const razorpayCard = () => ({ message: [{ name: 'Razorpay', label: 'Razorpay', adapter_key: 'Razorpay', method_types: ['Card'] }] })
+
+// A Razorpay Checkout that opens nothing, for tests that stop once it is asked to open.
+async function stubRazorpay(page: Page) {
+  await page.route('https://checkout.razorpay.com/v1/checkout.js', (route) =>
+    route.fulfill({ contentType: 'application/javascript', body: 'window.Razorpay = class { on() {} open() {} }' }),
+  )
+}
+
+const savedProfile = (calls: { method: string; form: URLSearchParams }[]) =>
+  calls.filter((call) => call.method === 'save_billing_profile').at(-1)?.form
 
 async function chooseTrialPlan(page: Page) {
   await page.getByRole('button', { name: 'Upgrade' }).click()
@@ -144,50 +166,56 @@ test('an upgrade picks the plan first, with the cheapest one selected', async ({
   expect(calls.find((call) => call.method === 'change_plan')?.form.get('plan')).toBe('pro')
 })
 
-test('an upgrade asks for billing details after the plan, then shows only the payment step', async ({ page }) => {
+test('an upgrade asks for invoice details and payment in one step after the plan', async ({ page }) => {
   const calls = await openBilling(page, {
     get_billing: () => ({ message: billing({ profileComplete: false }) }),
     get_account_url: accountLinks,
     ...upgrade,
     get_billing_profile: emptyProfile,
-    save_billing_profile: () => ({ message: { saved: true } }),
     get_payment_gateways: stripeOnly,
+    create_payment_method_checkout: () => ({ message: { checkout_url: 'https://checkout.example.test/1', reference: 'ref-1' } }),
+  })
+  await page.evaluate(() => {
+    window.open = () => null
   })
 
   await chooseTrialPlan(page)
-  await expect(page.getByText('Step 2 of 3')).toBeVisible()
+  await expect(page.getByText('Step 2 of 2')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Upgrade' })).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByRole('button', { name: 'Continue with Stripe' }).click()
   await expect(page.getByText('Enter the name to show on invoices.')).toBeVisible()
-  expect(calls.some((call) => call.method === 'save_billing_profile')).toBe(false)
+  expect(calls.some((call) => call.method === 'create_payment_method_checkout')).toBe(false)
 
-  await page.getByLabel('Legal name').fill('Acme Inc')
+  await page.getByLabel('Name on invoices').fill('Acme Inc')
+  await page.getByLabel('Country').fill('United States')
   await page.getByLabel('Address').fill('1 Main St')
   await page.getByLabel('City').fill('Austin')
-  await page.getByLabel('Country').fill('United States')
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByRole('button', { name: 'Continue with Stripe' }).click()
 
-  await expect(page.getByText('Step 3 of 3')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Continue with Stripe' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Check status' })).toBeVisible()
   await expect(page.getByText('UPI')).toHaveCount(0)
-  expect(calls.find((call) => call.method === 'save_billing_profile')?.form.get('currency')).toBe('USD')
+  expect(savedProfile(calls)?.get('currency')).toBe('USD')
+  expect(savedProfile(calls)?.get('address_line1')).toBe('1 Main St')
 })
 
-test('India asks for the state and offers GSTIN', async ({ page }) => {
+test('India asks for the state and PIN code and offers GSTIN', async ({ page }) => {
   await openBilling(page, {
     get_billing: () => ({ message: billing({ profileComplete: false }) }),
     get_account_url: accountLinks,
     ...upgrade,
     get_billing_profile: emptyProfile,
+    get_payment_gateways: stripeOnly,
   })
 
   await chooseTrialPlan(page)
-  await expect(page.getByLabel('GSTIN', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('I have a GSTIN')).toHaveCount(0)
 
   await page.getByLabel('Country').fill('India')
-  await expect(page.getByLabel('GSTIN', { exact: true })).toBeVisible()
-  await expect(page.getByRole('textbox', { name: 'State (required)', exact: true })).toBeVisible()
+  await page.getByText('I have a GSTIN').click()
+  await expect(page.getByRole('textbox', { name: /^GSTIN/ })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: /^State/ })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: /^PIN code/ })).toBeVisible()
 })
 
 test('with lists from Central, country and an Indian state are picked from dropdowns', async ({ page }) => {
@@ -198,14 +226,16 @@ test('with lists from Central, country and an Indian state are picked from dropd
     get_billing_profile: () => ({
       message: { ...emptyProfile().message, countries: ['India', 'United States'], india_states: ['Karnataka', 'Maharashtra'] },
     }),
-    save_billing_profile: () => ({ message: { saved: true } }),
     get_payment_gateways: stripeOnly,
+    create_payment_method_checkout: () => ({ message: { checkout_url: 'https://checkout.example.test/1', reference: 'ref-1' } }),
+  })
+  await page.evaluate(() => {
+    window.open = () => null
   })
 
   await chooseTrialPlan(page)
-  await page.getByLabel('Legal name').fill('Acme Pvt Ltd')
+  await page.getByLabel('Name on invoices').fill('Acme Pvt Ltd')
   await page.getByLabel('Address').fill('1 MG Road')
-  await page.getByLabel('City').fill('Bengaluru')
   const country = page.getByRole('button', { name: /^Country/ })
   const state = page.getByRole('button', { name: /^State/ })
 
@@ -218,21 +248,23 @@ test('with lists from Central, country and an Indian state are picked from dropd
   await country.click()
   await page.keyboard.type('United')
   await page.getByRole('option', { name: 'United States', exact: true }).click()
-  await expect(page.getByRole('textbox', { name: /^State/ })).toHaveValue('')
+  await expect(page.getByRole('button', { name: /^State/ })).toHaveCount(0)
   await country.click()
   await page.keyboard.type('Ind')
   await page.getByRole('option', { name: 'India', exact: true }).click()
+  await expect(state).not.toContainText('Karnataka')
   await state.click()
   await page.getByRole('option', { name: 'Karnataka', exact: true }).click()
-  await page.getByRole('textbox', { name: /Phone/ }).fill('98765 43210')
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByLabel('PIN code').fill('560001')
+  await page.getByLabel('City').fill('Bengaluru')
+  await page.getByRole('button', { name: 'Continue with Stripe' }).click()
 
-  await expect(page.getByText('Step 3 of 3')).toBeVisible()
-  const saved = calls.find((call) => call.method === 'save_billing_profile')?.form
+  await expect(page.getByRole('button', { name: 'Check status' })).toBeVisible()
+  const saved = savedProfile(calls)
   expect(saved?.get('country')).toBe('India')
   expect(saved?.get('state')).toBe('Karnataka')
+  expect(saved?.get('pincode')).toBe('560001')
   expect(saved?.get('currency')).toBe('INR')
-  expect(saved?.get('phone')).toBe('+91-98765 43210')
 })
 
 test('a held mouse click picks a country and a calling code', async ({ page }) => {
@@ -241,7 +273,7 @@ test('a held mouse click picks a country and a calling code', async ({ page }) =
     get_account_url: accountLinks,
     ...upgrade,
     get_billing_profile: () => ({ message: { ...emptyProfile().message, countries: ['India', 'United States'] } }),
-    get_payment_gateways: stripeOnly,
+    get_payment_gateways: razorpayCard,
   })
   await chooseTrialPlan(page)
 
@@ -352,35 +384,40 @@ test('a failed plan list offers a retry, and Check more plans opens Central', as
   expect(await page.evaluate(() => (window as unknown as { opened: string }).opened)).toBe('https://cloud.example.test/plans')
 })
 
-test('India requires the state and a phone, and the currency follows the country', async ({ page }) => {
+test('India requires the state, PIN code and a phone, and the currency follows the country', async ({ page }) => {
+  await stubRazorpay(page)
   const calls = await openBilling(page, {
     get_billing: () => ({ message: billing({ profileComplete: false }) }),
     get_account_url: accountLinks,
     ...upgrade,
     get_billing_profile: emptyProfile,
-    save_billing_profile: () => ({ message: { saved: true } }),
-    get_payment_gateways: stripeOnly,
+    get_payment_gateways: razorpayCard,
+    add_payment_method: () => ({ message: { key_id: 'rzp_test', order_id: 'order_1', customer_id: 'cust_1', payment_method: 'pm-1', prefill: {} } }),
   })
 
   await chooseTrialPlan(page)
   await expect(page.getByLabel('Currency')).toHaveCount(0)
 
-  await page.getByLabel('Legal name').fill('Acme Pvt Ltd')
+  await page.getByLabel('Name on invoices').fill('Acme Pvt Ltd')
+  await page.getByLabel('Country').fill('India')
   await page.getByLabel('Address').fill('1 MG Road')
   await page.getByLabel('City').fill('Bengaluru')
-  await page.getByLabel('Country').fill('India')
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByRole('button', { name: 'Continue with Razorpay' }).click()
 
-  await expect(page.getByText('Choose your state. GST needs it.')).toBeVisible()
+  await expect(page.getByText('Choose your state.')).toBeVisible()
+  await expect(page.getByText('Enter your PIN code.')).toBeVisible()
+  expect(calls.some((call) => call.method === 'add_payment_method')).toBe(false)
+
+  await page.getByRole('textbox', { name: /^State/ }).fill('Karnataka')
+  await page.getByRole('textbox', { name: /^PIN code/ }).fill('560001')
+  await page.getByRole('button', { name: 'Continue with Razorpay' }).click()
   await expect(page.getByText('Enter a phone number. Razorpay needs it to save a card.')).toBeVisible()
-  expect(calls.some((call) => call.method === 'save_billing_profile')).toBe(false)
 
-  await page.getByRole('textbox', { name: 'State (required)', exact: true }).fill('Karnataka')
   await page.getByRole('textbox', { name: /Phone/ }).fill('9876543210')
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByRole('button', { name: 'Continue with Razorpay' }).click()
 
-  await expect(page.getByText('Step 3 of 3')).toBeVisible()
-  expect(calls.find((call) => call.method === 'save_billing_profile')?.form.get('currency')).toBe('INR')
+  await expect.poll(() => calls.some((call) => call.method === 'add_payment_method')).toBe(true)
+  expect(savedProfile(calls)?.get('currency')).toBe('INR')
 })
 
 test('a trial held by the spending limit says why and offers no payment action', async ({ page }) => {
@@ -430,7 +467,7 @@ test('Razorpay checkout takes clicks while the settings dialog is open', async (
   const card = page.locator('#rzp-card')
   await card.click()
   await expect(card).toBeFocused()
-  await expect(page.getByRole('heading', { name: 'Payment method' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Invoice and payment' })).toBeVisible()
   await page.locator('#rzp-pay').click()
 
   await page.locator('#rzp-close').click()
@@ -447,7 +484,7 @@ test('Razorpay explains its mandate limit for a card and for UPI', async ({ page
   })
 
   await chooseTrialPlan(page)
-  await expect(page.getByText('Razorpay shows a high limit. We charge only your monthly bill and refund the ₹1 setup.')).toBeVisible()
+  await expect(page.getByText('Razorpay shows a high limit. We charge only your monthly bill and refund the ₹1 setup payment.')).toBeVisible()
   await page.getByText('UPI', { exact: true }).click()
   await expect(page.getByText('Razorpay asks you to approve payments up to your spending limit.')).toBeVisible()
 })
@@ -552,4 +589,39 @@ test('a move that is still running opens its progress page when billing opens ag
   await openBilling(page, { get_billing: () => ({ message: moving }), get_account_url: accountLinks })
 
   await expect(page).toHaveURL(/progress=1/)
+})
+
+test('upgrade steps go to Pulse only when the site shares usage data', async ({ page }) => {
+  let pulseLoads = 0
+  await page.route('https://pulse.m.frappe.cloud/**', (route) => {
+    pulseLoads++
+    return route.abort()
+  })
+  await openBilling(page, {
+    get_billing: () => ({ message: billing({ profileComplete: false }) }),
+    get_account_url: accountLinks,
+    ...upgrade,
+    get_billing_profile: emptyProfile,
+    get_payment_gateways: stripeOnly,
+    boot_config: () => ({ message: { enabled: false } }),
+  })
+
+  await chooseTrialPlan(page)
+  await page.getByRole('button', { name: 'Continue with Stripe' }).click()
+  await expect(page.getByText('Enter the name to show on invoices.')).toBeVisible()
+  expect(pulseLoads).toBe(0)
+
+  // Desk has its own telemetry, which already knows whether the site shares usage data.
+  await page.evaluate(() => {
+    const events: unknown[] = []
+    Object.assign(window, { events, frappe: { telemetry: { capture: (...args: unknown[]) => events.push(args) } } })
+  })
+  await page.getByLabel('Name on invoices').fill('Acme Inc')
+  await page.getByRole('button', { name: 'Continue with Stripe' }).click()
+
+  const events = await page.evaluate(() => (window as unknown as { events: [string, string, Record<string, unknown>][] }).events)
+  expect(events[0][0]).toBe('upgrade_details_invalid')
+  expect(events[0][1]).toBe('cloud_settings')
+  expect(events[0][2].fields).toEqual(['address', 'city', 'country'])
+  expect(JSON.stringify(events)).not.toContain('Acme Inc')
 })
