@@ -351,7 +351,6 @@ onUnmounted(() => clearTimeout(timer))
                     v-if="pending"
                     size="xs"
                     variant="subtle"
-                    icon-right="lucide-square-terminal"
                     @click="openTaskLog({ id: pending.task_id })"
                   >
                     <template #prefix><Spinner size="xs" /></template>
@@ -399,6 +398,16 @@ onUnmounted(() => clearTimeout(timer))
                       @click="confirmRestore = true"
                     >
                       Restore backup
+                    </Button>
+
+                    <Button
+                      size="xs"
+                      variant="subtle"
+                      icon-left="lucide-circle-slash"
+                      :loading="acting"
+                      @click="confirmDismiss = true"
+                    >
+                      Dismiss update
                     </Button>
                   </template>
                 </div>
