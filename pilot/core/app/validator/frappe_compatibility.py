@@ -13,7 +13,6 @@ if typing.TYPE_CHECKING:
     from pilot.core.app import App
 
 
-
 class FrappeCompatibilityCheck:
     """Check the bench actually satisfies the app versions an app declares.
 
@@ -138,11 +137,11 @@ print(json.dumps({"version": version}))
             return None
 
         bench_python = get_bench_python(app)
-        data = run_in_bench(bench_python, FrappeCompatibilityCheck.version_ast_script, {"path": str(init_file)})
+        data = run_in_bench(
+            bench_python, FrappeCompatibilityCheck.version_ast_script, {"path": str(init_file)}
+        )
         if "syntax_error" in data:
-            raise AppValidationError(
-                f"'{name}' has syntax errors in __init__.py: {data['syntax_error']}"
-            )
+            raise AppValidationError(f"'{name}' has syntax errors in __init__.py: {data['syntax_error']}")
         version_str = data.get("version")
         if version_str is not None:
             with contextlib.suppress(InvalidVersion):

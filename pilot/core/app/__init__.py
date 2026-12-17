@@ -495,7 +495,11 @@ class App:
                 self.install_required_apps(on_progress, skip_assets, on_step) if install_dependencies else []
             )
             if self.is_staged:
+                # If not marketplace app run all the checks.
                 self.validate()
+            else:
+                # If is marketplace app we still need to run compatibility checks
+                self.check_compatibility()
             self.promote()
         except BenchError:
             self._undo_clone(existing_clone)
@@ -574,6 +578,13 @@ class App:
         from pilot.core.app.validator import Validator
 
         Validator(self).validate()
+
+    def check_compatibility(self) -> None:
+        """Check this app and the bench's other apps support each other's versions.
+        The marketplace vets an app's structure, but not the bench it lands on."""
+        from pilot.core.app.validator.frappe_compatibility import FrappeCompatibilityCheck
+
+        FrappeCompatibilityCheck().run(self)
 
     def _install_into_environment(self) -> None:
         """Install the app into the bench environment."""
