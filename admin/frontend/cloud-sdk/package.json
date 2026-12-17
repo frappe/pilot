@@ -1,6 +1,10 @@
 {
   "name": "@frappe/cloud-sdk",
+<<<<<<< HEAD
   "version": "0.7.1",
+=======
+  "version": "0.8.1",
+>>>>>>> 7d9d46a (feat(cloud-settings): upgrade in two steps and track where it stops (#1086))
   "description": "API client and dialog for Frappe Cloud site settings",
   "repository": {
     "type": "git",

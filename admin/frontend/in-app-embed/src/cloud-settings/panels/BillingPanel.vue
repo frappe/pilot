@@ -18,6 +18,7 @@ import TrialCard from '../components/TrialCard.vue'
 import { openExternal } from '../external'
 import { formatDate, useInvoicePayment } from '../invoicePayment'
 import { useErrorMessage, type Store } from '../store'
+import { trackUpgrade } from '../telemetry'
 
 const __ = useTranslation()
 const getErrorMessage = useErrorMessage()
@@ -84,15 +85,22 @@ const chosenPlan = ref<PlanOption | null>(null)
 const openSteps = (firstSteps: Step[]) => {
   replaceError.value = ''
   chosenPlan.value = null
-  const needsPayment = !billing.value?.payment_method
-  const needsProfile = needsPayment && !billing.value?.profile_complete
+  // Invoice details sit on the payment step, so there is no separate billing details step.
   steps.value = [...firstSteps]
-  if (needsProfile) steps.value.push('profile')
-  if (needsPayment) steps.value.push('payment')
+  if (!billing.value?.payment_method) steps.value.push('payment')
   flow.value = steps.value[0]
 }
 
 const startUpgrade = () => openSteps(['plan'])
+
+const closeFlow = () => {
+  trackUpgrade('closed', { step: flow.value })
+  flow.value = ''
+}
+
+watch(flow, (step) => {
+  if (step === 'plan' || step === 'payment') trackUpgrade('step_viewed', { step })
+})
 
 // The new card is added first, so a paid site is never left without a way to pay.
 const changeCard = () => {
@@ -214,7 +222,7 @@ const invoicePayment = useInvoicePayment(async () => {
 
       <section
         v-if="chosenPlan && isAddingPayment"
-        class="flex items-center gap-3 rounded-6 border border-outline-gray-1.5 px-4 py-3"
+        class="flex items-center gap-3 rounded-6 border border-outline-gray-1.5 p-3"
       >
         <div class="min-w-0 flex-1">
           <p class="text-sm text-ink-gray-5">{{ __("Upgrading to") }}</p>
@@ -231,7 +239,7 @@ const invoicePayment = useInvoicePayment(async () => {
         v-if="flow === 'profile'"
         :store="store"
         :step="stepLabel('profile')"
-        @close="flow = ''"
+        @close="closeFlow"
         @saved="nextStep('profile')"
       />
 
@@ -239,7 +247,7 @@ const invoicePayment = useInvoicePayment(async () => {
         v-else-if="flow === 'payment'"
         :store="store"
         :step="stepLabel('payment')"
-        @close="flow = ''"
+        @close="closeFlow"
         @added="finishPayment"
       />
 
@@ -247,7 +255,7 @@ const invoicePayment = useInvoicePayment(async () => {
         v-if="flow === 'plan'"
         :store="store"
         :step="stepLabel('plan')"
-        @close="flow = ''"
+        @close="closeFlow"
         @chosen="onPlanChosen"
       />
 
