@@ -15,6 +15,8 @@ import UpiLogo from '../assets/UPI-1.svg?inline'
 import { openExternal } from '../external'
 import { holdRazorpayCheckout, releaseRazorpayCheckout } from '../razorpayCheckout'
 import { useErrorMessage, type Store } from '../store'
+import { trackUpgrade } from '../telemetry'
+import BillingDetailsFields from './BillingDetailsFields.vue'
 import ChoiceTile from './ChoiceTile.vue'
 import { GATEWAY_LOGOS } from './gatewayLogos'
 import PanelSkeleton from './PanelSkeleton.vue'
@@ -31,7 +33,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
-const emit = defineEmits(['close', 'added'])
+const emit = defineEmits<{ close: []; added: [] }>()
 const store = props.store
 
 const RAZORPAY_SDK = 'https://checkout.razorpay.com/v1/checkout.js'
@@ -83,7 +85,7 @@ const paymentNote = computed(() => {
     return __('We verify your card with a small refunded charge, then bill you at the end of each cycle.')
   if (method.value === 'UPI Autopay')
     return __('Razorpay asks you to approve payments up to your spending limit. We charge only your monthly bill, on its due date. We refund the ₹1 setup payment.')
-  return __('Razorpay shows a high limit. We charge only your monthly bill and refund the ₹1 setup.')
+  return __('Razorpay shows a high limit. We charge only your monthly bill and refund the ₹1 setup payment.')
 })
 
 // Razorpay needs a phone to save a card, which Central takes from the billing profile when it has one.
@@ -92,6 +94,7 @@ const needsContact = computed(
 )
 
 const contactError = ref('')
+const details = ref<InstanceType<typeof BillingDetailsFields> | null>(null)
 const canContinue = computed(() => Boolean(gateway.value) && !working.value)
 
 watch(
@@ -117,11 +120,12 @@ const load = async () => {
 onMounted(load)
 onBeforeUnmount(releaseRazorpayCheckout)
 
-const start = () => {
+const start = async () => {
   if (!canContinue.value || !gateway.value) return
+  if (!(await details.value?.save())) return
 
   contactError.value = needsContact.value && !contact.value.trim() ? __('Enter a phone number. Razorpay needs it to save a card.') : ''
-  if (contactError.value) return
+  if (contactError.value) return trackUpgrade('details_invalid', { fields: ['phone'] })
 
   return gateway.value.adapter_key === 'Razorpay' ? startRazorpay() : startStripe()
 }
@@ -187,6 +191,7 @@ const openRazorpayCheckout = (handles: PaymentMethodSetup) => {
     handler: (response: RazorpayResponse) => confirmRazorpay(handles.payment_method, response),
     modal: {
       ondismiss: () => {
+        trackUpgrade('checkout_dismissed', { gateway: 'Razorpay', method: method.value })
         releaseRazorpayCheckout()
         working.value = false
       },
@@ -286,21 +291,25 @@ const run = async (action: () => Promise<void>) => {
 </script>
 
 <template>
-  <section class="space-y-4">
+  <form class="space-y-6" novalidate @submit.prevent="checkout ? check() : start()">
     <div>
       <p v-if="step" class="text-p-sm text-ink-gray-5">{{ step }}</p>
-
-      <h3 class="text-base-semibold text-ink-gray-8" :class="step && 'mt-1'">{{ __("Payment method") }}</h3>
+      <h3 class="text-base-semibold text-ink-gray-8" :class="step && 'mt-1'">
+        {{ __("Invoice and payment") }}
+      </h3>
     </div>
 
-    <ErrorMessage :message="error" />
+    <div class="space-y-4">
+      <h4 class="text-base-medium text-ink-gray-8">{{ __("Invoice details") }}</h4>
+      <BillingDetailsFields ref="details" @country-changed="load" />
+    </div>
 
-    <div v-if="methods.length > 1">
-      <p class="mb-2 text-p-sm text-ink-gray-5">
-        {{ __("Pay by") }}
-      </p>
+    <div class="space-y-4 border-t border-outline-gray-1 pt-6">
+      <h4 class="text-base-medium text-ink-gray-8">{{ __("Payment") }}</h4>
 
-      <div class="grid gap-3 sm:grid-cols-2">
+      <ErrorMessage :message="error" />
+
+      <div v-if="methods.length > 1" class="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3">
         <ChoiceTile
           v-for="option in methods"
           :key="option.value"
@@ -313,76 +322,73 @@ const run = async (action: () => Promise<void>) => {
           @click="method = option.value"
         />
       </div>
-    </div>
 
-    <div v-if="!gateways || visibleGateways.length !== 1">
-      <p class="mb-2 text-p-sm text-ink-gray-5">{{ __("Pay through") }}</p>
-      <PanelSkeleton v-if="!gateways && !error" kind="tiles" :rows="1" />
-      <Button v-else-if="!gateways" :label="__('Try again')" @click="load" />
+      <div v-if="!gateways || visibleGateways.length !== 1">
+        <p class="mb-2 text-p-sm text-ink-gray-5">{{ __("Pay through") }}</p>
+        <PanelSkeleton v-if="!gateways && !error" kind="tiles" :rows="1" />
+        <Button v-else-if="!gateways" :label="__('Try again')" @click="load" />
 
-      <div v-else-if="!visibleGateways.length" class="space-y-2">
-        <p class="text-p-sm text-ink-gray-5">
-          {{ __(
-              "No gateway is available for this payment type in your billing currency.",
-            ) }}
-        </p>
+        <div v-else-if="!visibleGateways.length" class="space-y-2">
+          <p class="text-p-sm text-ink-gray-5">
+            {{ __("No gateway is available for this payment type in your billing currency.") }}
+          </p>
+          <Button
+            v-if="accountUrl"
+            icon-right="lucide-arrow-up-right"
+            :label="__('Manage account')"
+            @click="openExternal(accountUrl)"
+          />
+        </div>
 
-        <Button
-          v-if="accountUrl"
-          icon-right="lucide-arrow-up-right"
-          :label="__('Manage account')"
-          @click="openExternal(accountUrl)"
+        <div v-else class="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3">
+          <ChoiceTile
+            v-for="option in visibleGateways"
+            :key="option.name"
+            :label="option.label"
+            :hint="option.subtitle"
+            :image="GATEWAY_LOGOS[option.adapter_key]"
+            :selected="selected === option.name"
+            :disabled="working || !!checkout"
+            @click="selected = option.name"
+          />
+        </div>
+      </div>
+
+      <div v-if="needsContact" class="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-4">
+        <PhoneInput
+          v-model="contact"
+          required
+          :label="__('Phone')"
+          :country="profile.country"
+          :disabled="working"
+          :error="contactError"
         />
       </div>
 
-      <div v-else class="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3">
-        <ChoiceTile
-          v-for="option in visibleGateways"
-          :key="option.name"
-          :label="option.label"
-          :hint="option.subtitle"
-          :image="GATEWAY_LOGOS[option.adapter_key]"
-          :selected="selected === option.name"
-          :disabled="working || !!checkout"
-          @click="selected = option.name"
-        />
-      </div>
+      <p class="flex items-start gap-1.5 text-p-sm text-ink-gray-5">
+        <span class="lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        {{ paymentNote }}
+      </p>
+
+      <p v-if="message" class="flex items-start gap-1.5 text-p-sm text-ink-gray-5">
+        <span class="lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        {{ message }}
+      </p>
+
+      <PaymentTrustNote :gateway="gateway" />
     </div>
-
-    <PhoneInput
-      v-if="needsContact"
-      v-model="contact"
-      class="max-w-md"
-      required
-      :label="__('Phone')"
-      :country="profile.country"
-      :disabled="working"
-      :error="contactError"
-    />
-
-    <p class="flex items-start gap-1.5 text-p-sm text-ink-gray-5">
-      <span class="lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-      {{ paymentNote }}
-    </p>
-
-    <p v-if="message" class="flex items-start gap-1.5 text-p-sm text-ink-gray-5">
-      <span class="lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-      {{ message }}
-    </p>
-
-    <PaymentTrustNote :gateway="gateway" />
 
     <div class="flex justify-end gap-2">
-      <Button :disabled="working" @click="emit('close')" :label="__('Cancel')" />
+      <Button :disabled="working" :label="__('Cancel')" @click="emit('close')" />
 
       <template v-if="checkout">
-        <Button @click="openExternal(checkout.checkout_url)" :label="__('Reopen checkout')" />
-        <Button variant="solid" :loading="working" @click="check" :label="__('Check status')" />
+        <Button :label="__('Reopen checkout')" @click="openExternal(checkout.checkout_url)" />
+        <Button type="submit" variant="solid" :loading="working" :label="__('Check status')" />
       </template>
 
-      <Button v-else variant="solid" :loading="working" :disabled="!canContinue" @click="start">
+      <Button v-else type="submit" variant="solid" :loading="working" :disabled="!canContinue">
         {{ gateway ? __("Continue with {0}", [gateway.label]) : __("Continue") }}
       </Button>
     </div>
-  </section>
+  </form>
 </template>
