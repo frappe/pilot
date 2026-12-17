@@ -406,3 +406,108 @@ def test_skip_assets_refuses_a_production_bench(tmp_path: Path) -> None:
 
     with pytest.raises(BenchError, match="production bench"):
         _provisioner(tmp_path, skip_assets=True)
+
+
+@pytest.mark.parametrize(
+    ("cpus", "mem_mb", "readable", "expected"),
+    [
+        (1, 8192, True, False),
+        (4, 2048, True, False),
+        (4, 3100, True, False),
+        (4, 8192, False, False),
+        (2, 4608, True, True),
+    ],
+)
+def test_can_overlap_asset_build_requires_cpu_and_memory_headroom(
+    monkeypatch: pytest.MonkeyPatch, cpus: int, mem_mb: int, readable: bool, expected: bool
+) -> None:
+    from pilot.managers.platform import HostPlatform
+
+    monkeypatch.setattr(HostPlatform, "available_cpu_count", property(lambda self: cpus))
+    monkeypatch.setattr("pilot.core.build_memory.can_read_memory", lambda: readable)
+    monkeypatch.setattr("pilot.core.build_memory.available_memory_mb", lambda: mem_mb)
+    assert SiteProvisioner.can_overlap_asset_build() is expected
+
+
+def _stub_provisioner_side_effects(provisioner: SiteProvisioner, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Site, "enable_scheduler", MagicMock())
+    for attr in (
+        "write_storage_credentials",
+        "write_email_sender_name",
+        "write_route_policy",
+        "install_apps",
+        "write_pilot_communication_config",
+        "add_to_hosts",
+        "reload_nginx",
+    ):
+        monkeypatch.setattr(provisioner, attr, MagicMock())
+    monkeypatch.setattr(provisioner.bench, "write_common_site_config", MagicMock())
+
+
+def test_provision_overlaps_asset_build_when_host_has_headroom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    provisioner = _provisioner(tmp_path)
+    barrier = threading.Barrier(2, timeout=5)
+
+    monkeypatch.setattr(SiteProvisioner, "can_overlap_asset_build", staticmethod(lambda: True))
+    monkeypatch.setattr(provisioner, "missing_asset_apps", lambda: [MagicMock()])
+    monkeypatch.setattr(Site, "create", lambda self, db_type=None: barrier.wait())
+    monkeypatch.setattr(provisioner, "build_missing_assets", lambda apps=None: barrier.wait())
+    _stub_provisioner_side_effects(provisioner, monkeypatch)
+
+    provisioner._provision(via_wildcard=False, on_progress=lambda _: None, schedule_backups=False)
+
+
+def test_provision_runs_assets_sequentially_when_overlap_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provisioner = _provisioner(tmp_path)
+    events: list[str] = []
+
+    monkeypatch.setattr(SiteProvisioner, "can_overlap_asset_build", staticmethod(lambda: False))
+    monkeypatch.setattr(Site, "create", lambda self, db_type=None: events.append("create"))
+    monkeypatch.setattr(Site, "enable_scheduler", lambda self: events.append("scheduler"))
+    monkeypatch.setattr(provisioner, "build_missing_assets", lambda apps=None: events.append("assets"))
+    monkeypatch.setattr(provisioner, "add_to_hosts", lambda site: events.append("hosts"))
+    for attr in (
+        "write_storage_credentials",
+        "write_email_sender_name",
+        "write_route_policy",
+        "install_apps",
+        "write_pilot_communication_config",
+        "reload_nginx",
+    ):
+        monkeypatch.setattr(provisioner, attr, MagicMock())
+    monkeypatch.setattr(provisioner.bench, "write_common_site_config", MagicMock())
+
+    provisioner._provision(via_wildcard=False, on_progress=lambda _: None, schedule_backups=False)
+    assert events == ["create", "scheduler", "assets", "hosts"]
+
+
+def test_provision_attaches_overlap_build_error_without_self_noting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provisioner = _provisioner(tmp_path)
+    monkeypatch.setattr(SiteProvisioner, "can_overlap_asset_build", staticmethod(lambda: True))
+    monkeypatch.setattr(provisioner, "missing_asset_apps", lambda: [MagicMock()])
+    _stub_provisioner_side_effects(provisioner, monkeypatch)
+    monkeypatch.setattr(
+        provisioner,
+        "build_missing_assets",
+        lambda apps=None: (_ for _ in ()).throw(RuntimeError("build failed")),
+    )
+
+    monkeypatch.setattr(Site, "create", lambda self, db_type=None: None)
+    with pytest.raises(RuntimeError, match="build failed") as build_only:
+        provisioner._provision(via_wildcard=False, on_progress=lambda _: None, schedule_backups=False)
+    assert not getattr(build_only.value, "__notes__", [])
+
+    monkeypatch.setattr(
+        Site, "create", lambda self, db_type=None: (_ for _ in ()).throw(RuntimeError("create failed"))
+    )
+    with pytest.raises(RuntimeError, match="create failed") as both_failed:
+        provisioner._provision(via_wildcard=False, on_progress=lambda _: None, schedule_backups=False)
+    assert any("build failed" in note for note in both_failed.value.__notes__)
