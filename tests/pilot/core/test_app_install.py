@@ -258,3 +258,25 @@ def test_install_refuses_an_uninitialised_bench_before_cloning(tmp_path: Path, m
         app.install()
 
     clone.assert_not_called()
+
+
+def test_install_checks_a_marketplace_app_against_the_bench(tmp_path: Path) -> None:
+    """The marketplace vets an app's structure, not the versions already on this bench."""
+    bench = make_bench(tmp_path)
+    bench.create_directories()
+
+    with (
+        patch.object(App, "is_marketplace", property(lambda self: True)),
+        patch.object(AppRepository, "clone", _cloner("whatsapp", [])),
+        patch.object(App, "validate") as validate,
+        patch.object(
+            App,
+            "check_compatibility",
+            side_effect=AppValidationError("helpdesk supports whatsapp >=1.7.0,<2.0.0"),
+        ),
+        pytest.raises(AppValidationError, match="helpdesk supports whatsapp"),
+    ):
+        _make_app(bench, "whatsapp").install()
+
+    validate.assert_not_called()
+    assert list(bench.apps_path.iterdir()) == []
