@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pilot.config import BenchConfig
+from pilot.exceptions import DomainProviderError, DomainProviderUnavailableError
 
 
 def _client(bench_root: Path):
@@ -67,6 +68,37 @@ def test_rename_can_make_the_new_name_primary(tmp_path: Path) -> None:
 
     assert queue.call_args.kwargs["make_primary"] is True
     assert refused.status_code == 422
+
+
+def _rename_with_provider_error(tmp_path: Path, error: Exception):
+    bench_root = tmp_path / "bench"
+    client = _client(bench_root)
+    _make_site(bench_root, "old.localhost")
+    with (
+        patch(
+            "pilot.core.adapters.domain_provider.DomainRouteProvider.check_new_site_name", side_effect=error
+        ),
+        patch("pilot.tasks.rename_site.RenameSiteTask.queue", return_value="task-1") as queue,
+    ):
+        response = client.post(
+            "/api/v1/sites/old.localhost/actions/rename", json={"new_name": "new.localhost"}
+        )
+    return response, queue
+
+
+def test_rename_is_queued_when_the_domain_provider_gives_no_answer(tmp_path: Path) -> None:
+    """The task asks the provider again, so a new server with no DNS yet can accept the rename."""
+    _, queue = _rename_with_provider_error(tmp_path, DomainProviderUnavailableError("no answer"))
+
+    assert queue.call_args.kwargs["new_name"] == "new.localhost"
+
+
+def test_rename_to_a_reserved_name_is_refused_before_the_task(tmp_path: Path) -> None:
+    response, queue = _rename_with_provider_error(tmp_path, DomainProviderError("The name is reserved."))
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["message"] == "The name is reserved."
+    queue.assert_not_called()
 
 
 def test_rename_of_an_unknown_site_is_a_404(tmp_path: Path) -> None:

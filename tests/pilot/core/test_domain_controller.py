@@ -7,7 +7,12 @@ import pytest
 from pilot.config import BenchConfig, SiteConfig
 from pilot.core.adapters.domain_provider import DomainRouteProvider
 from pilot.core.bench import Bench
-from pilot.exceptions import BenchError, DomainConflictError, DomainProviderError
+from pilot.exceptions import (
+    BenchError,
+    DomainConflictError,
+    DomainProviderError,
+    DomainProviderUnavailableError,
+)
 from pilot.managers.nginx import NginxConfigRenderer
 from pilot.managers.platform import HostPlatform
 
@@ -115,6 +120,19 @@ def test_check_new_site_name_raises_when_the_provider_declines(tmp_path: Path, m
 
     with pytest.raises(DomainConflictError, match="generate-dns-records declined"):
         DomainRouteProvider(_make_bench(tmp_path)).check_new_site_name("shop.example.com")
+
+
+@pytest.mark.parametrize(("exit_code", "is_unavailable"), [(75, True), (1, False)])
+def test_only_exit_code_75_means_that_the_provider_gave_no_answer(
+    tmp_path: Path, monkeypatch, exit_code: int, is_unavailable: bool
+) -> None:
+    body = f"#!/bin/sh\necho 'the reason' >&2\nexit {exit_code}\n"
+    _install_provider(tmp_path, monkeypatch, body)
+
+    with pytest.raises(DomainProviderError, match="the reason") as raised:
+        DomainRouteProvider(_make_bench(tmp_path)).check_new_site_name("shop.example.com")
+
+    assert isinstance(raised.value, DomainProviderUnavailableError) is is_unavailable
 
 
 def test_register_passes_domain_only_and_persists(tmp_path: Path, monkeypatch) -> None:
@@ -310,5 +328,5 @@ def test_a_provider_that_does_not_answer_fails_within_its_timeout(monkeypatch) -
     monkeypatch.setattr(HostPlatform, "get_executable_path", lambda self, name: "/usr/local/bin/bench-domain-provider")
     monkeypatch.setattr(domain_provider.subprocess, "run", hang)
 
-    with pytest.raises(DomainProviderError, match="did not answer within 30 seconds"):
+    with pytest.raises(DomainProviderUnavailableError, match="did not answer within 30 seconds"):
         DomainRouteProvider.proxy_servers()

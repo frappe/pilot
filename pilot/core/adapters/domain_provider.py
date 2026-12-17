@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING
 from pilot.config.proxy import is_cloudflare_address
 from pilot.config.route import RoutePolicy
 from pilot.core.bench.directory import BenchDirectory
-from pilot.exceptions import BenchError, DomainConflictError, DomainProviderError
+from pilot.exceptions import (
+    BenchError,
+    DomainConflictError,
+    DomainProviderError,
+    DomainProviderUnavailableError,
+)
 from pilot.internal.atomic_file import exclusive_file_lock, replace_private_text_locked
 from pilot.internal.hostnames import normalize_host
 from pilot.managers.platform import HostPlatform
@@ -25,16 +30,24 @@ if TYPE_CHECKING:
 # Data verbs return one JSON value on stdout; register/deregister stdout is ignored.
 _PROVIDER_BIN = "bench-domain-provider"
 _PROVIDER_TIMEOUT_SECONDS = 30
+# EX_TEMPFAIL in sysexits.h: the provider could not reach its control plane.
+_PROVIDER_UNAVAILABLE_EXIT_CODE = 75
 
 
 def _run_provider(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run the provider command; raise when it times out."""
+    """Run the provider command; raise when it gives no answer."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=_PROVIDER_TIMEOUT_SECONDS)
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=_PROVIDER_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
-        raise DomainProviderError(
+        raise DomainProviderUnavailableError(
             f"{_PROVIDER_BIN} {argv[1]} did not answer within {_PROVIDER_TIMEOUT_SECONDS} seconds."
         ) from error
+
+    if result.returncode == _PROVIDER_UNAVAILABLE_EXIT_CODE:
+        raise DomainProviderUnavailableError(
+            result.stderr.strip() or f"{_PROVIDER_BIN} {argv[1]} is not available."
+        )
+    return result
 
 
 class DomainRouteProvider:
