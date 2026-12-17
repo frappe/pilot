@@ -7,6 +7,7 @@ import pytest
 
 from pilot.config import PostgresConfig
 from pilot.exceptions import DatabaseError
+from pilot.internal.postgres_startup import run as run_sizing
 from pilot.managers.database.postgres import PostgresManager
 
 MODULE = "pilot.managers.database.postgres"
@@ -356,6 +357,20 @@ def test_the_sizing_unit_runs_before_each_start_and_cannot_stop_it(tmp_path) -> 
     assert " -P -m pilot.internal.postgres_startup\n" in text
     assert "RemainAfterExit" not in text
     assert m.sizing_dependency.startswith("Wants=pilot-postgres-sizing.service\nAfter=")
+
+
+def test_a_failed_sizing_at_start_is_logged_and_keeps_the_last_settings(tmp_path, caplog) -> None:
+    sizing = tmp_path / "pilot-memory.conf"
+    sizing.write_text("shared_buffers = 512MB\n")
+    with (
+        patch.object(PostgresManager, "config_dir", new_callable=PropertyMock, return_value=tmp_path),
+        patch.object(PostgresManager, "_total_memory_mb", side_effect=DatabaseError("no memory total")),
+    ):
+        assert run_sizing() == 1
+
+    assert "Could not size PostgreSQL from host memory" in caplog.text
+    assert "no memory total" in caplog.text
+    assert sizing.read_text() == "shared_buffers = 512MB\n"
 
 
 def test_ensure_port_available_raises_when_port_taken() -> None:
