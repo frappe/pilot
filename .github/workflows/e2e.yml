@@ -101,12 +101,12 @@ jobs:
       - name: Install MariaDB
         if: matrix.db_type == 'mariadb'
         env:
-          MARIADB_REPO_SETUP_URL: https://r.mariadb.com/downloads/mariadb_repo_setup
           MARIADB_VERSION: "11.8"
         run: |
-          curl -LsSf "$MARIADB_REPO_SETUP_URL" -o /tmp/mariadb_repo_setup
-          sudo bash /tmp/mariadb_repo_setup \
-            --mariadb-server-version="mariadb-$MARIADB_VERSION"
+          sudo curl -fsSL --create-dirs https://supplychain.mariadb.com/mariadb-keyring-2025.gpg \
+            -o /etc/apt/keyrings/mariadb-keyring.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/mariadb-keyring.gpg] https://deb.mariadb.org/$MARIADB_VERSION/ubuntu noble main" |
+            sudo tee /etc/apt/sources.list.d/mariadb.list
           sudo apt-get update -y
           sudo apt-get install -y mariadb-server mariadb-client libmariadb-dev
           mariadbd --version
