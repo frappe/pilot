@@ -32,10 +32,11 @@ Every check runs on every path - `get-app`, `update`/migration, and `switch-bran
 drop a `pyproject.toml` or a declaration as easily as it can break a hook, so an app that has moved
 is held to the same standard as one being installed.
 
-Apart from the file patterns in [Ignoring files](#ignoring-files), there is no way past the
-checks: no flag, no override, on any path, including the marketplace dependencies pilot installs on
-an app's behalf. An app that cannot pass them cannot get onto a bench, so everything installed is
-known to have passed.
+Installing a marketplace app is the one exception: the marketplace has already vetted the app itself, so only [Frappe compatibility](#frappe-compatibility) runs. That check depends on what else is on the bench, which the marketplace cannot know. This covers any `get-app` of a repository the marketplace lists, whatever branch is asked for, and the dependencies pilot installs on an app's behalf. Updates and branch switches of a marketplace app run every check.
+
+The marketplace lists an app when its release fits the bench's Frappe version. It does not compare the release with the other apps on the bench, so a listed app can still fail to install on the compatibility check.
+
+Apart from the file patterns in [Ignoring files](#ignoring-files), there is no way past the checks: no flag, no override, on any path. An app that cannot pass them cannot get onto a bench, so everything installed is known to have passed.
 
 Validating on update matters most for resolution: the reinstall that follows runs `uv pip install`
 with no constraints, so it resolves only that app's own requirements and will move a package
@@ -67,8 +68,7 @@ The table holds Frappe apps only. `[project.optional-dependencies]` is not read 
 entries are PyPI packages, and a package can share a name with an unrelated app on the bench, as
 the `raven` Sentry client does with the Raven app.
 
-Both tables are checked in both directions. Updating whatsapp to `2.0.0` on a bench whose CRM
-declares the range above fails on the whatsapp update, not later when CRM moves:
+Both tables are checked in both directions. Installing or updating whatsapp to `2.0.0` on a bench whose CRM declares the range above fails on whatsapp, not later when CRM moves:
 
 ```
 'whatsapp' doesn't fit the app versions on this bench:

@@ -52,15 +52,9 @@ admin/frontend/in-app-embed/  Cloud Settings UI: Desk IIFE and SDK ES runtime (s
 
 `App` represents one app repository. It owns cloning, dependency install, validation, revision pins, and app metadata.
 
-`App.install` puts the app in `.staging`, validates there, then moves it into `apps/` under its importable name. An app
-already sitting in `apps/` is moved into staging too, and moved back if it fails - nothing unvetted stays in the
-directory that `bench.apps()` scans to decide what to update, reinstall and constrain. A failed install is undone, so a
-half-installed app never reaches a site.
+`App.install` puts an app from a repository in `.staging`, validates there, then moves it into `apps/` under its importable name. An app already sitting in `apps/` is moved into staging too, and moved back if it fails - nothing unvetted stays in the directory that `bench.apps()` scans to decide what to update, reinstall and constrain. A marketplace app is cloned straight into `apps/` and removed again if its compatibility check fails. A failed install is undone, so a half-installed app never reaches a site.
 
-`App.validate` runs every check, and is the only gate: install, `update` and `switch-branch` all use it, so an app that
-has moved revision is held to the same standard as a new one. `pilot.core.app.validator` holds one class per check,
-each raising `AppValidationError` with the fix. See [App Dependencies](app-dependencies.md) for what apps must declare
-and how conflicts between them are resolved.
+`App.validate` runs every check: install, `update` and `switch-branch` all use it, so an app that has moved revision is held to the same standard as a new one. Installing a marketplace app runs only `App.check_compatibility`, because the marketplace vets the app itself but not the bench it lands on. `pilot.core.app.validator` holds one class per check, each raising `AppValidationError` with the fix. See [App Dependencies](app-dependencies.md) for what apps must declare and how conflicts between them are resolved.
 
 Checks read the app's source, never run it. Hooks validation resolves each dotted path to a name that exists on disk -
 not to code that works: it cannot see a wrong signature, and stops at the first attribute, so `module.Class.method`
