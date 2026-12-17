@@ -9,10 +9,12 @@ from pilot.commands import Arg, Command
 from pilot.exceptions import BenchError
 
 PYTHON_LITERALS = {"True": "true", "False": "false", "None": "null"}
+JSON_OPENERS = ("{", "[", '"')
 
 
 def parse_config_value(key: str, raw: str) -> object:
-    """Parse one CLI assignment value as strict JSON, falling back to plain string."""
+    """Parse one CLI assignment value as strict JSON, falling back to plain string.
+    A value that opens like a JSON object, array or string must parse."""
     if not raw:
         raise BenchError(f"Empty config value for '{key}'.")
     stripped = raw.strip()
@@ -25,7 +27,9 @@ def parse_config_value(key: str, raw: str) -> object:
 
     try:
         value = json.loads(raw, parse_constant=reject_constant)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as error:
+        if stripped.startswith(JSON_OPENERS):
+            raise BenchError(f"Invalid JSON for '{key}': {error.msg} at column {error.colno}.") from error
         return raw
     if isinstance(value, float) and not math.isfinite(value):
         raise BenchError(f"Non-finite number '{raw}' is not valid JSON for '{key}'.")
