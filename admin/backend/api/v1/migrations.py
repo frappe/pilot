@@ -157,10 +157,9 @@ def create_update():
     bench = ApiRequest.get_bench()
     body = request.get_json(silent=True) or {}
     apps = body.get("apps") or None
-    operation = bench.migrations.create_update(set(apps) if apps else None)
-    if bool(body.get("disable_safeguards")):
-        operation.safeguards_disabled = True
-        operation.store.save(operation)
+    operation = bench.migrations.create_update(
+        set(apps) if apps else None, with_safeguards=not body.get("disable_safeguards")
+    )
     return _begin(bench, operation)
 
 

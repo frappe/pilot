@@ -26,9 +26,12 @@ class MigrationStore:
         self.bench = bench
         self.root = bench.path / "migrations"
 
-    def create_update(self, apps_filter: set[str] | None = None) -> MigrationOperation:
+    def create_update(
+        self, apps_filter: set[str] | None = None, with_safeguards: bool = True
+    ) -> MigrationOperation:
         """Sites are backed up and migrated only when some app's change needs a migrate. Linked
-        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone."""
+        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone.
+        Without safeguards no backup is taken first, so the update cannot be reverted."""
         selected = [app for app in self.bench.apps() if apps_filter is None or app.config.name in apps_filter]
         apps = [self._revision(app) for app in selected if not app.is_linked]
         is_migrating = any(revision.has_migrate_changes for revision in apps)
@@ -38,6 +41,7 @@ class MigrationStore:
             apps=apps,
             apps_filter=sorted(apps_filter) if apps_filter else None,
             sites=sites,
+            safeguards_disabled=not with_safeguards,
         )
 
     def sites_for_apps(self, names: set[str]) -> list[str]:
@@ -70,9 +74,14 @@ class MigrationStore:
         `switched_app` is an app whose code already changed: a revert returns it to its old revision."""
         apps = [switched_app] if switched_app else []
         apps_filter = [switched_app.name] if switched_app else None
-        operation = self._create("site_migrate", apps=apps, apps_filter=apps_filter, sites=list(sites))
+        operation = self._create(
+            "site_migrate",
+            apps=apps,
+            apps_filter=apps_filter,
+            sites=list(sites),
+            safeguards_disabled=not with_safeguards,
+        )
         operation.apps_updated = bool(switched_app)
-        operation.safeguards_disabled = not with_safeguards
         self.save(operation)
         return operation
 
@@ -169,6 +178,7 @@ class MigrationStore:
         apps: list[AppRevision],
         apps_filter: list[str] | None,
         sites: list[str],
+        safeguards_disabled: bool = False,
     ) -> MigrationOperation:
         """Create and save a new operation; raise when another one is unresolved."""
         current = self.current()
@@ -186,6 +196,7 @@ class MigrationStore:
             apps=apps,
             apps_filter=apps_filter,
             sites=[SiteProgress(name=name) for name in sites],
+            safeguards_disabled=safeguards_disabled,
         )
         operation.bench = self.bench
         operation.store = self
