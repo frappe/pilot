@@ -64,7 +64,10 @@ def test_set_site_config_writes_typed_values_and_leaves_frappe_set_config_passth
         (["hosts=[a, b]"], "Invalid JSON for 'hosts'"),
         (['name="unterminated'], "Invalid JSON for 'name'"),
         (["db_name=other"], "managed by Pilot"),
+        (["db_ssl_ca=/tmp/ca.pem"], "managed by Pilot"),
+        (["db_schema=other"], "managed by Pilot"),
         (["pilot_auth_token=fake"], "managed by Pilot"),
+        (["pilot_unfinished_installs=[]"], "managed by Pilot"),
         (["encryption_key=fake"], "managed by Pilot"),
     ],
 )
