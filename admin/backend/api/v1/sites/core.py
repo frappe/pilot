@@ -202,7 +202,9 @@ def rename_site(name: str):
     make_primary = data.get("make_primary", False)
     if not isinstance(keep_old_hostname, bool) or not isinstance(make_primary, bool):
         return invalid_fields()
-    err = validate_site_name(new_name) or new_site_name_error(bench_root, new_name)
+    err = validate_site_name(new_name) or new_site_name_error(
+        bench_root, new_name, is_provider_required=False
+    )
     if err:
         return site_name_failure(err)
 

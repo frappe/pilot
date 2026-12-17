@@ -103,8 +103,12 @@ class AdminDomainChange:
         admin.domain = self.domain
         if self.tls is not None:
             admin.tls = self.tls
-        self._route.check()
-        self._route.register()
+        try:
+            self._route.check()
+            self._route.register()
+        except BaseException:
+            admin.domain, admin.tls, admin.route = restore
+            raise
 
         on_progress(f"Moving the admin to '{self.domain}'...")
         try:
