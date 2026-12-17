@@ -179,6 +179,16 @@ def test_register_releases_route_when_proxy_settings_fail(tmp_path: Path, monkey
     assert _calls(log) == ["register mysite", "proxy-servers", "deregister mysite"]
 
 
+def test_register_stays_retryable_when_proxy_settings_give_no_answer(tmp_path: Path, monkeypatch) -> None:
+    provider = _DUMMY_PROVIDER.replace('print(json.dumps(["203.0.113.10", "203.0.113.11"]))', "sys.exit(75)")
+    log = _install_provider(tmp_path, monkeypatch, body=provider)
+    bench = _make_bench(tmp_path)
+
+    with pytest.raises(DomainProviderUnavailableError):
+        DomainRouteProvider(bench).register("mysite", "mysite")
+    assert _calls(log) == ["register mysite", "proxy-servers", "deregister mysite"]
+
+
 def test_deregister_passes_domain_only_and_persists(tmp_path: Path, monkeypatch) -> None:
     log = _install_provider(tmp_path, monkeypatch)
     bench = _make_bench(tmp_path)

@@ -231,6 +231,8 @@ class DomainRouteProvider:
         except (ValueError, TypeError, BenchError) as error:
             with contextlib.suppress(BenchError):
                 self._ask_provider("deregister", domain)
+            if isinstance(error, DomainProviderUnavailableError):
+                raise
             raise DomainProviderError(
                 f"The domain provider returned an invalid route policy: {error}"
             ) from error
