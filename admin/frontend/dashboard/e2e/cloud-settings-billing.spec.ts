@@ -553,3 +553,106 @@ test('a move that is still running opens its progress page when billing opens ag
 
   await expect(page).toHaveURL(/progress=1/)
 })
+
+const aiCredits = (cap = 25, state = 'Active') => ({ state, window: 'Monthly', cap, spent: state === 'Active' ? 5 : null })
+
+const paidWithAi = (extra: object) => ({ ...billing({ onTrial: null, hasCard: true }), ...extra })
+
+const pilotCalls = (calls: { method: string; form: URLSearchParams }[]) =>
+  calls
+    .filter((call) => call.method === 'pilot_request')
+    .map((call) => [call.form.get('method'), call.form.get('path'), call.form.get('data')])
+
+test('a paid server without an AI key gets one when billing opens', async ({ page }) => {
+  let hasKey = false
+  const calls = await openBilling(page, {
+    get_billing: () => ({ message: paidWithAi(hasKey ? { ai_credits: aiCredits() } : { ai_credits: null, can_add_ai_key: true }) }),
+    get_account_url: accountLinks,
+    pilot_request: () => {
+      hasKey = true
+      return { message: { cap: 25 } }
+    },
+  })
+
+  await expect(page.getByText('80% left')).toBeVisible()
+  expect(pilotCalls(calls)).toEqual([['POST', 'ai-key', null]])
+})
+
+test('a key that Central refuses leaves billing as it is', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => ({ message: paidWithAi({ ai_credits: null, can_add_ai_key: true }) }),
+    get_account_url: accountLinks,
+    pilot_request: () => ({ status: 417, body: { exc_type: 'ValidationError' } }),
+  })
+
+  await expect(page.getByRole('button', { name: 'Change plan' })).toBeVisible()
+  await expect(page.getByText('AI usage')).toHaveCount(0)
+  await expect(page.getByText('Please try again')).toHaveCount(0)
+})
+
+test('a new monthly AI limit goes to Central in whole dollars', async ({ page }) => {
+  let cap = 25
+  const calls = await openBilling(page, {
+    get_billing: () => ({ message: paidWithAi({ ai_credits: aiCredits(cap) }) }),
+    get_account_url: accountLinks,
+    pilot_request: (form) => {
+      cap = JSON.parse(form.get('data')!).cap
+      return { message: { cap } }
+    },
+  })
+
+  await page.getByRole('button', { name: 'Change limit' }).click()
+  const limit = page.getByRole('spinbutton', { name: 'Monthly AI limit in US dollars' })
+  await expect(limit).toHaveValue('25')
+
+  await limit.fill('0.5')
+  await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled()
+
+  await limit.fill('50')
+  await page.getByRole('button', { name: 'Save' }).click()
+
+  await expect(page.getByText('90% left')).toBeVisible()
+  await expect(limit).toHaveCount(0)
+  expect(pilotCalls(calls)).toEqual([['PATCH', 'ai-key', '{"cap":50}']])
+})
+
+test("Central's refusal of an AI limit shows under the limit", async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => ({ message: paidWithAi({ ai_credits: aiCredits() }) }),
+    get_account_url: accountLinks,
+    pilot_request: () => ({
+      status: 417,
+      body: { exc_type: 'ValidationError', _server_messages: JSON.stringify([JSON.stringify({ message: 'Your AI limits can total $30 a month at most.' })]) },
+    }),
+  })
+
+  await page.getByRole('button', { name: 'Change limit' }).click()
+  await page.getByRole('spinbutton', { name: 'Monthly AI limit in US dollars' }).fill('500')
+  await page.getByRole('button', { name: 'Save' }).click()
+
+  await expect(page.getByText('Your AI limits can total $30 a month at most.')).toBeVisible()
+  await expect(page.getByRole('spinbutton', { name: 'Monthly AI limit in US dollars' })).toHaveValue('500')
+})
+
+test('a server whose AI key was removed offers a new key', async ({ page }) => {
+  let hasKey = false
+  const calls = await openBilling(page, {
+    get_billing: () => ({
+      message: paidWithAi(hasKey ? { ai_credits: aiCredits() } : { ai_credits: aiCredits(25, 'Ended'), can_add_ai_key: true }),
+    }),
+    get_account_url: accountLinks,
+    pilot_request: () => {
+      hasKey = true
+      return { message: { cap: 25 } }
+    },
+  })
+
+  await expect(page.getByText("This server's AI key was removed. AI features in your apps are off.")).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Change limit' })).toHaveCount(0)
+  expect(pilotCalls(calls)).toEqual([])
+
+  await page.getByRole('button', { name: 'Create new key' }).click()
+
+  await expect(page.getByText('80% left')).toBeVisible()
+  expect(pilotCalls(calls)).toEqual([['POST', 'ai-key', null]])
+})

@@ -62,11 +62,48 @@ def central_proxy(name: str, method_path: str):
     try:
         return jsonify(CentralClient().forward(method_path, request.method, data))
     except CentralClientError as exc:
-        # Central rejecting the input is not an outage; relaying a 502 would read
-        # as though Central is down.
-        if exc.status_code and 400 <= exc.status_code < 500:
-            return error_response("central_rejected", str(exc), exc.status_code)
-        return error_response("central_unreachable", str(exc), 502)
+        return _central_failure(exc)
+
+
+def _central_failure(exc: CentralClientError):
+    """Central rejecting the input is not an outage; relaying a 502 would read as though Central is down."""
+    if exc.status_code and 400 <= exc.status_code < 500:
+        return error_response("central_rejected", str(exc), exc.status_code)
+    return error_response("central_unreachable", str(exc), 502)
+
+
+@sites_bp.post("/<name>/ai-key")
+@require_scope(site_name)
+def create_ai_key(name: str):
+    """Give this server an AI key of its team, with the AI credits of its plan as the monthly cap.
+
+    Pilot reads the credits from Central, then mints the key with them. The secret goes to the
+    config of every site on the bench, never to the caller."""
+    bench = ApiRequest.get_bench()
+    if not bench.config.central.enabled:
+        return error_response("central_not_configured", NOT_CONNECTED_MESSAGE, 503)
+    try:
+        credits = CentralClient().get_bundled_ai_credits()
+        if not credits:
+            return error_response("no_ai_credits", "This server's plan comes with no AI credits.", 422)
+        return jsonify({"cap": bench.create_ai_key(credits)})
+    except CentralClientError as exc:
+        return _central_failure(exc)
+
+
+@sites_bp.patch("/<name>/ai-key")
+@require_scope(site_name)
+def update_ai_key(name: str):
+    """Set the monthly cap of this server's AI key, in whole US dollars."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return malformed_body()
+    if not ApiRequest.get_bench().config.central.enabled:
+        return error_response("central_not_configured", NOT_CONNECTED_MESSAGE, 503)
+    try:
+        return jsonify(CentralClient().set_ai_credit_cap(data.get("cap")))
+    except CentralClientError as exc:
+        return _central_failure(exc)
 
 
 @sites_bp.get("/<name>/account-url")

@@ -56,6 +56,9 @@ class CentralClient:
     """Central transport using this host's pilot token."""
 
     TOKEN_HEADER = "X-Pilot-Token"
+    BILLING_API = "central.billing.api.billing_api"
+    # Central turns AI on for the team and mints the key at its AI gateway inside the one call.
+    AI_KEY_TIMEOUT_SECONDS = 60
 
     def datum_token(self) -> dict[str, Any]:
         """The JWT to present to Datum, for metrics and logs alike, plus its TTL, resource
@@ -113,7 +116,24 @@ class CentralClient:
         """Disconnect GitHub."""
         self.forward("central.api.integrations.github.disconnect", "POST", {})
 
-    def forward(self, method_path: str, http_method: str, data: dict[str, Any] | None = None) -> Any:
+    def get_bundled_ai_credits(self) -> int:
+        """The whole US dollars of AI usage a month that come with this server's plan, 0 for none."""
+        return self.forward(f"{self.BILLING_API}.get_bundled_ai_credits", "GET")["credits"]
+
+    def create_ai_key(self, cap: int) -> dict[str, Any]:
+        """Mint this server's AI key under its team, with a monthly cap in whole US dollars. The
+        answer holds the secret, which Central shows once."""
+        return self.forward(
+            f"{self.BILLING_API}.create_ai_key", "POST", {"cap": cap}, timeout=self.AI_KEY_TIMEOUT_SECONDS
+        )
+
+    def set_ai_credit_cap(self, cap: int) -> dict[str, Any]:
+        """Set the monthly cap of this server's AI key, in whole US dollars."""
+        return self.forward(f"{self.BILLING_API}.set_ai_credit_cap", "POST", {"cap": cap})
+
+    def forward(
+        self, method_path: str, http_method: str, data: dict[str, Any] | None = None, timeout: float = 10
+    ) -> Any:
         """Call a Central pilot-API method, returning its result with the
         ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable."""
         endpoint, token = self._credentials()
@@ -131,7 +151,7 @@ class CentralClient:
         url = f"{endpoint}/api/method/{method_path}"
         request = urllib.request.Request(url, data=body, method=http_method, headers=headers)
         try:
-            payload = self._send(request, endpoint)
+            payload = self._send(request, endpoint, timeout)
         except CentralClientError:
             self._record(method_path, "failed")
             raise
@@ -142,10 +162,10 @@ class CentralClient:
         return payload
 
     @staticmethod
-    def _send(request: urllib.request.Request, endpoint: str) -> Any:
+    def _send(request: urllib.request.Request, endpoint: str, timeout: float = 10) -> Any:
         """One request. Raises CentralClientError when Central rejects it or cannot be reached."""
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode())
         except urllib.error.HTTPError as exc:
             body = exc.read()

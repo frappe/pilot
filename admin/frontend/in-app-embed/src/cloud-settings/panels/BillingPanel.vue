@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useTranslation } from '../translation'
-import { reconcilePaymentSetup, removePaymentMethod } from '@frappe/cloud-sdk/api'
+import { createAiKey, reconcilePaymentSetup, removePaymentMethod } from '@frappe/cloud-sdk/api'
 import type { PlanOption } from '@frappe/cloud-sdk'
 import { Button, ErrorMessage, Tooltip, toast } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
@@ -54,6 +54,20 @@ const load = async () => {
     if (result.activated) await store.loadBilling(true)
   } catch (exception) {
     paymentSetupError.value = getErrorMessage(exception)
+  }
+
+  await giveAiKey()
+}
+
+// A paid server that never had an AI key gets one without a prompt.
+const giveAiKey = async () => {
+  if (!store.state.billing?.can_add_ai_key || store.state.billing.ai_credits) return
+
+  try {
+    await createAiKey()
+    await store.loadBilling(true)
+  } catch {
+    // Billing works without the key. The next time that the panel opens, it tries again.
   }
 }
 
@@ -311,6 +325,7 @@ const invoicePayment = useInvoicePayment(async () => {
           @change-plan="changePlan"
           @change-card="changeCard"
           @edit-details="editDetails"
+          @ai-changed="store.loadBilling(true)"
         />
 
         <ErrorMessage :message="replaceError" />

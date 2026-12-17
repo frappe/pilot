@@ -17,7 +17,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
-const emit = defineEmits<{ 'change-plan': []; 'change-card': []; 'edit-details': [] }>()
+const emit = defineEmits<{ 'change-plan': []; 'change-card': []; 'edit-details': []; 'ai-changed': [] }>()
 
 const isBreakdownOpen = ref(false)
 const bill = computed(() => props.billing.next_bill)
@@ -44,7 +44,12 @@ const creditDetail = computed(() =>
       <template #aside>
         <Button :label="__('Change plan')" @click="emit('change-plan')" />
       </template>
-      <AiCreditsMeter v-if="billing.ai_credits" :credits="billing.ai_credits" />
+      <AiCreditsMeter
+        v-if="billing.ai_credits"
+        :credits="billing.ai_credits"
+        :can-add-key="billing.can_add_ai_key"
+        @changed="emit('ai-changed')"
+      />
     </PlanCard>
 
     <section class="rounded-6 border border-outline-gray-1.5 px-4" :aria-label="__('Payment')">

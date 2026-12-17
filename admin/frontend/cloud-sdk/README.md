@@ -117,7 +117,7 @@ Build your own UI on the read calls, for example a plan badge or a banner. For c
 | Area | Read calls | Action calls |
 | --- | --- | --- |
 | Site | `getContext`, `getAccountUrl`, `getTask` | None |
-| Billing | `getBilling`, `getPlanOptions`, `getBillingProfile`, `getPaymentGateways`, `getInvoices`, `getInvoicePdf` | Change plan, save profile, set up or remove a payment method, reconcile setup, pay an invoice (`createInvoiceCheckout`, then `getCheckoutStatus`) |
+| Billing | `getBilling`, `getPlanOptions`, `getBillingProfile`, `getPaymentGateways`, `getInvoices`, `getInvoicePdf` | Change plan, save profile, set up or remove a payment method, reconcile setup, pay an invoice (`createInvoiceCheckout`, then `getCheckoutStatus`), create the server's AI key, set its monthly limit |
 | Apps | `getMarketplaceApps` | Install, uninstall, update |
 | Domains | `getDomains` | Read DNS records, add, remove, set primary |
 | Backups | `getBackups`, `getBackupDownloadLinks` | Create, delete |
@@ -132,6 +132,8 @@ Requests use the current origin and session. They time out after 30 seconds. The
 When someone else, such as a partner, pays for the site's server, `getBilling` returns only `{ managed_by }`, the name of the team that manages billing. The Billing panel then shows who manages billing instead of the plan, the Advanced panel does not link to the Frappe Cloud account, and the other billing calls fail. An app can still open `openCloudSettings({ tab: 'billing' })`, and the user sees who to contact. Cloud Settings is open to every System Manager on the site, so on any other server each of them can change billing. Give System Manager only to people who may manage billing.
 
 `changePlan(plan)` returns `{ queued, resized, progress_url }`. A new size stops the site for a few minutes. When `progress_url` is set, open it: the page lives on Central and brings the user back when the site is ready. During a free trial, the call resizes nothing: Central keeps the plan, and the site moves to it when a payment method converts the trial. `getPlanOptions` then lists the paid plans the trial may move to, with `selected` set to the plan it moves to. `getBilling` returns `plan_change.progress_url` while a plan change runs, such as that move.
+
+`getBilling` returns `ai_credits` when the server has an AI key: its `state`, its `window` (`Total` for a trial key, `Monthly` for a key of the team), its `cap` in US dollars and the amount `spent`. `can_add_ai_key` is true when the server is paid and has no live AI key of its team. `createAiKey()` then gives the server a key with the plan's AI credits as its monthly cap, and returns `{ cap }`. It fails when the plan comes with no AI credits. The key goes to every site on the server and never to the browser. The Billing panel calls it without a prompt when `ai_credits` is empty, and shows a Create new key button when the team removed the key, where `ai_credits.state` is `Ended`. `setAiCreditCap(cap)` sets the monthly cap of the key, in whole US dollars from 1, and returns `{ cap }`. Central refuses a cap that the team's plan does not allow. Both calls need a site whose Frappe version forwards the `ai-key` route to Pilot. An older site refuses them.
 
 ## Handle feedback and errors
 
