@@ -31,7 +31,8 @@ CI_MODE="${PILOT_CI:-}"
 # A release tag such as v0.0.87 installs that release instead of the latest.
 PILOT_VERSION="${PILOT_VERSION:-}"
 
-MARIADB_REPO_SETUP_URL="https://r.mariadb.com/downloads/mariadb_repo_setup"
+MARIADB_MIRROR_URL="https://deb.mariadb.org"
+MARIADB_KEYRING_URL="https://supplychain.mariadb.com/mariadb-keyring-2025.gpg"
 # Match the runtime's own defaults (MariaDBManager/PostgresManager).
 MARIADB_VERSION="11.8"
 POSTGRES_VERSION="16"
@@ -196,7 +197,7 @@ missing_packages() {
     done
 }
 
-# Vendors (MariaDB, NodeSource, Homebrew) only publish `curl | bash` installers
+# Vendors (NodeSource, Homebrew) only publish `curl | bash` installers
 # with nothing to pin against, so the content is trusted the way their docs
 # instruct. A truncated transfer or non-HTTPS redirect is still caught here.
 download_installer() {
@@ -306,10 +307,31 @@ add_distro_repos() {
     [ -z "$CI_MODE" ] || return 0
     case "$DISTRO" in
         debian|ubuntu)
-            fetch_and_run_as_root "$MARIADB_REPO_SETUP_URL" \
-                --mariadb-server-version="mariadb-$MARIADB_VERSION" \
-                --skip-maxscale ;;
+            add_mariadb_repo ;;
     esac
+}
+
+# The community mirror. MariaDB's own setup script uses dlm.mariadb.com, which can
+# redirect to expired download links, and then apt fails.
+add_mariadb_repo() {
+    keyring=/etc/apt/keyrings/mariadb-keyring.gpg
+    sources=/etc/apt/sources.list.d/mariadb
+    # shellcheck disable=SC1091
+    codename=$(. /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+    tmp="$(mktemp -d)"
+    curl -fsSL --proto '=https' --tlsv1.2 "$MARIADB_KEYRING_URL" -o "$tmp/keyring"
+    cat > "$tmp/sources" <<EOF
+Types: deb
+URIs: $MARIADB_MIRROR_URL/$MARIADB_VERSION/$DISTRO
+Suites: $codename
+Components: main
+Signed-By: $keyring
+EOF
+    run_sudo install -D -m 0644 "$tmp/keyring" "$keyring"
+    run_sudo install -D -m 0644 "$tmp/sources" "$sources.sources"
+    # Older releases of the setup script wrote this file for dlm.mariadb.com.
+    [ ! -e "$sources.list" ] || run_sudo mv "$sources.list" "$sources.list.disabled"
+    rm -rf "$tmp"
 }
 
 # One MariaDB, PostgreSQL and Redis per bench user (rootless, systemctl --user),
