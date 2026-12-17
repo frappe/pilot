@@ -11,7 +11,7 @@ from pilot.exceptions import BenchError
 
 
 @pytest.mark.parametrize("bench_engine", ["mariadb", "postgres"])
-@pytest.mark.parametrize("site_engine", ["mariadb", "postgres"])
+@pytest.mark.parametrize("site_engine", ["mariadb", "postgres", "sqlite"])
 @pytest.mark.parametrize("destination_engine", ["mariadb", "postgres"])
 def test_clone_uses_site_engine_instead_of_bench_defaults(
     source, monkeypatch, bench_engine, site_engine, destination_engine
@@ -36,14 +36,18 @@ def test_clone_uses_site_engine_instead_of_bench_defaults(
     cloned = original.clone("copy.localhost", destination, on_progress=lambda message: None)
     assert cloned.db_type == site_engine
     assert imported[0]["db_type"] == site_engine
-    assert imported[0]["db_port"] == getattr(destination.config, site_engine).port
+    if site_engine == "sqlite":
+        assert "db_port" not in imported[0]
+    else:
+        assert imported[0]["db_port"] == getattr(destination.config, site_engine).port
 
 
 def test_clone_reaches_pilot_mariadb_over_tcp(source, monkeypatch):
     """Not localhost: MySQL clients take it to mean the default socket, which may be a system MariaDB."""
     imported = []
     monkeypatch.setattr(
-        "pilot.managers.database.mariadb.MariaDBManager.client_socket", property(lambda self: "/pilot/run/mysqld.sock")
+        "pilot.managers.database.mariadb.MariaDBManager.client_socket",
+        property(lambda self: "/pilot/run/mysqld.sock"),
     )
     monkeypatch.setattr(SiteDatabaseClone, "run", lambda self: imported.append(self.config.copy()))
     monkeypatch.setattr(SiteClone, "finish", lambda *args: None)
@@ -57,9 +61,9 @@ def test_clone_rejects_unsupported_site_engine_even_on_mariadb_bench(source):
     original = source.site("source.localhost")
     path = original.path / "site_config.json"
     config = json.loads(path.read_text())
-    config["db_type"] = "sqlite"
+    config["db_type"] = "oracle"
     path.write_text(json.dumps(config))
-    with pytest.raises(BenchError, match="MariaDB and PostgreSQL"):
+    with pytest.raises(BenchError, match="MariaDB, PostgreSQL, and SQLite"):
         original.clone("copy.localhost", on_progress=lambda message: None)
 
 
@@ -322,3 +326,46 @@ def test_clone_reports_certificate_progress_through_task_progress(source, monkey
         site, progress.append
     )
     assert progress == ["certificate issued"]
+
+
+def test_clone_supports_sqlite_site_with_live_wal_and_read_only_source(source, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    original = source.site("source.localhost")
+    db_name = "_src1234567890ab"
+    db_dir = original.path / "db"
+    db_dir.mkdir()
+    src_db = db_dir / f"{db_name}.db"
+    with closing(sqlite3.connect(src_db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute('CREATE TABLE "tabInstalled Application" (idx INTEGER, app_name TEXT)')
+        conn.execute('INSERT INTO "tabInstalled Application" VALUES (1, "frappe")')
+        conn.execute("CREATE TABLE items (name TEXT)")
+        conn.execute("INSERT INTO items VALUES ('alpha')")
+        conn.commit()
+    (original.path / "site_config.json").write_text(
+        json.dumps({"db_type": "sqlite", "db_name": db_name, "encryption_key": "enc-key"})
+    )
+
+    with closing(sqlite3.connect(src_db)) as live_writer:
+        live_writer.execute("PRAGMA wal_autocheckpoint=0")
+        live_writer.execute("INSERT INTO items VALUES ('live-wal')")
+        live_writer.commit()
+        assert (db_dir / f"{db_name}.db-wal").stat().st_size > 0
+        mtime_before = src_db.stat().st_mtime_ns
+
+        monkeypatch.setattr(SiteClone, "finish", lambda *args: None)
+        monkeypatch.setattr(
+            "pilot.core.site.clone_runtime.CloneRuntime", lambda *args, **kwargs: nullcontext()
+        )
+        destination = original.clone("copy.localhost", on_progress=lambda message: None)
+        assert src_db.stat().st_mtime_ns == mtime_before
+
+    saved = json.loads((destination.path / "site_config.json").read_text())
+    assert saved["db_type"] == "sqlite"
+    assert saved["db_name"] != db_name
+    assert saved["encryption_key"] == "enc-key"
+    assert not ({"db_user", "db_password", "db_host", "db_port"} & saved.keys())
+    with closing(sqlite3.connect(destination.path / "db" / f"{saved['db_name']}.db")) as conn:
+        assert conn.execute("SELECT name FROM items ORDER BY name").fetchall() == [("alpha",), ("live-wal",)]
