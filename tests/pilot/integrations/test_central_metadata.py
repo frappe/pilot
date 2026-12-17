@@ -261,6 +261,20 @@ def test_apply_gives_the_host_its_own_pilot_admin_password(tmp_path: Path) -> No
     assert not saved.verify_password("image-password")
 
 
+def test_an_update_after_bootstrap_does_not_rotate_the_secrets_again(tmp_path: Path) -> None:
+    from pilot.patches.rotate_image_secrets import run
+
+    bench = _awaiting_bench(tmp_path)
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+    bootstrapped = BenchConfig.read(bench.path).admin
+
+    run(bench.path.parent)
+
+    saved = BenchConfig.read(bench.path).admin
+    assert saved.jwt_secret == bootstrapped.jwt_secret
+    assert saved.password == bootstrapped.password
+
+
 def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
     tmp_path: Path, mariadb_manager
 ) -> None:
