@@ -449,8 +449,6 @@ def test_ci_mode_drops_servers_and_production(distro: str, tmp_path: Path) -> No
     assert not (set(CI_DROPPED_PACKAGES[distro]) & set(installed))
 
 
-<<<<<<< HEAD
-=======
 @pytest.mark.parametrize("distro", ["debian", "ubuntu"])
 def test_mariadb_comes_from_the_signed_community_mirror(distro: str, tmp_path: Path) -> None:
     result = run_installer_functions(
@@ -471,61 +469,6 @@ add_distro_repos
     assert "Signed-By: /etc/apt/keyrings/mariadb-keyring.gpg\n" in result.stdout
 
 
-def test_ci_mode_disables_man_db_auto_update_on_debian_and_ubuntu(tmp_path: Path) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    debconf = bin_dir / "debconf-set-selections"
-    debconf.write_text("#!/bin/sh\nexit 0\n")
-    debconf.chmod(debconf.stat().st_mode | stat.S_IXUSR)
-
-    result = run_installer_functions(
-        """
-DISTRO=ubuntu
-CI_MODE=1
-run_sudo() {
-    printf 'sudo:%s\\n' "$*"
-    if [ "$1" = "debconf-set-selections" ]; then
-        printf 'debconf:%s\\n' "$(cat "$2")"
-    fi
-}
-disable_man_db_auto_update
-""",
-        tmp_path,
-    )
-    assert result.returncode == 0, result.stderr
-    lines = result.stdout.splitlines()
-    assert "sudo:rm -f /var/lib/man-db/auto-update" in lines
-    assert "debconf:man-db man-db/auto-update boolean false" in lines
-
-    failed = run_installer_functions(
-        """
-set -e
-DISTRO=ubuntu
-CI_MODE=1
-run_sudo() { return 1; }
-disable_man_db_auto_update
-echo continued
-""",
-        tmp_path,
-    )
-    assert failed.returncode == 0, failed.stderr
-    assert failed.stdout.splitlines() == ["continued"]
-    assert failed.stderr.count("Warning: could not turn off man-db indexing") == 2
-
-    skipped = run_installer_functions(
-        """
-DISTRO=ubuntu
-CI_MODE=
-run_sudo() { printf 'sudo:%s\\n' "$*"; }
-disable_man_db_auto_update
-""",
-        tmp_path,
-    )
-    assert skipped.returncode == 0, skipped.stderr
-    assert skipped.stdout == ""
-
-
->>>>>>> d3d3b87 (fix(install): Download MariaDB from the community mirror (#1080))
 def test_sudoers_grant_falls_back_when_wildcards_are_rejected(tmp_path: Path) -> None:
     """sudo-rs on Ubuntu 26.04 rejects wildcards in arguments."""
     result = run_installer_functions(
