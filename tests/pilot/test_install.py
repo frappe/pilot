@@ -449,6 +449,26 @@ def test_ci_mode_drops_servers_and_production(distro: str, tmp_path: Path) -> No
     assert not (set(CI_DROPPED_PACKAGES[distro]) & set(installed))
 
 
+@pytest.mark.parametrize("distro", ["debian", "ubuntu"])
+def test_mariadb_comes_from_the_signed_community_mirror(distro: str, tmp_path: Path) -> None:
+    result = run_installer_functions(
+        f"""
+DISTRO={distro}
+curl() {{ :; }}
+run_sudo() {{
+    case "$*" in
+        *"/sources /etc/apt/sources.list.d/mariadb.sources") cat "$5" ;;
+    esac
+}}
+add_distro_repos
+""",
+        tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"URIs: https://deb.mariadb.org/11.8/{distro}\n" in result.stdout
+    assert "Signed-By: /etc/apt/keyrings/mariadb-keyring.gpg\n" in result.stdout
+
+
 def test_sudoers_grant_falls_back_when_wildcards_are_rejected(tmp_path: Path) -> None:
     """sudo-rs on Ubuntu 26.04 rejects wildcards in arguments."""
     result = run_installer_functions(
