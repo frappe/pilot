@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+from pilot.exceptions import DomainConflictError, DomainProviderError
 from tests.admin.backend.test_admin_app import _client
 
 
@@ -119,6 +120,41 @@ def test_site_creation_rejects_symlinked_sites_root(tmp_path: Path) -> None:
     queue.assert_not_called()
 
 
+def test_site_creation_refuses_a_name_the_provider_holds(tmp_path: Path) -> None:
+    client = _client(tmp_path / "benches" / "current")
+
+    with (
+        patch(
+            "pilot.core.adapters.domain_provider.DomainRouteProvider.check_new_site_name",
+            side_effect=DomainConflictError("The domain shop.example.com is already registered."),
+        ),
+        patch("admin.backend.api.v1.sites.core.NewSiteTask.queue") as queue,
+    ):
+        response = client.post("/api/v1/sites", json={"name": "shop.example.com"})
+
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "site_name_conflict"
+    queue.assert_not_called()
+
+
+def test_site_creation_shows_why_the_provider_refuses_a_name(tmp_path: Path) -> None:
+    client = _client(tmp_path / "benches" / "current")
+    reason = "The domain proxy.example.com is reserved. Choose another name."
+
+    with (
+        patch(
+            "pilot.core.adapters.domain_provider.DomainRouteProvider.check_new_site_name",
+            side_effect=DomainProviderError(reason),
+        ),
+        patch("admin.backend.api.v1.sites.core.NewSiteTask.queue") as queue,
+    ):
+        response = client.post("/api/v1/sites", json={"name": "proxy.example.com"})
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["message"] == reason
+    queue.assert_not_called()
+
+
 def test_list_sites_labels_each_site_by_its_primary_domain(tmp_path: Path) -> None:
     bench_root = tmp_path / "benches" / "current"
     client = _client(bench_root)
@@ -174,10 +210,11 @@ def test_list_sites_includes_uptime_and_requests_from_the_hourly_rollups(tmp_pat
     assert client.get("/api/v1/sites").get_json()[0]["uptime_percent"] is None
 
     from pilot.core.bench import Bench
-    from pilot.core.site.hourly_rollup import RequestRollup, UptimeRollup
+    from pilot.core.site.activity_rollup import SiteActivityRollup
+    from pilot.core.site.hourly_rollup import UptimeRollup
 
     UptimeRollup(Bench(bench_root)).update()
-    RequestRollup(Bench(bench_root)).update()
+    SiteActivityRollup(Bench(bench_root)).update()
     site = client.get("/api/v1/sites").get_json()[0]
 
     assert site["uptime_percent"] == 75.0

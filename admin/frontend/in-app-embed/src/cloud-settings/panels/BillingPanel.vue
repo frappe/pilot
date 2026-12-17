@@ -2,21 +2,21 @@
 import { useTranslation } from '../translation'
 import { reconcilePaymentSetup, removePaymentMethod } from '@frappe/cloud-sdk/api'
 import type { PlanOption } from '@frappe/cloud-sdk'
-import { Button, ErrorMessage, toast } from 'frappe-ui'
-import { List } from 'frappe-ui/list'
+import { Button, ErrorMessage, Tooltip, toast } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import AddPaymentCard from '../components/AddPaymentCard.vue'
+import AiCreditsMeter from '../components/AiCreditsMeter.vue'
 import BillingNotice from '../components/BillingNotice.vue'
-import BillingRow from '../components/BillingRow.vue'
 import BillingSummary from '../components/BillingSummary.vue'
 import BillingProfileCard from '../components/BillingProfileCard.vue'
 import ChangePlanCard from '../components/ChangePlanCard.vue'
 import InvoiceList from '../components/InvoiceList.vue'
 import Panel from '../components/Panel.vue'
+import PlanCard from '../components/PlanCard.vue'
 import PlanMoveCard from '../components/PlanMoveCard.vue'
 import TrialCard from '../components/TrialCard.vue'
 import { openExternal } from '../external'
-import { useInvoicePayment } from '../invoicePayment'
+import { formatDate, useInvoicePayment } from '../invoicePayment'
 import { useErrorMessage, type Store } from '../store'
 
 const __ = useTranslation()
@@ -43,6 +43,9 @@ const load = async () => {
   paymentSetupError.value = ''
   store.loadAccountLinks()
   await store.loadBilling(true)
+  // Someone else manages billing, so there is nothing more to load.
+  if (store.state.billingManagedBy) return
+
   // A trial has no invoices yet.
   if (!store.isOnTrial()) store.loadInvoices()
 
@@ -63,10 +66,21 @@ watch(
 )
 
 const billing = computed(() => store.state.billing)
+const managedBy = computed(() => store.state.billingManagedBy)
 const error = computed(() => store.state.billingError)
 const loadFailed = computed(() => Boolean(error.value) && !billing.value)
 const plan = computed(() => billing.value?.plan)
 const trial = computed(() => billing.value?.trial)
+const description = computed(() => {
+  if (managedBy.value) return __('Plan and payments for this site.')
+  return trial.value ? __('Your free trial and plan.') : __('Your plan, next payment and invoices.')
+})
+const daysLeft = computed(() => {
+  const days = trial.value?.days_left ?? 0
+  if (days <= 0) return __('Ends today')
+  return days === 1 ? __('1 day left') : __('{0} days left', [days])
+})
+
 const isAddingPayment = computed(() => flow.value === 'profile' || flow.value === 'payment')
 
 const stepLabel = (step: Step) =>
@@ -158,14 +172,33 @@ const invoicePayment = useInvoicePayment(async () => {
 <template>
   <Panel
     :title="__('Billing')"
-    :description="trial ? __('Your free trial and plan.') : __('Your plan, next payment and invoices.')"
-    :loading="!billing && !error"
+    :description="description"
+    :loading="!billing && !managedBy && !error"
     :error="loadFailed ? error : ''"
     :error-title="__(`Couldn't load billing`)"
     @retry="load"
   >
     <div
-      v-if="!plan"
+      v-if="managedBy"
+      class="flex min-h-64 flex-col items-center justify-center rounded-6 border border-dashed border-outline-gray-3 px-6 py-12 text-center"
+    >
+      <div
+        class="flex size-10 items-center justify-center rounded-6 bg-surface-gray-2 text-ink-gray-5"
+      >
+        <span class="lucide-wallet size-4" aria-hidden="true" />
+      </div>
+
+      <p class="mt-4 text-base-medium text-ink-gray-8">
+        {{ __('{0} manages billing for this site', [managedBy]) }}
+      </p>
+
+      <p class="mt-1 max-w-sm text-p-sm text-ink-gray-5">
+        {{ __('Your plan, payments and invoices are handled by {0}. Contact them to make a change.', [managedBy]) }}
+      </p>
+    </div>
+
+    <div
+      v-else-if="!plan"
       class="flex min-h-64 flex-col items-center justify-center rounded-6 border border-dashed border-outline-gray-3 px-6 py-12 text-center"
     >
       <div
@@ -247,15 +280,22 @@ const invoicePayment = useInvoicePayment(async () => {
 
       <PlanMoveCard v-else-if="isMoving" :store="store" :plan="movingPlan" />
 
-      <section
-        v-else-if="!isAddingPayment && trial"
-        class="rounded-6 border border-outline-gray-1.5 px-4"
-        :aria-label="__('Plan')"
-      >
-        <List :columns="['minmax(0,1fr)']">
-          <BillingRow :label="__('Plan')" :value="__('Free trial')" :detail="plan.subtitle" />
-        </List>
-      </section>
+      <PlanCard v-else-if="!isAddingPayment && trial" :name="__('Free trial')" :subtitle="plan.subtitle">
+        <template v-if="trial.state !== 'Ended'" #aside>
+          <Tooltip :text="__('Ends on {0}', [formatDate(trial.ends_on)])">
+            <span
+              tabindex="0"
+              class="cursor-default rounded-4 text-base tabular-nums text-ink-gray-7 underline decoration-outline-gray-3 decoration-dotted underline-offset-4"
+            >
+              {{ daysLeft }}
+            </span>
+          </Tooltip>
+        </template>
+
+        <AiCreditsMeter v-if="billing.ai_credits" :credits="billing.ai_credits">
+          <Button v-if="!flow" :label="__('Upgrade')" @click="startUpgrade" />
+        </AiCreditsMeter>
+      </PlanCard>
 
       <template v-if="!trial && !flow && !isMoving">
         <BillingNotice

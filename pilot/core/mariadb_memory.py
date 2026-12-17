@@ -44,7 +44,7 @@ def calculate_mariadb_memory(total_memory_mb: int, memory_share: float = 0.5) ->
     real_memory_mb = 0.972 * total_memory_mb - 218
     mariadb_memory_mb = real_memory_mb * memory_share - 700
 
-    is_small_host = total_memory_mb < 800
+    is_small_host = total_memory_mb < 1024
     recommended_connections = 5 * round(total_memory_mb / 1024)
     max_connections = 20 if is_small_host else max(50, recommended_connections)
     key_buffer_mb = 128 if mariadb_memory_mb > 4096 else 32

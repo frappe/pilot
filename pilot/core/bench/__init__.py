@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.config import BenchConfig
+from pilot.config.country import DEFAULT_COUNTRY, validate_country
 from pilot.exceptions import BenchError
 
 if TYPE_CHECKING:
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from pilot.core.bench.migration.store import MigrationStore
     from pilot.core.bench.processes import BenchProcesses
     from pilot.core.bench.site_aliases import SiteAliases
+    from pilot.core.bench.site_templates import SiteTemplates
+    from pilot.core.bench.storage import BenchStorage
     from pilot.core.database import Database
     from pilot.core.notification import NotificationStore
     from pilot.core.notification.notifier import Notifier
@@ -142,6 +145,13 @@ class Bench:
         return SiteAliases(self)
 
     @cached_property
+    def site_templates(self) -> "SiteTemplates":
+        """The app selections saved for new sites."""
+        from pilot.core.bench.site_templates import SiteTemplates
+
+        return SiteTemplates(self)
+
+    @cached_property
     def backups(self) -> "BenchBackups":
         """The bench backup schedule."""
         from pilot.core.bench.backups import BenchBackups
@@ -168,6 +178,13 @@ class Bench:
         from pilot.core.bench.hostname_aliases import HostnameAliases
 
         return HostnameAliases(self)
+
+    @cached_property
+    def storage(self) -> "BenchStorage":
+        """The bench folder's storage breakdown."""
+        from pilot.core.bench.storage import BenchStorage
+
+        return BenchStorage(self)
 
     @cached_property
     def site_storage(self) -> "SiteStorageCollector":
@@ -239,9 +256,49 @@ class Bench:
         return self.python.exists() and not (self.path / ".initializing").exists()
 
     @property
+    def python_version(self) -> tuple[int, ...]:
+        """The venv's Python from pyvenv.cfg (`version_info` from uv, `version` from venv); () if unknown."""
+        try:
+            lines = (self.env_path / "pyvenv.cfg").read_text().splitlines()
+        except OSError:
+            return ()
+        values = dict(line.split("=", 1) for line in lines if "=" in line)
+        values = {key.strip(): value.strip() for key, value in values.items()}
+        text = values.get("version_info") or values.get("version") or ""
+        try:
+            return tuple(int(part) for part in text.split(".")[:2])
+        except ValueError:
+            return ()
+
+    @property
+    def python_argv(self) -> list[str]:
+        """The venv Python for a run outside the sandbox. Pilot runs it in sites/, which a workload can
+        write, and Python puts the working directory first on sys.path, so a planted sites/frappe/ would
+        replace Frappe. -P leaves it out; Python 3.10 has no -P, and the sandbox refuses it.
+
+        On a sandboxed bench the run starts through `unsandboxed_entry.py`, so Frappe follows no link that
+        the workload planted where Frappe writes its logs."""
+        if self.python_version < (3, 11):
+            return [str(self.python)]
+        if not self.is_workload_sandboxed:
+            return [str(self.python), "-P"]
+        from pilot.managers.processes import unsandboxed_entry
+
+        return [str(self.python), "-P", unsandboxed_entry.__file__, str(self.path)]
+
+    @property
+    def is_workload_sandboxed(self) -> bool:
+        """Whether systemd runs the workload in the sandbox, as the units Pilot wrote say."""
+        if self.config.production.process_manager != "systemd":
+            return False
+        from pilot.managers.processes.systemd import SystemdProcessManager
+
+        return SystemdProcessManager(self).is_sandboxed
+
+    @property
     def frappe_call(self) -> list[str]:
         """Command prefix to invoke frappe's bench helper via the venv Python."""
-        return [str(self.python), "-m", "frappe.utils.bench_helper"]
+        return [*self.python_argv, "-m", "frappe.utils.bench_helper"]
 
     @property
     def has_app_disabling(self) -> bool:
@@ -415,6 +472,12 @@ class Bench:
     def supports_lite_mode(self) -> bool:
         """Whether this bench's frappe ships the one process lite mode runs."""
         return (self.apps_path / "frappe" / "frappe" / "runner.py").is_file()
+
+    @property
+    def has_renamed_blob_relocation(self) -> bool:
+        """Whether this bench's Frappe can move a renamed site's stored files."""
+        relocate = self.apps_path / "frappe" / "frappe" / "storage" / "relocate.py"
+        return relocate.is_file() and "def relocate_renamed_site_blobs(" in relocate.read_text()
 
     @property
     def has_runner_socket_support(self) -> bool:
@@ -687,6 +750,12 @@ class Bench:
 
         CentralSetup(self, admin_pattern, site_pattern, redirect, rebootstrap).run(on_progress)
 
+    def remove_central(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
+        """Disable Central management and remove its hostname aliases."""
+        from pilot.core.bench.central import CentralSetup
+
+        CentralSetup(self).disable(on_progress)
+
     def setup_letsencrypt(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Issue Let's Encrypt certificates for the bench domains."""
         from pilot.core.bench.production import BenchProduction
@@ -698,6 +767,34 @@ class Bench:
         from admin.backend.internal.session import Session
 
         return Session(self).issue_setup_link_token()
+
+    @property
+    def country(self) -> str:
+        """This bench's own country, else the server's, else India."""
+        return self.config.country or self.config.server_country or DEFAULT_COUNTRY
+
+    def choose_country(self, country: str) -> None:
+        """Pick the country; it is fixed once the bench is initialised."""
+        validate_country(country)
+        if self.is_initialized:
+            if country != self.country:
+                raise BenchError(f"This bench's country is already {self.country} and cannot be changed.")
+            return
+        self.config.country = country
+        self.config.write(self.path)
+
+    def settle_country(self) -> None:
+        """Give the server this bench's country when it has none; keep only a different one here."""
+        config = self.config
+        if not config.country:
+            return
+        if not config.server_country:
+            config.server_country, config.country = config.country, ""
+        elif config.country == config.server_country:
+            config.country = ""
+        else:
+            return
+        config.write(self.path)
 
     def initialize(
         self, commit: str = "", skip_frontend: bool = False, on_progress: Callable[[str], None] = lambda message: None

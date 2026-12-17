@@ -64,8 +64,12 @@ class App:
 
     @classmethod
     def from_repo(cls, bench: "Bench", repo: str, branch: str = "") -> "App":
-        """Create an App from a git URL, rejecting the framework app."""
+        """Create an App from a git URL, rejecting the framework app. A listed repository
+        takes its registry name, as `get-app <name>` does, so the registry finds it."""
         from pathlib import PurePosixPath
+
+        from pilot.integrations.git.base import same_repository
+        from pilot.integrations.marketplace import Marketplace
 
         name = PurePosixPath(repo.rstrip("/")).name
         if name.endswith(".git"):
@@ -75,7 +79,15 @@ class App:
                 "'frappe' is the base framework, not an app - it can't be added "
                 "with get-app. It's set up when the bench itself is created."
             )
-        return cls(AppConfig(name=name, repo=repo, branch=branch), bench)
+        listed_name = next(
+            (
+                entry["name"]
+                for entry in Marketplace.registry()
+                if same_repository(repo, entry.get("repo", ""))
+            ),
+            name,
+        )
+        return cls(AppConfig(name=listed_name, repo=repo, branch=branch), bench)
 
     @classmethod
     def scaffold(
@@ -242,8 +254,17 @@ class App:
 
     @property
     def has_page_islands(self) -> bool:
-        """Whether the app has Frappe UI pages, whose islands Frappe builds."""
-        return any((self.path / self.config.name).glob("*/page/*/*.island.js"))
+        """Whether the app has Frappe UI pages whose islands Frappe builds: those that name no
+        island of the app's own build, as Frappe's `ui/vite/island/pages.js` reads them."""
+        return any(
+            page.stem == page.parent.name and self.is_frappe_built_page(json.loads(page.read_text()))
+            for page in (self.path / self.config.name).glob("*/page/*/*.json")
+        )
+
+    @staticmethod
+    def is_frappe_built_page(page: dict) -> bool:
+        """Whether this page json is a Frappe UI page that Frappe's page-island build makes."""
+        return page.get("doctype") == "Page" and page.get("type") == "Frappe UI" and not page.get("island")
 
     @property
     def has_studio_apps(self) -> bool:
@@ -315,6 +336,15 @@ class App:
         self.link()
         self._install_into_environment()
         self._register()
+
+    def ensure_bench_initialized(self) -> None:
+        """Refuse an install before cloning when the bench has no environment yet."""
+        if not self.bench.is_initialized:
+            bench = self.bench.config.name
+            raise BenchError(
+                f"Bench '{bench}' is not initialised, so '{self.config.name}' cannot be installed. "
+                f"Run 'pilot -b {bench} init' first."
+            )
 
     def ensure_not_linked(self) -> None:
         """Refuse git work in, and moves of, a checkout symlinked into apps/, even
@@ -431,7 +461,7 @@ class App:
     ) -> AppInstallResult:
         """Report that the app is installed, installing its dependencies when asked."""
         app = self.bench.app(self.module_name)
-        dependencies = app._install_dependencies(on_progress, skip_assets) if install_dependencies else []
+        dependencies = app.install_required_apps(on_progress, skip_assets) if install_dependencies else []
         on_progress(f"'{app.config.name}' already installed, skipping.")
         return AppInstallResult(app, already_installed=True, installed_dependencies=dependencies)
 
@@ -449,6 +479,7 @@ class App:
             return self._skip_already_installed(on_progress, install_dependencies, skip_assets)
 
         name = self.config.name
+        self.ensure_bench_initialized()
         self.ensure_not_linked()
         existing_clone = self.existing_clone_path
         self.is_staged = not self.is_marketplace
@@ -461,7 +492,7 @@ class App:
                 on_progress(f"Checking out {self.config.name} at {commit[:8]}...")
                 self.checkout_commit(commit)
             dependencies = (
-                self._install_dependencies(on_progress, skip_assets, on_step) if install_dependencies else []
+                self.install_required_apps(on_progress, skip_assets, on_step) if install_dependencies else []
             )
             if self.is_staged:
                 self.validate()
@@ -526,13 +557,13 @@ class App:
         if delete_clone:
             shutil.rmtree(self.path, ignore_errors=True)
 
-    def _install_dependencies(
+    def install_required_apps(
         self,
         on_progress: Callable[[str], None],
         skip_assets: bool = False,
         on_step: Callable[[str, str], object] = lambda key, label: None,
     ) -> list["App"]:
-        """Install the apps this app depends on."""
+        """Install the apps declared in [tool.bench.frappe-dependencies]."""
         from pilot.core.app.dependency_installer import AppDependencyInstaller
 
         on_step(f"dependencies_{self.config.name}", f"Install the apps {self.config.name} needs")
@@ -566,14 +597,28 @@ class App:
         if not BenchConfig.toml_path(self.bench.path).exists():
             return
         with BenchConfig.open(self.bench.path, mode="raw") as raw:
-            apps = raw.setdefault("apps", [])
-            entry = next((a for a in apps if a.get("name") == self.config.name), None)
-            if entry is None:
-                apps.append(
-                    {"name": self.config.name, "repo": self.config.repo, "branch": self.config.branch}
-                )
+            self.get_toml_entry(raw)["branch"] = self.config.branch
+
+    def set_follow_branch(self, enabled: bool) -> None:
+        """Update this app to its branch tip instead of marketplace releases."""
+        from pilot.config import BenchConfig
+
+        with BenchConfig.open(self.bench.path, mode="raw") as raw:
+            entry = self.get_toml_entry(raw)
+            if enabled:
+                entry["follow_branch"] = True
             else:
-                entry["branch"] = self.config.branch
+                entry.pop("follow_branch", None)
+        self.config.follow_branch = enabled
+
+    def get_toml_entry(self, raw: dict) -> dict:
+        """This app's [[apps]] table in raw bench.toml data, added when missing."""
+        apps = raw.setdefault("apps", [])
+        entry = next((a for a in apps if a.get("name") == self.config.name), None)
+        if entry is None:
+            entry = {"name": self.config.name, "repo": self.config.repo, "branch": self.config.branch}
+            apps.append(entry)
+        return entry
 
     def _build_assets_via_env_manager(self) -> None:
         """Build the app's assets."""
@@ -592,17 +637,23 @@ class App:
     def remove(self, force: bool = False, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Uninstall from sites, deregister, pip-uninstall, and delete the clone.
         A symlinked checkout is only unlinked."""
+        from pilot.managers.python_assets import asset_build_lock, discard_previous_bundles
+
         self.ensure_removable()
         self._uninstall_from_all_sites(force, on_progress)
-        self._deregister()
-        on_progress(f"Removing '{self.config.name}' from Python environment...")
-        self._pip_uninstall()
-        if self.path.is_symlink():
-            on_progress(f"Unlinking {self.path}...")
-            self.path.unlink()
-        else:
-            on_progress(f"Deleting {self.path}...")
-            shutil.rmtree(self.path)
+        with asset_build_lock(self.bench):
+            module = self.module_name
+            self._deregister()
+            on_progress(f"Removing '{self.config.name}' from Python environment...")
+            self._pip_uninstall()
+            if self.path.is_symlink():
+                on_progress(f"Unlinking {self.path}...")
+                self.path.unlink()
+            else:
+                on_progress(f"Deleting {self.path}...")
+                shutil.rmtree(self.path)
+            for name in {module, self.config.name}:
+                discard_previous_bundles(self.bench, name)
         on_progress(f"\n'{self.config.name}' removed from bench.")
 
     def _uninstall_from_all_sites(self, force: bool, on_progress: Callable[[str], None]) -> None:

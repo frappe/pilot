@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -85,14 +86,25 @@ def test_a_rename_lists_only_its_new_path(app: App) -> None:
     assert GitRepo(app.path).changed_paths == ["frontend/src/Main.vue"]
 
 
+def _write_page(app: App, name: str, **fields: str) -> None:
+    page = app.path / "crm" / "crm" / "page" / name
+    page.mkdir(parents=True)
+    (page / f"{name}.json").write_text(json.dumps({"doctype": "Page", "name": name, **fields}))
+
+
 def test_an_app_with_a_frappe_ui_page_has_page_islands(app: App) -> None:
     assert app.has_page_islands is False
 
-    page = app.path / "crm" / "crm" / "page" / "board"
-    page.mkdir(parents=True)
-    (page / "board.island.js").write_text("export default {}")
+    _write_page(app, "board", type="Frappe UI")
 
     assert app.has_page_islands is True
+
+
+def test_pages_frappe_does_not_build_are_not_page_islands(app: App) -> None:
+    _write_page(app, "pipeline", type="Frappe UI", island="crm.pipeline")
+    _write_page(app, "legacy", type="Page")
+
+    assert app.has_page_islands is False
 
 
 def test_an_app_with_an_exported_studio_app_has_studio_apps(app: App) -> None:

@@ -6,6 +6,7 @@ import { apiErrorMessage } from '@/api/client'
 import { sitesApi } from '@/api/sites'
 import ActionDialog from '@/components/common/ActionDialog.vue'
 import RestoreSiteDialog from '@/components/sites/RestoreSiteDialog.vue'
+import SettingsCard from '@/components/sites/settings/SettingsCard.vue'
 import { errorMessage } from '@/utils/error'
 import { openTaskDetailPage } from '@/utils/taskRoute'
 
@@ -101,6 +102,23 @@ const DangerActions = [
   },
 ]
 
+const deletesData = ['reset', 'drop']
+const keepsData = ['rename']
+
+const buttonStyle = (key: string) =>
+  keepsData.includes(key) ? {} : { theme: 'red' as const, variant: 'subtle' as const }
+
+const dangerGroups = [
+  {
+    title: 'Advanced',
+    actions: DangerActions.filter((action) => !deletesData.includes(action.key)),
+  },
+  {
+    title: 'Deletes data',
+    actions: DangerActions.filter((action) => deletesData.includes(action.key)),
+  },
+]
+
 // The Restore dialog keeps its tab in ?restore=, so a reload opens it again.
 const showRestore = ref(Boolean(route.query.restore))
 
@@ -173,24 +191,25 @@ const confirmDrop = async () => {
 </script>
 
 <template>
-  <h2 class="mb-3 mt-3 text-base-semibold text-ink-gray-8">Danger</h2>
-
-  <div
-    v-for="d in DangerActions"
-    :key="d.key"
-    class="flex justify-between items-start gap-x-2.5 py-4 border-b last:border-b-0 border-outline-alpha-gray-1"
-  >
-    <div class="flex flex-col gap-1 min-w-0">
-      <p class="font-medium text-ink-gray-8">{{ d.label }}</p>
-      <p class="text-ink-gray-6 text-p-sm line-clamp-2 sm:line-clamp-none">
-        {{ d.description }}
-      </p>
-    </div>
-
-    <Button theme="red" class="ml-4 shrink-0" @click="d.action"
-      >{{ d.buttonLabel || d.label }}</Button
+  <SettingsCard v-for="group in dangerGroups" :key="group.title" :title="group.title">
+    <div
+      v-for="d in group.actions"
+      :key="d.key"
+      class="flex justify-between items-center gap-x-2.5 py-4"
     >
-  </div>
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <p class="font-medium text-ink-gray-8">{{ d.label }}</p>
+
+        <p class="text-ink-gray-6 text-p-sm line-clamp-2 sm:line-clamp-none">
+          {{ d.description }}
+        </p>
+      </div>
+
+      <Button v-bind="buttonStyle(d.key)" class="ml-4 shrink-0" @click="d.action">
+        {{ d.buttonLabel || d.label }}
+      </Button>
+    </div>
+  </SettingsCard>
 
   <ActionDialog
     v-model:open="showMigrate"
@@ -208,35 +227,30 @@ const confirmDrop = async () => {
 
   <ActionDialog
     v-model:open="showRename"
-    title="Rename Site"
+    title="Rename site"
     :error="renameError"
     confirm-label="Rename"
     :loading="renaming"
     :disabled="!newName.trim() || newName.trim() === siteName"
     @confirm="confirmRename"
   >
-    <p class="text-ink-gray-6 text-p-sm">The site will be offline for a moment while it is renamed.</p>
-    <div>
-      <TextInput v-model="newName" placeholder="prod.example.com" class="w-full">
-        <template #label>
-          <span class="text-sm">New name</span>
-        </template>
-      </TextInput>
-      <Checkbox
-        v-model="keepOldHostname"
-        class="mt-3"
-        :label="`Keep ${siteName} working as well`"
-      />
-    </div>
+    <TextInput
+      v-model="newName"
+      label="New name"
+      description="The site goes offline for a moment while it renames."
+      placeholder="prod.example.com"
+    />
+
+    <Checkbox v-model="keepOldHostname" :label="`Keep ${siteName} working as well`" />
   </ActionDialog>
 
   <ActionDialog
     v-model:open="showReset"
-    title="Reset Site"
+    title="Reset site"
     :subject="siteSubject"
     :warning="{
       title: `This can't be undone.`,
-      message: `Every record on ${siteName} is wiped and the database goes back to a fresh install. Installed apps stay.`,
+      message: 'Every record is wiped back to a fresh install. Installed apps stay.',
     }"
     :error="resetError"
     confirm-label="Reset site"
@@ -246,21 +260,22 @@ const confirmDrop = async () => {
     @confirm="confirmReset"
   >
     <template #after-warning>
-      <TextInput v-model="confirmName" :placeholder="siteName" class="w-full">
-        <template #label>
-          <span class="text-sm">Type the site name to confirm</span>
-        </template>
-      </TextInput>
+      <TextInput
+        v-model="confirmName"
+        :placeholder="siteName"
+        label="Type the site name to confirm"
+        class="w-full"
+      />
     </template>
   </ActionDialog>
 
   <ActionDialog
     v-model:open="showDrop"
-    title="Drop Site"
+    title="Drop site"
     :subject="siteSubject"
     :warning="{
       title: `This can't be undone.`,
-      message: `The database and every file belonging to ${siteName} will be deleted. Existing backups are kept for 30 days.`,
+      message: 'The database and all files go. Existing backups are kept for 30 days.',
     }"
     :error="dropError"
     confirm-label="Drop site"
@@ -270,11 +285,13 @@ const confirmDrop = async () => {
     @confirm="confirmDrop"
   >
     <template #after-warning>
-      <TextInput v-model="confirmName" :placeholder="siteName" class="w-full">
-        <template #label>
-          <span class="text-sm">Type the site name to confirm</span>
-        </template>
-      </TextInput>
+      <TextInput
+        v-model="confirmName"
+        :placeholder="siteName"
+        label="Type the site name to confirm"
+        class="w-full"
+      />
+
       <Checkbox v-model="takeBackup" label="Take a backup before dropping" />
     </template>
   </ActionDialog>

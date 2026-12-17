@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import pytest
 
@@ -49,7 +49,7 @@ def make_bench(tmp_path: Path, gunicorn: GunicornConfig | None = None) -> Bench:
 
 def test_gunicorn_config_defaults() -> None:
     cfg = GunicornConfig()
-    assert cfg.workers == 2
+    assert cfg.workers is None
     assert cfg.threads == 8
     assert cfg.timeout == 120
     assert cfg.worker_class == "gthread"
@@ -114,40 +114,27 @@ def test_gunicorn_worker_class_must_not_be_empty(tmp_path: Path) -> None:
         bench.config.validate()
 
 
-def test_gunicorn_manager_generates_config_file(tmp_path: Path) -> None:
-    bench = make_bench(tmp_path)
+@pytest.mark.parametrize(("workers", "expected"), [(None, 4), (3, 3)], ids=["one per CPU", "set by hand"])
+def test_gunicorn_manager_generates_config_file(tmp_path: Path, workers, expected) -> None:
+    bench = make_bench(tmp_path, GunicornConfig(workers=workers))
     bench.config_path.mkdir(parents=True, exist_ok=True)
 
-    GunicornManager(bench).generate_config()
+    with patch("pilot.managers.platform.HostPlatform.available_cpu_count", new_callable=PropertyMock, return_value=4):
+        GunicornManager(bench).generate_config()
+    bench.config.write(tmp_path)
 
     config_path = bench.config_path / "gunicorn.conf.py"
     assert config_path.exists()
     content = config_path.read_text()
     assert 'bind = "127.0.0.1:8000"' in content
-    assert "workers = 2" in content
+    assert f"workers = {expected}" in content
+    # Only a hand-set count is pinned in bench.toml.
+    assert BenchConfig.from_file(tmp_path / "bench.toml").gunicorn.workers == workers
     assert "threads = 8" in content
     # threads > 0 forces gthread because sync workers ignore threads
     assert 'worker_class = "gthread"' in content
     assert "timeout = 120" in content
     assert "preload_app = True" in content
-
-
-def test_gunicorn_manager_generates_admin_config(tmp_path: Path) -> None:
-    bench = make_bench(tmp_path)
-    bench.config_path.mkdir(parents=True, exist_ok=True)
-
-    GunicornManager(bench).generate_admin_config()
-
-    config_path = bench.config_path / "admin-gunicorn.conf.py"
-    assert config_path.exists()
-    content = config_path.read_text()
-    assert f'bind = "127.0.0.1:{bench.config.admin.internal_port}"' in content
-    assert "workers = 1" in content
-    assert "threads = 4" in content
-    assert 'worker_class = "gthread"' in content
-    # No preload so create_app (and its idle watchdog) runs in the worker.
-    assert "preload_app = False" in content
-    assert "control_socket_disable = True" in content
 
 
 def test_gunicorn_manager_bind_uses_bench_http_port(tmp_path: Path) -> None:
@@ -184,19 +171,27 @@ def test_web_definition_uses_gunicorn_in_production(tmp_path: Path) -> None:
     assert "frappe serve" not in command_line
 
 
-def test_admin_definition_uses_pinned_gunicorn_config(tmp_path: Path) -> None:
+def test_admin_definition_runs_the_pilot_daemon_for_the_bench(tmp_path: Path) -> None:
+    from pilot.core.server import Server
+    from pilot.managers.environment import AdminEnvManager
+
     bench = make_bench(tmp_path)
 
     process = _definitions(bench).admin_definition()
 
-    assert process.argv[1:] == [
-        "-c",
-        str(bench.config_path / "admin-gunicorn.conf.py"),
-        "admin.backend.wsgi:application",
+    root = Server().root
+    assert process.argv == [
+        str(AdminEnvManager(root).python),
+        "-m",
+        "pilot.core.server.daemon",
+        "--bench-root",
+        str(bench.path),
     ]
-    assert Path(process.argv[0]).name == "gunicorn"
-    assert process.env["BENCH_ADMIN_ROOT"] == str(bench.path)
-    assert process.working_dir is not None
+    assert process.env["PYTHONPATH"] == str(root)
+    assert process.env["MALLOC_ARENA_MAX"] == "2"
+    assert "BENCH_ADMIN_ROOT" not in process.env
+    assert process.working_dir == root
+    assert process.log_file == bench.logs_path / "admin.log"
 
 
 def test_web_definition_uses_frappe_serve_in_dev(tmp_path: Path) -> None:
@@ -263,7 +258,7 @@ def test_supervisor_generate_config_writes_gunicorn_config(tmp_path: Path) -> No
         manager.write_config()
 
     assert (bench.config_path / "gunicorn.conf.py").exists()
-    assert (bench.config_path / "admin-gunicorn.conf.py").exists()
+    assert not (bench.config_path / "admin-gunicorn.conf.py").exists()
 
 
 def test_systemd_generate_config_writes_gunicorn_config(tmp_path: Path) -> None:

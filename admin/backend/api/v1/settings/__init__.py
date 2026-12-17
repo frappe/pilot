@@ -88,6 +88,7 @@ def build_settings_response(config: BenchConfig, bench_root: Path | None = None)
             "version": RedisManager.installed_version() or config.redis.version or "",
         },
         "workers": payload.worker_groups,
+        "gunicorn": {**payload.gunicorn, "default_workers": HostPlatform().available_cpu_count},
         "firewall": payload.firewall,
         "proxy": payload.proxy,
         "waf": {
@@ -180,7 +181,7 @@ def frappe_storage_regions():
         return jsonify(list(CentralClient().storage_regions()))
     except CentralClientError as exc:
         return error_response(
-            "frappe_storage_unavailable", f"Could not read Frappe storage regions from Central: {exc}", 502
+            "frappe_storage_unavailable", f"Could not read Frappe storage regions from the dashboard: {exc}", 502
         )
 
 

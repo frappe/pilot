@@ -39,6 +39,20 @@ def test_clone_uses_site_engine_instead_of_bench_defaults(
     assert imported[0]["db_port"] == getattr(destination.config, site_engine).port
 
 
+def test_clone_reaches_pilot_mariadb_over_tcp(source, monkeypatch):
+    """Not localhost: MySQL clients take it to mean the default socket, which may be a system MariaDB."""
+    imported = []
+    monkeypatch.setattr(
+        "pilot.managers.database.mariadb.MariaDBManager.client_socket", property(lambda self: "/pilot/run/mysqld.sock")
+    )
+    monkeypatch.setattr(SiteDatabaseClone, "run", lambda self: imported.append(self.config.copy()))
+    monkeypatch.setattr(SiteClone, "finish", lambda *args: None)
+    monkeypatch.setattr("pilot.core.site.clone_runtime.CloneRuntime", lambda *args, **kwargs: nullcontext())
+    source.site("source.localhost").clone("copy.localhost", on_progress=lambda message: None)
+    assert "db_socket" not in imported[0]
+    assert (imported[0]["db_host"], imported[0]["db_port"]) == ("127.0.0.1", source.config.mariadb.port)
+
+
 def test_clone_rejects_unsupported_site_engine_even_on_mariadb_bench(source):
     original = source.site("source.localhost")
     path = original.path / "site_config.json"

@@ -35,9 +35,7 @@ defineEmits(['install', 'uninstall'])
 const compactNumber = new Intl.NumberFormat('en', { notation: 'compact' })
 const isOpen = ref(false)
 
-const hasMeta = computed(
-  () => props.app.installed || props.app.stars || props.app.label || props.app.requires?.length,
-)
+const hasMeta = computed(() => props.app.stars || props.app.label || props.app.requires?.length)
 
 const categories = computed(() =>
   (props.app.categories?.length ? props.app.categories : [props.app.category])
@@ -47,7 +45,7 @@ const categories = computed(() =>
 
 const status = computed(() => {
   if (props.app.installed) return 'Installed'
-  if (props.app.compatible === false) return 'Needs a newer Frappe version'
+  if (props.app.compatible === false) return 'Needs newer Frappe'
 
   return 'Ready to install'
 })
@@ -77,16 +75,14 @@ const statusTheme = computed(() => {
             class="shrink-0"
           />
 
-          <h3 class="flex-1 min-w-0 text-lg-semibold text-ink-gray-8">
-            {{ app.title }}
-          </h3>
+          <h3 class="flex-1 min-w-0 text-base-medium text-ink-gray-8 truncate">{{ app.title }}</h3>
 
           <Button
             v-if="app.installed"
             size="xs"
             variant="ghost"
             theme="red"
-            class="-mt-3 -mr-2"
+            class="-mr-1"
             icon="lucide-trash-2"
             :tooltip="`Uninstall ${app.title}`"
             :aria-label="`Uninstall ${app.title}`"
@@ -122,7 +118,7 @@ const statusTheme = computed(() => {
           class="flex items-center gap-3 mt-auto pt-2 h-7 text-ink-gray-5 text-xs"
         >
           <span v-if="app.stars" class="flex items-center gap-1 shrink-0">
-            <span class="size-3 lucide-star" />
+            <span class="lucide-star size-3.5" aria-hidden="true" />
             {{ compactNumber.format(app.stars) }}
           </span>
 
@@ -133,23 +129,19 @@ const statusTheme = computed(() => {
             :key="dependency.name"
             :text="`Needs ${dependency.title}`"
           >
-            <Badge :label="dependency.title" />
+            <Badge :label="dependency.title" size="sm" />
           </Tooltip>
-
-          <Badge v-if="app.installed" label="Installed" theme="green" class="ml-auto" />
         </div>
       </article>
     </template>
 
     <template #default>
       <div class="flex flex-col gap-3 p-4 w-80 sm:w-96">
-        <div class="flex justify-between items-start gap-3">
-          <p class="flex items-center gap-2 text-base-semibold text-ink-gray-8">
-            {{ app.title }}
-            <Badge v-if="app.nightly" label="Nightly" theme="amber" size="sm" />
-          </p>
+        <div class="flex items-center gap-2">
+          <p class="min-w-0 text-base-semibold text-ink-gray-8 truncate">{{ app.title }}</p>
+          <Badge v-if="app.nightly" label="Nightly" variant="outline" size="sm" class="shrink-0" />
 
-          <Badge :label="status" :theme="statusTheme" size="sm" class="shrink-0" />
+          <Badge :label="status" :theme="statusTheme" size="sm" class="ml-auto shrink-0" />
         </div>
 
         <p class="-mt-1.5 text-p-sm text-ink-gray-6">

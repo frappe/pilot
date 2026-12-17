@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import importlib.util
 import os
+import re
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import SupportsFloat
@@ -31,7 +34,7 @@ from pilot.core.database.engines.helpers import (
 from pilot.core.database.engines.mariadb_performance import MariaDBPerformanceReport
 from pilot.core.database.slow_log import SlowLogFile, SlowQueryReport
 from pilot.core.database.slow_queries import slow_row_key
-from pilot.exceptions import DatabaseError
+from pilot.exceptions import DatabaseConnectError, DatabaseError
 
 # The monitor collects every minute, so a short tail holds everything new.
 SLOW_LOG_COLLECT_BYTES = 2 * 1024 * 1024
@@ -56,29 +59,51 @@ class MariaDB(Database):
         self._socket = socket
         self._connect_timeout = connect_timeout
 
+    @property
+    def has_driver(self) -> bool:
+        """Whether this Python can import PyMySQL."""
+        return importlib.util.find_spec("pymysql") is not None
+
+    @property
+    def connection_settings(self) -> dict:
+        """How to connect, for a query run by another interpreter."""
+        return {
+            "engine": "mariadb",
+            "host": self._host,
+            "port": self._port,
+            "user": self._user,
+            "password": self._password,
+            "database": self._database,
+            "socket": self._socket,
+            "connect_timeout": self._connect_timeout,
+        }
+
     def _connect(self):
         """A new connection."""
         import pymysql
         import pymysql.cursors
 
-        return pymysql.connect(
-            host=self._host,
-            port=self._port,
-            user=self._user,
-            password=self._password,
-            database=self._database or None,
-            unix_socket=self._socket,
-            connect_timeout=self._connect_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-            # PyMySQL 1.2 negotiates TLS by default; on loopback it only adds ~13 ms per connect.
-            ssl_disabled=is_local_host(self._host, self._socket),
-        )
+        try:
+            return pymysql.connect(
+                host=self._host,
+                port=self._port,
+                user=self._user,
+                password=self._password,
+                database=self._database or None,
+                unix_socket=self._socket,
+                connect_timeout=self._connect_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+                # PyMySQL 1.2 negotiates TLS by default; on loopback it only adds ~13 ms per connect.
+                ssl_disabled=is_local_host(self._host, self._socket),
+            )
+        except pymysql.err.OperationalError as exc:
+            raise DatabaseConnectError(f"Could not connect to MariaDB: {exc}") from exc
 
     def quote_identifier(self, name: str) -> str:
         """The name quoted as an identifier."""
         return "`{}`".format(name.replace("`", ""))
 
-    def execute(self, query: str, read_only: bool = True) -> QueryResult:
+    def execute(self, query: str, read_only: bool = True, *, params: Sequence = ()) -> QueryResult:
         """Run the query, read-only by default, and return its result."""
         import pymysql
         import pymysql.cursors
@@ -90,7 +115,7 @@ class MariaDB(Database):
             with conn.cursor(pymysql.cursors.Cursor) as cursor:
                 if read_only:
                     cursor.execute("START TRANSACTION READ ONLY")
-                cursor.execute(query)
+                cursor.execute(query, tuple(params) or None)
                 if cursor.description:
                     columns = [d[0] for d in cursor.description]
                     raw = list(cursor.fetchmany(MAX_ROWS + 1))
@@ -455,12 +480,14 @@ class MariaDB(Database):
         return str(self.get_scalar("SELECT @@datadir"))
 
     def get_schema_sizes(self) -> dict[str, int]:
-        """The size of each schema."""
+        """The disk space each schema's InnoDB tablespace files take. InnoDB keeps
+        these sizes itself, so this needs no read access to the 0700 data directory
+        and does not open every table as information_schema.TABLES does."""
         result = self.execute(
-            "SELECT table_schema, COALESCE(SUM(data_length + index_length + data_free), 0) "
-            "FROM information_schema.TABLES GROUP BY table_schema"
+            "SELECT SUBSTRING_INDEX(name, '/', 1), SUM(allocated_size) "
+            "FROM information_schema.INNODB_SYS_TABLESPACES WHERE name LIKE '%/%' GROUP BY 1"
         )
-        return {row[0]: int(row[1]) for row in result.rows if row[0] is not None}
+        return {decode_schema_directory(row[0]): int(row[1] or 0) for row in result.rows}
 
     def get_storage_components(self) -> list[StorageComponent]:
         """The disk use of the binary logs, logs and other server files."""
@@ -496,10 +523,16 @@ class MariaDB(Database):
 
     def get_status_value(self, variable: str) -> int:
         """One global status value; raise for an unknown one."""
-        result = self.execute(f"SHOW GLOBAL STATUS LIKE '{variable}'")
+        result = self.execute("SHOW GLOBAL STATUS LIKE %s", params=[variable])
         if not result.rows:
             raise DatabaseError(f"Unknown status variable: {variable}")
         return int(result.rows[0][1])
+
+
+def decode_schema_directory(name: str) -> str:
+    """MariaDB writes characters outside [A-Za-z0-9_] in a schema's file names
+    as @ and four hex digits, so `my-site` lives in `my@002dsite`."""
+    return re.sub(r"@([0-9a-f]{4})", lambda match: chr(int(match[1], 16)), name)
 
 
 def _utc_iso(epoch: SupportsFloat | None) -> str | None:

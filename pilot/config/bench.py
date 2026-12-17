@@ -5,7 +5,7 @@ import re
 import tomllib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -22,6 +22,7 @@ from pilot.config.letsencrypt import LetsEncryptConfig
 from pilot.config.lite_mode import LiteModeConfig
 from pilot.config.llm import LLMConfig
 from pilot.config.mariadb import MariaDBConfig
+from pilot.config.migration_backup import MigrationBackupConfig
 from pilot.config.nginx import NginxConfig
 from pilot.config.postgres import PostgresConfig
 from pilot.config.processes import ProcessesConfig
@@ -74,6 +75,7 @@ FLAT_KEYS = {
     "admin_allow_bench_management": "admin.allow_bench_management",
     "letsencrypt_email": "letsencrypt.email",
     "production_process_manager": "production.process_manager",
+    "production_sandbox": "production.sandbox",
     "lite_mode_enabled": "lite_mode.enabled",
 }
 
@@ -148,6 +150,11 @@ class BenchConfig:
             lambda config: config._build_section() if config.build.memory_limit_mb else None,
         ),
         _Section(
+            "migration_backup",
+            lambda data: MigrationBackupConfig.from_dict(data.get("migration_backup", {})),
+            lambda config: vars(config.migration_backup) if config.migration_backup != MigrationBackupConfig() else None,
+        ),
+        _Section(
             "processes",
             lambda data: ProcessesConfig.from_dict(data.get("processes", {})),
             lambda config: {"disabled": config.processes.disabled} if config.processes.disabled else None,
@@ -214,11 +221,16 @@ class BenchConfig:
     # Whether `uv pip install -e` pulls an app's `dev` extra, such as frappe's watchdog.
     install_dev_extra: bool = True
     onboarding: str = ""
+    # This bench's own country, when it differs from the server's; see Bench.country.
+    country: str = ""
+    # common_config.toml's country, shared by every bench.
+    server_country: str = ""
     production: ProductionConfig = field(default_factory=ProductionConfig)
     lite_mode: LiteModeConfig = field(default_factory=LiteModeConfig)
     nginx: NginxConfig = field(default_factory=NginxConfig)
     gunicorn: GunicornConfig = field(default_factory=GunicornConfig)
     build: BuildConfig = field(default_factory=BuildConfig)
+    migration_backup: MigrationBackupConfig = field(default_factory=MigrationBackupConfig)
     processes: ProcessesConfig = field(default_factory=ProcessesConfig)
     letsencrypt: LetsEncryptConfig = field(default_factory=LetsEncryptConfig)
     admin: AdminConfig = field(default_factory=AdminConfig)
@@ -317,6 +329,8 @@ class BenchConfig:
             enable_code_editor=bench_data.get("enable_code_editor", True),
             install_dev_extra=bench_data.get("install_dev_extra", True),
             onboarding=bench_data.get("onboarding", ""),
+            country=bench_data.get("country", ""),
+            server_country=common.country,
             apps=apps,
             mariadb=common.mariadb,
             postgres=common.postgres,
@@ -369,6 +383,7 @@ class BenchConfig:
         self.mariadb.validate()
         self.gunicorn.validate()
         self.build.validate()
+        self.migration_backup.validate()
         self.processes.validate()
         self.lite_mode.validate()
         self.production.validate(self.name)
@@ -615,10 +630,11 @@ class BenchConfig:
     def _write_common(self, bench_root: Path) -> None:
         """Persist shared settings to common_config.toml.
 
-        Every shared field has to be listed here: one left out is written back as
-        its default, so an unrelated write silently drops it.
+        Starts from the baseline, so a shared field this view does not carry
+        keeps its value instead of being written back as its default.
         """
-        common = CommonConfig(
+        common = replace(
+            self._common_baseline or CommonConfig(),
             mariadb=self.mariadb,
             postgres=self.postgres,
             letsencrypt=self.letsencrypt,
@@ -631,6 +647,7 @@ class BenchConfig:
             frappe_cloud=self.frappe_cloud,
             jwks_url=self.admin.jwks_url,
             jwks_audience=self.admin.jwks_audience,
+            country=self.server_country,
         )
         # This view of the shared file was read without holding its lock, so only
         # the settings it actually changed are applied - writing all of them back
@@ -684,6 +701,8 @@ class BenchConfig:
             bench["default_branch"] = self.default_branch
         if self.onboarding:
             bench["onboarding"] = self.onboarding
+        if self.country:
+            bench["country"] = self.country
         return bench
 
     def _apps_section(self) -> list[ConfigDict]:
@@ -709,6 +728,8 @@ class BenchConfig:
         }
         if self.redis.version:
             redis["version"] = self.redis.version
+        if not self.redis.redisearch:
+            redis["redisearch"] = False
         return redis
 
     def _workers_section(self) -> list[ConfigDict]:
@@ -724,6 +745,8 @@ class BenchConfig:
         production: ConfigDict = {"enabled": self.production.enabled}
         if self.production.process_manager:
             production["process_manager"] = self.production.process_manager
+        if self.production.sandbox is not None:
+            production["sandbox"] = self.production.sandbox
         return production
 
     def _lite_mode_section(self) -> ConfigDict:
@@ -738,9 +761,9 @@ class BenchConfig:
         }
 
     def _gunicorn_section(self) -> ConfigDict:
-        """The [gunicorn] table."""
+        # Unset workers follow the host's CPUs, so a resized VM is picked up on the next restart.
         return {
-            "workers": self.gunicorn.workers,
+            **({"workers": self.gunicorn.workers} if self.gunicorn.workers else {}),
             "threads": self.gunicorn.threads,
             "timeout": self.gunicorn.timeout,
             "worker_class": self.gunicorn.worker_class,
@@ -854,6 +877,8 @@ class BenchConfig:
         """Apply one flat setting."""
         if key == "admin_password":
             self.admin.set_password(str(value))
+        elif key == "production_sandbox":
+            self.production.sandbox = _sandbox_setting(value)
         elif key in FLAT_KEYS:
             _set_path(self, FLAT_KEYS[key], value)
         elif key == "app_repo":
@@ -876,6 +901,7 @@ class BenchConfig:
         settings["app_branch"] = app.branch
         settings["workers"] = [group.to_dict() for group in self.workers.groups]
         settings["production_process_manager"] = self.production.process_manager or "none"
+        settings["country"] = self.country
         return settings
 
     # -- wizard defaults --
@@ -938,6 +964,16 @@ def _set_path(config: BenchConfig, path: str, value) -> None:
     setattr(obj, leaf, value)
 
 
+def _sandbox_setting(value) -> bool | None:
+    """`production.sandbox` from a flat value. Empty or "default" unsets it."""
+    if value is None or str(value).lower() in ("", "default"):
+        return None
+    parsed = _sbool(value)
+    if not isinstance(parsed, bool):
+        raise ConfigError(f"production_sandbox must be true, false or default, got {value!r}.")
+    return parsed
+
+
 def _sbool(value):
     """Frappe sbool: "true"/"1" become True, "false"/"0" become False."""
     if isinstance(value, str):
@@ -987,6 +1023,7 @@ _BENCH_KEYS = {
     "enable_code_editor",
     "install_dev_extra",
     "onboarding",
+    "country",
 }
 
 
@@ -1002,6 +1039,7 @@ def _bench_schema() -> TomlSchema:
             "lite_mode": TomlSchema(keys=field_names(LiteModeConfig)),
             "gunicorn": TomlSchema(keys=field_names(GunicornConfig) | {"malloc_arena_max"}),
             "build": TomlSchema(keys=field_names(BuildConfig)),
+            "migration_backup": TomlSchema(keys=field_names(MigrationBackupConfig)),
             "processes": TomlSchema(keys=field_names(ProcessesConfig)),
             "admin": TomlSchema(keys=field_names(AdminConfig)),
             "s3": TomlSchema(keys=field_names(S3Config)),

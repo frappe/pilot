@@ -1,4 +1,5 @@
 import copy
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -235,6 +236,12 @@ def test_redis_version_defaults_to_none() -> None:
     assert config.redis.version is None
 
 
+def test_redisearch_is_on_by_default_and_left_out_of_bench_toml() -> None:
+    config = BenchConfig.from_file(FIXTURES_DIR / "minimal.toml")
+    assert config.redis.redisearch is True
+    assert "redisearch" not in config.dumps()
+
+
 def test_postgres_defaults_when_section_absent() -> None:
     config = load_from_dict(copy.deepcopy(MINIMAL_VALID_DATA))
     assert config.postgres.host == "localhost"
@@ -421,6 +428,64 @@ def test_production_enabled_requires_process_manager() -> None:
     data["admin"] = {"domain": "admin.example.com"}
     with pytest.raises(ConfigError):
         load_from_dict(data)
+
+
+def test_production_sandbox_round_trips() -> None:
+    data = copy.deepcopy(MINIMAL_VALID_DATA)
+    data["production"] = {"enabled": True, "process_manager": "systemd", "sandbox": True}
+    config = load_from_dict(tomllib.loads(load_from_dict(data).dumps()))
+    assert config.production.sandbox is True
+
+
+def test_production_sandbox_is_unset_and_unwritten_by_default() -> None:
+    config = load_from_dict(copy.deepcopy(MINIMAL_VALID_DATA))
+    assert config.production.sandbox is None
+    assert "sandbox" not in config.dumps()
+
+
+def test_an_explicit_false_is_written_and_kept() -> None:
+    data = copy.deepcopy(MINIMAL_VALID_DATA)
+    data["production"] = {"enabled": True, "process_manager": "systemd", "sandbox": False}
+    written = tomllib.loads(load_from_dict(data).dumps())
+    assert written["production"]["sandbox"] is False
+    assert load_from_dict(written).production.is_sandboxed is False
+
+
+@pytest.mark.parametrize(
+    "production, expected",
+    [
+        ({"enabled": True, "process_manager": "systemd"}, False),
+        ({"enabled": True, "process_manager": "supervisor"}, False),
+        ({"enabled": False}, False),
+        ({"enabled": True, "process_manager": "systemd", "sandbox": False}, False),
+        ({"enabled": True, "process_manager": "systemd", "sandbox": True}, True),
+    ],
+)
+def test_only_a_bench_that_sets_the_sandbox_is_sandboxed(production: dict, expected: bool) -> None:
+    data = copy.deepcopy(MINIMAL_VALID_DATA)
+    data["production"] = production
+    data["admin"] = {"domain": "admin.example.com"}
+    assert load_from_dict(data).production.is_sandboxed is expected
+
+
+def test_production_sandbox_needs_systemd() -> None:
+    data = copy.deepcopy(MINIMAL_VALID_DATA)
+    data["production"] = {"enabled": True, "process_manager": "supervisor", "sandbox": True}
+    with pytest.raises(ConfigError, match="systemd"):
+        load_from_dict(data)
+
+
+def test_production_sandbox_refuses_a_table() -> None:
+    data = copy.deepcopy(MINIMAL_VALID_DATA)
+    data["production"] = {"enabled": True, "process_manager": "systemd", "sandbox": {"enabled": False}}
+    with pytest.raises(ConfigError, match="true or false"):
+        load_from_dict(data)
+
+
+def test_production_sandbox_can_be_set_before_production_is() -> None:
+    data = copy.deepcopy(MINIMAL_VALID_DATA)
+    data["production"] = {"enabled": False, "sandbox": True}
+    assert load_from_dict(data).production.sandbox is True
 
 
 def test_lite_defaults_to_off() -> None:
@@ -691,6 +756,7 @@ def test_every_field_survives_a_round_trip(tmp_path: Path) -> None:
     config.redis.cache_port = 13001
     config.redis.queue_port = 11001
     config.redis.version = "7.2"
+    config.redis.redisearch = False
 
     config.workers.groups = [WorkerGroup(queues=["default", "short"], count=3)]
 

@@ -21,12 +21,20 @@ def _coerce_int(value):
         return value
 
 
+def _coerce_digits(value):
+    """Read a string of digits as a number; config validation rejects anything else."""
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value)
+    return value
+
+
 class ConfigPatcher:
     group_types: ClassVar[dict[str, type]] = {
         "bench": dict,
         "lite_mode": dict,
         "letsencrypt": dict,
         "workers": list,
+        "gunicorn": dict,
         "firewall": dict,
         "proxy": dict,
         "waf": dict,
@@ -51,6 +59,7 @@ class ConfigPatcher:
         self._apply_lite_mode()
         self._apply_letsencrypt()
         self._apply_workers()
+        self._apply_gunicorn()
         self._apply_firewall()
         self._apply_proxy()
         self._apply_waf()
@@ -128,6 +137,16 @@ class ConfigPatcher:
             )
         if groups:
             self.config.workers.groups = groups
+
+    def _apply_gunicorn(self) -> None:
+        """Apply the web worker fields; a blank worker count means one per CPU."""
+        gunicorn = self.data.get("gunicorn") or {}
+        if "workers" in gunicorn:
+            workers = gunicorn["workers"]
+            self.config.gunicorn.workers = None if workers in (None, "") else _coerce_digits(workers)
+        for name in ("threads", "timeout"):
+            if name in gunicorn:
+                setattr(self.config.gunicorn, name, _coerce_digits(gunicorn[name]))
 
     def _apply_resource_limits(self) -> str | None:
         """Apply the resource limits."""
@@ -409,7 +428,7 @@ class ConfigPatcher:
         try:
             endpoints = CentralClient().storage_regions()
         except CentralClientError as error:
-            return f"Could not read Frappe storage regions from Central: {error}"
+            return f"Could not read Frappe storage regions from the dashboard: {error}"
 
         if s3_config.region not in endpoints:
             return f"s3.region '{s3_config.region}' does not serve Frappe object storage."

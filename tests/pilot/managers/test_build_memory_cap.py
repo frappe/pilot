@@ -172,8 +172,9 @@ def test_a_compiler_error_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None
         _builder().run_compiler(["yarn", "build"])
 
 
-def _build_env(monkeypatch: pytest.MonkeyPatch, **env: str) -> dict:
+def _build_env(monkeypatch: pytest.MonkeyPatch, swap_mb: int = 0, **env: str) -> dict:
     environments: list[dict] = []
+    monkeypatch.setattr(build_memory, "free_swap_mb", lambda: swap_mb)
     monkeypatch.setattr(build_memory, "can_read_memory", lambda: True)
     monkeypatch.setattr(python_assets, "can_cap_memory", lambda: True)
     _free_memory(monkeypatch, 8192)
@@ -188,6 +189,14 @@ def test_node_heap_follows_the_build_memory_cap(monkeypatch: pytest.MonkeyPatch)
 
     heap_mb = int(8192 * BUILD_MEMORY_SHARE) * 3 // 4
     assert env["NODE_OPTIONS"] == f"--enable-source-maps --max-old-space-size={heap_mb}"
+
+
+def test_node_heap_counts_the_swap_the_build_may_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 1 GB host has little free RAM; a heap sized from it alone stops a large frontend with swap left."""
+    env = _build_env(monkeypatch, swap_mb=1000)
+
+    heap_mb = (int(8192 * BUILD_MEMORY_SHARE) + int(1000 * BUILD_MEMORY_SHARE)) * 3 // 4
+    assert env["NODE_OPTIONS"] == f"--max-old-space-size={heap_mb}"
 
 
 def test_an_operator_node_heap_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -25,13 +25,16 @@ const DB_TYPE_OPTIONS = [
   { label: 'PostgreSQL', value: 'postgres' },
 ]
 const STEP_TITLES: Record<string, string> = {
+  country: 'Country',
   database: 'Database',
   customize: 'Customize your bench',
   running: 'Setting up your bench',
-  done: 'Setup complete',
+  done: 'Your bench is ready',
 }
 const STEP_SUBTITLES: Record<string, string> = {
+  country: 'Choose the country for this bench',
   database: 'Choose and configure your database',
+  customize: 'Pick the Frappe branch and repository',
 }
 
 export const useSetup = () => {
@@ -56,7 +59,6 @@ export const useSetup = () => {
   const setupTaskId = ref('')
   const streamUrl = ref('')
   const streamStatus = ref('Starting…')
-  const showStreamDetails = ref(false)
 
   // User inputs
   const dbType = ref('mariadb')
@@ -64,6 +66,9 @@ export const useSetup = () => {
   const dbPassword = ref('')
   const appRepo = ref('https://github.com/frappe/frappe')
   const appBranch = ref('develop')
+  const country = ref('India')
+  const countries = ref<string[]>([])
+  const countryOptions = computed(() => countries.value.map((name) => ({ label: name, value: name })))
   const validatingFramework = ref(false)
   const resolvedFramework = ref<{ repo: string; branch: string } | null>(null)
 
@@ -73,9 +78,21 @@ export const useSetup = () => {
   const dbMode = ref('new')
   const dbModeOptions = computed(() => [
     localAvailable.value
-      ? { label: 'Use existing database', value: 'existing_local' }
-      : { label: 'Create new database', value: 'new' },
-    { label: 'Connect to external database', value: 'external' },
+      ? {
+          label: 'Use existing database',
+          value: 'existing_local',
+          description: 'Already running on this server',
+        }
+      : {
+          label: 'Create new database',
+          value: 'new',
+          description: 'Installed and managed on this server',
+        },
+    {
+      label: 'Connect to external database',
+      value: 'external',
+      description: 'Use a server you already run',
+    },
   ])
   watch(
     localAvailable,
@@ -112,13 +129,13 @@ export const useSetup = () => {
   })
 
   // Steps
-  const stepSequence = computed(() => ['database', 'customize'])
+  const stepSequence = computed(() => ['country', 'database', 'customize'])
   const stepNumber = computed(() => stepSequence.value.indexOf(currentStep.value) + 1)
   const isConfiguring = computed(() => stepNumber.value > 0)
   const isInstalling = computed(() => currentStep.value === 'running')
   const isLastConfigStep = computed(() => currentStep.value === stepSequence.value.at(-1))
   const modalWidthClass = computed(() =>
-    isInstalling.value && showStreamDetails.value ? 'max-w-2xl' : 'max-w-lg',
+    isInstalling.value ? 'max-w-lg' : 'max-w-sm',
   )
   const isDone = computed(() => currentStep.value === 'done')
   const pilotCommand = computed(() => (benchName.value ? `pilot -b ${benchName.value}` : 'pilot'))
@@ -152,6 +169,8 @@ export const useSetup = () => {
       if (config.db_type) dbType.value = config.db_type
       if (config.app_repo) appRepo.value = config.app_repo
       if (config.app_branch) appBranch.value = config.app_branch
+      countries.value = config.countries || []
+      country.value = config.country || config.server_country || 'India'
       if (config.db_type === 'postgres') {
         if (config.postgres_admin_user) dbUser.value = config.postgres_admin_user
         if (config.postgres_existing) {
@@ -169,9 +188,9 @@ export const useSetup = () => {
       }
 
       if (config.running_setup_task_id) startStream(config.running_setup_task_id)
-      else currentStep.value = 'database'
+      else currentStep.value = 'country'
     } catch {
-      if (currentStep.value === 'loading') currentStep.value = 'database'
+      if (currentStep.value === 'loading') currentStep.value = 'country'
     }
     loadBranches()
   }
@@ -209,12 +228,6 @@ export const useSetup = () => {
 
   const failInstall = (message: string) => {
     errorMessage.value = message
-    showStreamDetails.value = true
-  }
-
-  const toggleStreamDetails = () => {
-    showStreamDetails.value = !showStreamDetails.value
-    if (showStreamDetails.value) terminal.value?.scrollToBottom()
   }
 
   // Validation
@@ -265,6 +278,8 @@ export const useSetup = () => {
     if (selectedRepo && selectedBranch) validateFramework(selectedRepo, selectedBranch)
   })
 
+  const validateCountryStep = async () => (country.value ? null : 'Choose a country')
+
   const validateDatabaseStep = async () => {
     if (dbMode.value !== 'external') return null
     const databaseName = dbType.value === 'postgres' ? 'PostgreSQL' : 'MariaDB'
@@ -303,6 +318,7 @@ export const useSetup = () => {
   // Navigation
   const goToNextStep = async () => {
     const validators: Record<string, () => Promise<string | null>> = {
+      country: validateCountryStep,
       database: validateDatabaseStep,
     }
     const message = await validators[currentStep.value]?.()
@@ -321,7 +337,6 @@ export const useSetup = () => {
 
   const backToConfiguration = () => {
     errorMessage.value = ''
-    showStreamDetails.value = false
     currentStep.value = stepSequence.value[stepSequence.value.length - 1]
   }
 
@@ -330,6 +345,7 @@ export const useSetup = () => {
       db_type: dbType.value,
       app_repo: appRepo.value.trim(),
       app_branch: appBranch.value.trim(),
+      country: country.value,
     }
     if (dbMode.value === 'existing_local') {
       return { ...base, db_mode: 'existing_local' }
@@ -419,7 +435,6 @@ export const useSetup = () => {
     terminal,
     streamUrl,
     streamStatus,
-    showStreamDetails,
     dbType,
     dbUser,
     dbPassword,
@@ -430,6 +445,8 @@ export const useSetup = () => {
     dbPortPlaceholder,
     appRepo,
     appBranch,
+    country,
+    countryOptions,
     rootUserPlaceholder,
     dbTypeOptions: DB_TYPE_OPTIONS,
     branchOptions,
@@ -447,7 +464,6 @@ export const useSetup = () => {
     goToPreviousStep,
     startSetup,
     backToConfiguration,
-    toggleStreamDetails,
     updateStreamStatus,
     onStreamDone,
     failInstall,

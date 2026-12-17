@@ -35,6 +35,8 @@ Only `generate-dns-records` receives the site name. The process inherits the cal
 
 This is a read-only preflight. Validate the domain and print DNS records the user can set. Do not provision proxy or DNS state here.
 
+Pilot also runs it before it queues a new site, with the new site name as both `<site>` and `<domain>`. That site does not exist yet. Exit `2` with a reason on stderr to refuse a name that is reserved or that another server holds, so the user sees the reason before the site task starts.
+
 Stdout is a JSON object with `cname` and `a` record sets, or blank/`{}` if no manual records are needed.
 
 ```json

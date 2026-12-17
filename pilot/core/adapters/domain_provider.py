@@ -55,6 +55,11 @@ class DomainRouteProvider:
             records["a"] = [{"type": "A", "host": domain, "value": ip}]
         return records
 
+    def check_new_site_name(self, name: str) -> None:
+        """Let the provider refuse a reserved or taken name before the site exists."""
+        host = normalize_host(name)
+        self._ask_provider("generate-dns-records", host, site=host)
+
     def register(self, site_name: str, domain: str) -> RoutePolicy | None:
         """Attach a domain locally, delegating DNS/routing checks when available."""
         domain = normalize_host(domain)

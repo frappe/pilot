@@ -14,6 +14,7 @@ interface AppCard {
   compatible?: boolean
   needs?: string
   nightly?: boolean
+  badge?: string
   frappe_version?: string
 }
 
@@ -29,11 +30,6 @@ const showIncompatible = ref(false)
 const requirementLabel = computed(() =>
   props.app.needs ? `Needs Frappe ${props.app.needs}` : 'Needs a newer Frappe version',
 )
-
-const incompatibleReason = computed(
-  () =>
-    `${props.app.title} requires ${props.app.needs ? `Frappe ${props.app.needs}` : 'a newer Frappe version'} to install.`,
-)
 </script>
 
 <template>
@@ -46,6 +42,9 @@ const incompatibleReason = computed(
           <span class="font-medium text-ink-gray-8 truncate">{{ app.title }}</span>
           <span v-if="app.label" class="text-ink-gray-5 text-xs shrink-0">{{ app.label }}</span>
           <Badge v-if="app.nightly" label="Nightly" size="sm" />
+          <Badge v-if="app.badge" :label="app.badge" size="sm">
+            <template #prefix><span class="size-3 lucide-git-commit-horizontal" /></template>
+          </Badge>
         </div>
 
         <div class="mt-0.5 text-ink-gray-5 text-p-sm truncate">
@@ -82,18 +81,35 @@ const incompatibleReason = computed(
     </div>
 
     <Dialog v-model="showIncompatible" title="Incompatible app" size="sm">
-      <p class="text-ink-gray-7 text-p-sm">{{ incompatibleReason }}</p>
-      <div class="flex flex-col gap-1.5 mt-3 text-sm">
-        <div class="flex justify-between">
-          <span class="text-ink-gray-5">Current version</span>
-          <span class="font-medium text-ink-gray-8">{{ app.frappe_version || 'Unknown' }}</span>
-        </div>
+      <ul class="flex flex-col gap-3">
+        <li class="flex items-center gap-3">
+          <AppIcon :name="app.name" :label="app.title" :logo="app.logo_url || ''" size="lg" />
 
-        <div class="flex justify-between">
-          <span class="text-ink-gray-5">Required version</span>
-          <span class="font-medium text-ink-gray-8">{{ app.needs || 'Not specified' }}</span>
-        </div>
-      </div>
+          <div class="flex min-w-0 flex-1 flex-col">
+            <span class="truncate text-base-medium text-ink-gray-8">{{ app.title }}</span>
+            <span class="truncate text-sm text-ink-gray-5">Required Frappe version</span>
+          </div>
+
+          <span class="shrink-0 text-sm tabular-nums text-ink-gray-7">
+            {{ app.needs || 'Not specified' }}
+          </span>
+        </li>
+
+        <li class="flex items-center gap-3">
+          <span class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
+            <span class="lucide-server size-4 text-ink-gray-5" aria-hidden="true" />
+          </span>
+
+          <div class="flex min-w-0 flex-1 flex-col">
+            <span class="truncate text-base-medium text-ink-gray-6">This bench</span>
+            <span class="truncate text-sm text-ink-gray-5">Current Frappe version</span>
+          </div>
+
+          <span class="shrink-0 text-sm tabular-nums text-ink-gray-5">
+            {{ app.frappe_version || 'Unknown' }}
+          </span>
+        </li>
+      </ul>
     </Dialog>
   </div>
 </template>

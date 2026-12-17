@@ -23,6 +23,7 @@ from admin.backend.middleware import is_bench_scoped, require_scope
 from admin.backend.providers.apps import AppProvider
 from admin.backend.providers.site.listing import SiteProvider
 from pilot.core.bench import Bench
+from pilot.core.bench.migration.progress import MigrationProgress
 from pilot.exceptions import (
     BenchError,
     MigrationConflictError,
@@ -87,6 +88,7 @@ def site_apps(name: str):
                 "has_local_changes": info.has_local_changes,
                 # Registry links and metadata describe the listed repository, not a fork of it.
                 "is_marketplace": app.is_marketplace,
+                "follow_branch": app.config.follow_branch,
             }
         except (BenchError, OSError, ValueError, subprocess.SubprocessError) as error:
             # An unreadable app keeps its row, with its name only.
@@ -224,7 +226,7 @@ def _cloned_app(bench: Bench, app: str, repo: str) -> "App | None":
 
 @sites_bp.post("/<name>/actions/update-apps")
 @require_scope(site_name)
-def update_site_apps(name: str):  # noqa: C901
+def update_site_apps(name: str):
     """Update apps installed on this site through Pilot's safeguarded migration flow."""
     bench_root = ApiRequest.get_bench_root()
     if not site_exists(bench_root, name):
@@ -255,8 +257,6 @@ def update_site_apps(name: str):  # noqa: C901
     except MigrationConflictError:
         raise  # the app-wide handler answers 409 migration_conflict with its message
     except Exception as error:
-        if "operation" in locals():
-            migrations.delete(operation.id)
         return task_failure(error)
 
     return accepted_response(
@@ -303,7 +303,7 @@ def site_task(name: str, task_id: str):
     if operation is not None:
         if name not in {site.name for site in operation.sites}:
             return error_response("forbidden", "Task does not belong to this site.", 403)
-        return jsonify(_operation_task_data(task.as_dict(), str(operation.state)))
+        return jsonify({**task.as_dict(), **MigrationProgress(operation).as_task_data()})
     if args.get("site") != name and name not in (args.get("sites") or []):
         return error_response("forbidden", "Task does not belong to this site.", 403)
     return jsonify({**task.as_dict(), **reader.get_progress(task)})
@@ -318,17 +318,6 @@ def _task_operation(bench_root: Path, args: dict):
         return Bench(bench_root).migrations.get(operation_id)
     except MigrationNotFoundError:
         return None
-
-
-def _operation_task_data(data: dict, state: str) -> dict:
-    """The task data with the migration state."""
-    if state == "completed":
-        data.update(status="success", exit_code=0)
-    elif state in {"needs_attention", "revert_failed", "reverted"}:
-        data.update(status="failed", exit_code=1)
-    else:
-        data.update(status="running", exit_code=None)
-    return data
 
 
 @sites_bp.delete("/<name>/apps/<app>")

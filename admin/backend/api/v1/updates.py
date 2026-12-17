@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Literal, TypedDict
 
 from flask import Blueprint, jsonify, request
@@ -8,8 +9,9 @@ from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
 from pilot.core.bench import Bench
 from pilot.core.server import Server
-from pilot.exceptions import CronError
+from pilot.exceptions import CronError, TaskConflictError
 from pilot.internal.git import GitRepo
+from pilot.tasks.update_cli import UpdateCliTask
 
 
 class AppUpdate(TypedDict):
@@ -108,12 +110,22 @@ def get_cli_update():
         return error_response("cli_update_unavailable", "Could not read CLI update status.", 500)
 
 
+@updates_bp.post("/cli-updates/actions/install")
+def install_cli_update():
+    """Queue a Pilot update."""
+    try:
+        return ApiRequest.queue_task(UpdateCliTask, ApiRequest.get_bench())
+    except TaskConflictError as error:
+        return error_response("task_conflict", str(error), 409)
+
+
 @updates_bp.post("/cli-update-checks")
 def check_cli_update():
     """Fetch and show the Pilot update."""
     try:
         return jsonify(_cli_update(fetch=True))
     except Exception:
+        logging.exception("Could not check for a CLI update")
         return error_response("cli_update_check_failed", "Could not check for a CLI update.", 500)
 
 
@@ -182,7 +194,7 @@ def _cli_update_release(*, fetch: bool) -> dict:
         "update_available": False,
         "latest_version": None,
         # Under `pilot start` nothing can restart the admin, so the operator must.
-        "restarts_admin": isinstance(ProcessManager.detect_running(bench), ManagedProcessManager),
+        "restarts_admin": isinstance(ProcessManager.detect_admin_manager(bench), ManagedProcessManager),
     }
     if fetch:
         from pilot.updater import update_available

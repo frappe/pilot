@@ -79,7 +79,7 @@ defineExpose({ scrollToBottom })
       v-for="(line, index) in lines"
       :key="index"
       class="flex gap-3 hover:bg-surface-gray-3 px-2 rounded-4"
-      :class="dense ? 'py-0' : 'py-1.5'"
+      :class="[dense ? 'py-0' : 'py-1.5', !wrap && 'min-w-max']"
     >
       <span
         v-if="lineNumbers"

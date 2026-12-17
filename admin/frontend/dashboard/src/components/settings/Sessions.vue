@@ -3,6 +3,7 @@ import { Button, Dialog, Dropdown, type DropdownItem, Spinner, Tooltip, toast } 
 import { computed, onMounted, ref, watch } from 'vue'
 import { auditApi } from '@/api/audit'
 import { sessionApi } from '@/api/session'
+import ActionDialog from '@/components/common/ActionDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Table from '@/components/common/Table.vue'
 import SettingsIllustration from '@/components/settings/SettingsIllustration.vue'
@@ -44,6 +45,21 @@ const currentJti = ref('')
 const showRevoke = ref(false)
 const revoking = ref<SessionRow | null>(null)
 const revokeBusy = ref(false)
+
+const revokeDescription = (row: SessionRow | null) => {
+  if (row?.isCurrent) return row.activity
+
+  if (!row?.lastSeen) return ''
+
+  return `Last seen ${row.activity}`
+}
+
+const revokeSubject = computed(() => ({
+  label: revoking.value?.ip,
+  description: revokeDescription(revoking.value),
+  icon: 'lucide-monitor-smartphone',
+  mono: true,
+}))
 
 const activityLoading = ref(false)
 const activity = ref<AuditEntry[]>([])
@@ -284,7 +300,7 @@ onMounted(load)
     </Table>
   </div>
 
-  <div v-else class="space-y-5">
+  <div v-else class="space-y-6">
     <div
       v-if="loadError"
       class="py-12 border border-dashed rounded-7 border-outline-red-2 text-ink-red-2 text-p-sm text-center"
@@ -328,26 +344,21 @@ onMounted(load)
     </template>
   </div>
 
-  <Dialog v-model="showRevoke" title="Revoke session" size="md">
-    <p class="text-ink-gray-7 text-p-base">
-      Revoke this session? Its token stops working immediately and whoever holds it must sign in
-      again.
-    </p>
-
-    <p class="mt-2 font-mono text-ink-gray-5 text-sm">{{ revoking?.ip }}</p>
-    <template #actions>
-      <div class="flex justify-end gap-2">
-        <Button variant="ghost" @click="showRevoke = false">Cancel</Button>
-        <Button variant="solid" theme="red" :loading="revokeBusy" @click="confirmRevoke">
-          Revoke
-        </Button>
-      </div>
-    </template>
-  </Dialog>
+  <ActionDialog
+    v-model:open="showRevoke"
+    title="Revoke session"
+    :subject="revokeSubject"
+    confirm-label="Revoke session"
+    confirm-theme="red"
+    :loading="revokeBusy"
+    @confirm="confirmRevoke"
+  >
+    <p class="text-p-base text-ink-gray-6">Its token stops working and it has to sign in again.</p>
+  </ActionDialog>
 
   <Dialog v-model="showDetail" title="Activity details" size="md">
     <div class="space-y-2 max-h-96 overflow-y-auto">
-      <div v-for="d in detailEntries" :key="d.key" class="flex gap-3 text-p-sm">
+      <div v-for="d in detailEntries" :key="d.key" class="flex gap-3 text-p-base">
         <span class="w-28 shrink-0 text-ink-gray-5 capitalize">{{ d.key.replace(/_/g, ' ') }}</span>
         <span class="text-ink-gray-8 break-all">{{ d.value }}</span>
       </div>

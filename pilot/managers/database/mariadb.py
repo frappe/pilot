@@ -2,6 +2,7 @@ import configparser
 import logging
 import os
 import re
+import secrets
 import subprocess
 import time
 from collections.abc import Callable, Iterable
@@ -47,6 +48,8 @@ class _ManagedCnfParser(configparser.ConfigParser):
 
 class MariaDBManager(UserOwnedDBManager):
     client_timeout = 5
+    # A DDL batch on a loaded host can run far longer than it takes to connect.
+    admin_sql_timeout = 600
     mebibyte = 1024 * 1024
 
     sized_for = re.compile(r"^# pilot-sized-for-memory-mb = (\d+)$", re.M)
@@ -63,6 +66,9 @@ class MariaDBManager(UserOwnedDBManager):
     _SYSTEM_PACKAGE = "mariadb-server"
     _BREW_FORMULA_BASE = "mariadb"
     _DEFAULT_VERSION = "11.8"
+    # The value in MariaDB's own unit. mariadbd extends it while it recovers from a crash.
+    _START_TIMEOUT = "15min"
+    config: MariaDBConfig
 
     def __init__(self, config: MariaDBConfig) -> None:
         self.config = config
@@ -161,10 +167,13 @@ class MariaDBManager(UserOwnedDBManager):
         if HostPlatform().is_macos:
             return self._provision_macos()
 
-        if not self.is_provisioned():
-            sizing = self._write_config()
-            self._initialize_data_dir()
-            self._install_unit(sizing)
+        # Benches initialised in parallel share this server; one of them creates the data directory.
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        with exclusive_file_lock(self.config_dir / "provision"):
+            if not self.is_provisioned():
+                sizing = self._write_config()
+                self._initialize_data_dir()
+                self._install_unit(sizing)
         self.install_sizing_unit()
         self.enable_and_start()
         self._wait_until_reachable()
@@ -1005,18 +1014,6 @@ class MariaDBManager(UserOwnedDBManager):
         except (pymysql.Error, OSError):
             return False
 
-    def _total_memory_mb(self) -> int:
-        """The host memory in MB."""
-        try:
-            pages = os.sysconf("SC_PHYS_PAGES")
-            page_size = os.sysconf("SC_PAGE_SIZE")
-        except (OSError, ValueError) as exc:
-            raise DatabaseError("Could not detect total system memory for MariaDB sizing.") from exc
-        total_memory_mb = pages * page_size // (1024 * 1024)
-        if total_memory_mb <= 0:
-            raise DatabaseError("Could not detect total system memory for MariaDB sizing.")
-        return total_memory_mb
-
     def _install_unit(
         self, sizing: MariaDBMemorySizing, *, preserve_swap_limit: bool = False, reload_manager: bool = True
     ) -> None:
@@ -1049,7 +1046,7 @@ class MariaDBManager(UserOwnedDBManager):
             "After=pilot-mariadb-sizing.service\n"
             "Description=MariaDB (pilot, user-owned)\n\n"
             "[Service]\n"
-            "Type=simple\n"
+            f"{self.notify_service_lines}"
             # --defaults-file must be the first argument; it makes mariadbd
             # skip every system default file instead of layering over them.
             f"ExecStart={mariadbd} --defaults-file={self.my_cnf_path}\n"
@@ -1114,7 +1111,7 @@ class MariaDBManager(UserOwnedDBManager):
             self.config.admin_user,
             "--batch",
         ]
-        socket_path = self._detect_socket()
+        socket_path = self.client_socket
         if socket_path:
             cmd.append(f"--socket={socket_path}")
         elif self.config.existing or not HostPlatform().is_macos:
@@ -1129,7 +1126,7 @@ class MariaDBManager(UserOwnedDBManager):
             text=True,
             check=True,
             capture_output=True,
-            timeout=self.client_timeout,
+            timeout=self.admin_sql_timeout,
             env={**os.environ, "MYSQL_PWD": self.config.root_password},
         )
 
@@ -1210,6 +1207,48 @@ class MariaDBManager(UserOwnedDBManager):
         ]
         self._run_sql_as_superuser("\n".join(statements))
 
+    def rotate_root_password(self, benches_root: Path) -> None:
+        """Give the admin account a new random password. It is saved to common_config.toml first,
+        then set over the bench user's socket login, which needs no password, so a failure
+        between the two is healed by the next rotation."""
+        from pilot.config.common import CommonConfig
+
+        with self.database_action_lock():
+            password = secrets.token_hex(16)
+            with CommonConfig.open(benches_root) as common:
+                common.mariadb.root_password = password
+            self.config.root_password = password
+            self.secure_installation()
+
+    def create_site_user(self, user: str, password: str, database: str, like: str) -> None:
+        """Create `user` on every host `like` connects from, with all privileges on `database`,
+        as Frappe grants its site users."""
+        connection = self.connect()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", (like,))
+                hosts = [row[0] for row in cursor.fetchall()]
+                if not hosts:
+                    raise DatabaseError(f"Database user '{like}' does not exist.")
+                for host in hosts:
+                    cursor.execute("CREATE USER %s@%s IDENTIFIED BY %s", (user, host, password))
+                    cursor.execute(
+                        f"GRANT ALL PRIVILEGES ON `{database.replace('`', '')}`.* TO %s@%s", (user, host)
+                    )
+        finally:
+            connection.close()
+
+    def drop_user(self, user: str) -> None:
+        """Drop the user on every host it connects from. Its open connections stay open."""
+        connection = self.connect()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", (user,))
+                for (host,) in cursor.fetchall():
+                    cursor.execute("DROP USER IF EXISTS %s@%s", (user, host))
+        finally:
+            connection.close()
+
     def _run_sql_as_superuser(self, sql: str) -> None:
         """Run SQL as the database superuser."""
         cmd = ["mariadb"]
@@ -1217,7 +1256,7 @@ class MariaDBManager(UserOwnedDBManager):
             # mariadb-install-db grants this OS user unix_socket admin access.
             cmd.append(f"--socket={self.socket_path}")
         # macOS uses Homebrew's default socket, not our Linux state dir.
-        subprocess.run(cmd, input=sql, text=True, check=True)
+        subprocess.run(cmd, input=sql, text=True, check=True, timeout=self.admin_sql_timeout)
 
     @staticmethod
     def _sql_quote(value: str) -> str:
@@ -1242,7 +1281,7 @@ class MariaDBManager(UserOwnedDBManager):
         """Open an admin connection to the shared MariaDB server."""
         import pymysql
 
-        socket = self._detect_socket() or None
+        socket = self.client_socket or None
         return pymysql.connect(
             host=self.config.host,
             port=self.config.port,
@@ -1257,8 +1296,17 @@ class MariaDBManager(UserOwnedDBManager):
             ssl_disabled=is_local_host(self.config.host, socket),
         )
 
-    def _detect_socket(self) -> str:
-        """The server socket path, or an empty string for TCP."""
+    @property
+    def site_host(self) -> str:
+        """The host sites reach the server on over TCP. Pilot's server listens on 127.0.0.1, and MySQL clients
+        take `localhost` to mean the default socket. macOS reaches Homebrew's server through that socket."""
+        if self.config.existing or HostPlatform().is_macos:
+            return self.config.host
+        return "127.0.0.1"
+
+    @property
+    def client_socket(self) -> str:
+        """The socket clients should use, or an empty string for TCP."""
         if self.config.socket_path:
             return self.config.socket_path
         if self.config.existing:

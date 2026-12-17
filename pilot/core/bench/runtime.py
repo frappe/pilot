@@ -3,11 +3,10 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
-from pilot.exceptions import BenchError
+from pilot.exceptions import BenchError, CommandError
 
 if TYPE_CHECKING:
     from pilot.core.app import App
@@ -19,34 +18,14 @@ if TYPE_CHECKING:
 
 
 class BenchRuntime:
-    dev_restart_message = "Restart is available only for production benches managed by\n"
-    "systemd or Supervisor.\n\n"
-    "For development, stop the runner and execute `pilot start` again."
+    dev_restart_message = (
+        "Restart is available only for production benches managed by\n"
+        "systemd or Supervisor.\n\n"
+        "For development, stop the runner and execute `pilot start` again."
+    )
 
     def __init__(self, bench: "Bench") -> None:
         self.bench = bench
-
-    def wait_for_database(self, timeout_seconds: float = 60) -> None:
-        """Wait until the production database accepts connections; raise on timeout."""
-        from pilot.managers.database import MariaDBManager, PostgresManager
-
-        config = self.bench.config
-        if not config.production.enabled or config.db_type == "sqlite":
-            return
-        manager = (
-            PostgresManager(config.postgres)
-            if config.db_type == "postgres"
-            else MariaDBManager(config.mariadb)
-        )
-        if manager.config.existing:
-            return
-        deadline = time.monotonic() + timeout_seconds
-        while not manager.is_reachable():
-            if time.monotonic() >= deadline:
-                raise BenchError(
-                    "The database did not become ready. Check its service and restart the workload."
-                )
-            time.sleep(0.1)
 
     @property
     def is_database_ready(self) -> bool:
@@ -85,7 +64,7 @@ class BenchRuntime:
         """Stop the bench processes and the Admin."""
         from pilot.managers.processes.local import ProcessManager
 
-        manager = ProcessManager.detect_running(self.bench)
+        manager = ProcessManager.detect_admin_manager(self.bench)
         manager.stop()
         manager.stop_admin()
         on_progress(f"Stopped bench {self.bench.config.name}.")
@@ -95,17 +74,24 @@ class BenchRuntime:
         if not self.bench.config.production.enabled:
             raise BenchError(self.dev_restart_message)
 
+        from pilot.managers.nginx import NginxManager
         from pilot.managers.processes.local import ProcessManager
 
         manager = cast("ManagedProcessManager", ProcessManager.for_bench(self.bench))
         if not manager.is_configured():
             raise BenchError(incomplete_production_message(self.bench))
 
-        manager.write_config()
+        # Also lists queues added to bench.toml by hand, which Frappe rejects otherwise.
+        self._rebuild_manager_config(manager)
         # Links app units added since the last setup, and unlinks removed ones.
         manager.install_config()
         manager.reload_manager_config()
         manager.restart()
+        # nginx refuses links in sites/ only on a sandboxed bench, and `sandbox` takes effect here.
+        try:
+            NginxManager(self.bench).reload_for_asset_change()
+        except CommandError as error:
+            on_progress(f"Warning: the bench restarted, but nginx did not reload: {error}")
         self.bench.site_aliases.release_expired()
         if include_admin:
             manager.restart_admin()
@@ -136,13 +122,18 @@ class BenchRuntime:
         """Build the assets for some or all apps."""
         from pilot.managers.environment import PythonEnvManager
         from pilot.managers.processes.local import ProcessManager
+        from pilot.managers.python_assets import PythonAssetBuilder
 
         manager = PythonEnvManager(self.bench)
         if force and not apps:
             manager.build_assets()
         else:
-            for app in self.apps_to_build(apps):
-                manager.build_assets_for_app(app, force=force)
+            builder = PythonAssetBuilder(manager)
+            selected = self.apps_to_build(apps)
+            with builder.asset_build_batch(selected) as needs_build:
+                if needs_build:
+                    for app in selected:
+                        builder.build_app_assets(app, force=force)
         ProcessManager.for_bench(self.bench).reload_workers(web_only=True)
 
     def apps_to_build(self, names: list[str] | None) -> list["App"]:
@@ -210,12 +201,12 @@ class BenchRuntime:
             from pilot.managers.processes.systemd import SystemdProcessManager
 
             return SystemdProcessManager(self.bench)
+
         from pilot.managers.processes.supervisor import SupervisorProcessManager
 
         return SupervisorProcessManager(self.bench)
 
     def _start_setup_admin(self, manager: "ManagedProcessManager", on_progress) -> None:
-
         """Start only the Admin so the user can finish setup."""
         manager.start_admin()
         on_progress(f"Admin running at {self.bench.config.admin_url}")

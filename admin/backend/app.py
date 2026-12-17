@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
-from flask import Flask, render_template, send_file, send_from_directory
+from flask import Flask, make_response, render_template, send_from_directory
 from werkzeug.exceptions import NotFound
 
 from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.responses import error_response
 from admin.backend.api.routes import API_V1_PREFIX
 from admin.backend.internal.rate_limiter import UsedTokens
-from admin.backend.middleware import allow_unauthenticated, install_auth_guard
+from admin.backend.middleware import allow_unauthenticated, install_auth_guard, is_site_mount
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -29,6 +28,13 @@ def _revalidate(response):
     fixed filename: the browser would pin the old bytes for a year."""
     response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+def _serve_index(index: Path, assets: str):
+    """A frontend's index.html with its relative asset links under the request's mount, so a site's
+    nginx can serve it below `/_pilot`."""
+    mount = "/_pilot" if is_site_mount() else ""
+    return _revalidate(make_response(index.read_text().replace('="./', f'="{mount}{assets}')))
 
 
 def create_app(bench_root: Path) -> Flask:
@@ -71,6 +77,7 @@ def register_blueprints(app: Flask) -> None:
     from admin.backend.api.v1.notifications import notifications_bp
     from admin.backend.api.v1.settings import audit_bp, network_bp, settings_bp
     from admin.backend.api.v1.setup import setup_bp
+    from admin.backend.api.v1.site_templates import site_templates_bp
     from admin.backend.api.v1.sites import sites_bp
     from admin.backend.api.v1.ssh_keys import ssh_keys_bp
     from admin.backend.api.v1.stats import stats_bp
@@ -84,6 +91,7 @@ def register_blueprints(app: Flask) -> None:
     app.register_blueprint(benches_bp, url_prefix=f"{API_V1_PREFIX}/benches")
     app.register_blueprint(bench_readiness_bp, url_prefix=API_V1_PREFIX)
     app.register_blueprint(sites_bp, url_prefix=f"{API_V1_PREFIX}/sites")
+    app.register_blueprint(site_templates_bp, url_prefix=f"{API_V1_PREFIX}/site-templates")
     app.register_blueprint(console_bp, url_prefix=f"{API_V1_PREFIX}/console")
     app.register_blueprint(logs_bp, url_prefix=f"{API_V1_PREFIX}/logs")
     app.register_blueprint(database_bp, url_prefix=f"{API_V1_PREFIX}/database")
@@ -97,18 +105,20 @@ def register_blueprints(app: Flask) -> None:
     app.register_blueprint(migrations_bp, url_prefix=API_V1_PREFIX)
     app.register_blueprint(git_bp, url_prefix=f"{API_V1_PREFIX}/git")
     app.register_blueprint(editor_bp, url_prefix=f"{API_V1_PREFIX}/editor")
+    app.register_blueprint(editor_bp, url_prefix=f"{API_V1_PREFIX}/sites/<name>/editor", name="site_editor")
     app.register_blueprint(ssh_keys_bp, url_prefix=f"{API_V1_PREFIX}/ssh-keys")
     app.register_blueprint(stats_bp, url_prefix=API_V1_PREFIX)
     app.register_blueprint(notifications_bp, url_prefix=API_V1_PREFIX)
 
 
 def register_editor_frontend(app: Flask) -> None:
-    """Serve the isolated full-page code editor, scoped by /editor/<app_name>."""
+    """Serve the isolated full-page code editor, scoped by /editor/<app_name> or /editor/site/<site_name>."""
     editor_dist = STATIC_DIR / "editor"
 
-    @app.route("/editor/<app_name>")
+    @app.route("/editor/<name>")
+    @app.route("/editor/site/<name>")
     @allow_unauthenticated
-    def serve_editor(app_name):
+    def serve_editor(name):
         """Serve the code editor when it is on."""
         from admin.backend.api.v1.editor import is_code_editor_enabled
 
@@ -117,7 +127,7 @@ def register_editor_frontend(app: Flask) -> None:
         index = editor_dist / "index.html"
         if not index.exists():
             return "Editor not built. Run: cd admin/frontend/editor && npm install && npm run build", 503
-        return send_file(str(index))
+        return _serve_index(index, "/editor-assets/")
 
     @app.route("/editor-assets/<path:path>")
     @allow_unauthenticated
@@ -182,36 +192,9 @@ def register_frontend(app: Flask) -> None:
             else:
                 return _immutable(response) if path.startswith("assets/") else response
         try:
-            return send_file(str(dashboard_dir / "index.html"))
+            return _serve_index(dashboard_dir / "index.html", "/")
         except FileNotFoundError:
             return render_template("startup.html")
-
-
-def configure_idle_watchdog(
-    app: Flask,
-    bench_root: Path | None = None,
-):
-    """Stop the Admin after it is idle for the configured time."""
-    raw = os.environ.get("BENCH_ADMIN_IDLE_TIMEOUT")
-    if not raw:
-        return None
-    timeout = int(raw)
-    if timeout <= 0:
-        return None
-    from admin.backend.watchdog import (
-        AdminProcessOwner,
-        install_idle_watchdog,
-    )
-
-    root = bench_root or app.config.get("BENCH_ROOT")
-    if root is None:
-        raise ValueError("Bench root is required for the Admin idle watchdog")
-    return install_idle_watchdog(
-        app,
-        Path(root),
-        timeout,
-        AdminProcessOwner.parent(),
-    )
 
 
 def trusted_proxy_peers(bench_root: Path) -> tuple[str, ...]:

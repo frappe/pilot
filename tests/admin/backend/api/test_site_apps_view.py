@@ -189,62 +189,35 @@ def test_site_task_rejects_task_owned_by_another_site(tmp_path: Path) -> None:
 
 
 def test_site_task_tracks_full_update_operation(tmp_path: Path) -> None:
+    from pilot.core.bench.migration.state import get_state
+
     bench_root = tmp_path / "benches" / "current"
     client = _client(bench_root)
     task = Mock(args={"operation_id": "update-1"})
-    task.as_dict.return_value = {
-        "task_id": "task-1",
-        "status": "success",
-        "exit_code": 0,
-    }
-    operation = Mock(
-        state="updating",
-        sites=[SimpleNamespace(name="site1.localhost")],
-    )
+    task.as_dict.return_value = {"task_id": "task-1", "status": "success", "exit_code": 0}
+    operation = Mock(state=get_state("updating"), sites=[SimpleNamespace(name="site1.localhost")])
     bench = Mock()
     bench.migrations.get.return_value = operation
+    progress = {
+        "status": "running",
+        "exit_code": None,
+        "steps": [],
+        "activity": None,
+        "percent": None,
+        "error": None,
+    }
 
     with (
-        patch(
-            "admin.backend.api.v1.sites.apps.TaskReader.read_task",
-            return_value=task,
-        ),
+        patch("admin.backend.api.v1.sites.apps.TaskReader.read_task", return_value=task),
         patch("admin.backend.api.v1.sites.apps.Bench", return_value=bench),
+        patch("admin.backend.api.v1.sites.apps.MigrationProgress") as migration_progress,
     ):
+        migration_progress.return_value.as_task_data.return_value = progress
         response = client.get("/api/v1/sites/site1.localhost/tasks/task-1")
 
     assert response.status_code == 200
-    assert response.get_json()["status"] == "running"
-    assert response.get_json()["exit_code"] is None
-
-
-def test_site_task_reports_completed_update_operation(tmp_path: Path) -> None:
-    bench_root = tmp_path / "benches" / "current"
-    client = _client(bench_root)
-    task = Mock(args={"operation_id": "update-1"})
-    task.as_dict.return_value = {
-        "task_id": "task-1",
-        "status": "success",
-        "exit_code": 0,
-    }
-    operation = Mock(
-        state="completed",
-        sites=[SimpleNamespace(name="site1.localhost")],
-    )
-    bench = Mock()
-    bench.migrations.get.return_value = operation
-
-    with (
-        patch(
-            "admin.backend.api.v1.sites.apps.TaskReader.read_task",
-            return_value=task,
-        ),
-        patch("admin.backend.api.v1.sites.apps.Bench", return_value=bench),
-    ):
-        response = client.get("/api/v1/sites/site1.localhost/tasks/task-1")
-
-    assert response.status_code == 200
-    assert response.get_json()["status"] == "success"
+    assert response.get_json() == {"task_id": "task-1", **progress}
+    migration_progress.assert_called_once_with(operation)
 
 
 def _post_install(client, site: str, **payload):

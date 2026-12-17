@@ -449,6 +449,33 @@ def test_app_is_marketplace_false_when_unlisted(tmp_path: Path) -> None:
     assert app.is_marketplace is False
 
 
+INDIA_COMPLIANCE = {
+    "name": "india_compliance",
+    "repo": "https://github.com/resilient-tech/india-compliance",
+    "releases": [],
+}
+
+
+def test_app_from_repo_takes_the_registry_name_of_a_listed_repository(tmp_path: Path) -> None:
+    _publish(INDIA_COMPLIANCE)
+
+    app = App.from_repo(
+        make_bench(tmp_path), "https://github.com/resilient-tech/india-compliance.git", "develop"
+    )
+
+    assert app.config.name == "india_compliance"
+    assert app.is_marketplace is True
+
+
+def test_app_from_repo_names_an_unlisted_repository_after_its_url(tmp_path: Path) -> None:
+    _publish(INDIA_COMPLIANCE)
+
+    app = App.from_repo(make_bench(tmp_path), "https://github.com/someone/india-compliance")
+
+    assert app.config.name == "india-compliance"
+    assert app.is_marketplace is False
+
+
 def test_app_update_target_prefers_the_release_on_the_apps_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -486,6 +513,7 @@ def test_app_install_checks_out_the_pinned_commit_before_validating(tmp_path: Pa
     seen_at_validation = {}
 
     with (
+        patch.object(type(bench), "is_initialized", new=True),
         patch.object(App, "validate", lambda self: seen_at_validation.update(sha=self.installed_hash)),
         patch.object(App, "_install_into_environment"),
         patch.object(App, "_build_assets_via_env_manager"),
@@ -1063,14 +1091,19 @@ def test_site_create_mariadb_when_bench_is_mariadb(tmp_path: Path, monkeypatch: 
     bench = make_bench(tmp_path)  # mariadb bench, root_password="root"
     captured = _capture_site_cmd(monkeypatch)
     statements = _capture_admin_sql(monkeypatch)
-    monkeypatch.setattr("pilot.managers.database.mariadb.MariaDBManager._detect_socket", lambda self: "")
+    monkeypatch.setattr(
+        "pilot.managers.database.mariadb.MariaDBManager.client_socket", property(lambda self: "/pilot/run/mysqld.sock")
+    )
 
     Site(SiteConfig(name="mdb.localhost", apps=["frappe"], admin_password="secret"), bench).create()
 
     cmd = captured["cmd"]
     # mariadb is frappe's default engine - no --db-type flag is passed
     assert "--db-type" not in cmd
-    assert "--db-host" in cmd
+    # TCP even when the socket exists: the sandbox hides it.
+    assert "--db-socket" not in cmd
+    assert cmd[cmd.index("--db-host") + 1] == "127.0.0.1"
+    assert cmd[cmd.index("--db-port") + 1] == str(bench.config.mariadb.port)
     database = cmd[cmd.index("--db-name") + 1]
     user = cmd[cmd.index("--db-root-username") + 1]
     assert user.startswith("pilot_setup_")
@@ -1295,3 +1328,18 @@ def test_follow_branch_is_kept_in_bench_toml(tmp_path: Path) -> None:
     reread = BenchConfig.read(tmp_path).get_app_by_name("myapp")
 
     assert reread.follow_branch is True
+
+
+def test_set_follow_branch_turns_the_flag_on_and_off_in_bench_toml(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path)
+    bench.config.write(tmp_path)
+    app = App(AppConfig(name="myapp", repo="https://github.com/frappe/myapp", branch="develop"), bench)
+
+    app.set_follow_branch(True)
+    added = BenchConfig.read(tmp_path).get_app_by_name("myapp")
+    app.set_follow_branch(False)
+    removed = BenchConfig.read(tmp_path).get_app_by_name("myapp")
+
+    assert (added.branch, added.follow_branch) == ("develop", True)
+    assert removed.follow_branch is False
+    assert app.config.follow_branch is False

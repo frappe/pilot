@@ -12,16 +12,19 @@ from pathlib import Path
 
 import psutil
 
+from pilot.config.alert_limit import RESOURCE_LIMIT_FIELDS
+from pilot.config.monitor import monitor_log_dir
 from pilot.core.bench.telemetry import DatumCredential
-from pilot.core.notification.events import raise_event, record_alert
-from pilot.core.notification.sustained import SustainedAlerts
+from pilot.core.notification.alert_log import FIRING, RESOLVED, AlertLog
 from pilot.core.server import Server
 from pilot.core.server.monitoring_config import MonitorConfigurator
 from pilot.core.server.monitoring_datum import SEND_INTERVAL, TelemetryShipper
 from pilot.core.server.monitoring_proc import ProcMetricsReader
 from pilot.core.server.monitoring_processes import ProcessResolver
 from pilot.core.site import uptime_monitoring
-from pilot.core.site.hourly_rollup import RequestRollup, UptimeRollup
+from pilot.core.site.activity_rollup import SiteActivityRollup
+from pilot.core.site.hourly_rollup import UptimeRollup
+from pilot.internal.jsonl_log import utc_now
 
 if typing.TYPE_CHECKING:
     from pilot.core.bench import Bench
@@ -30,12 +33,11 @@ if typing.TYPE_CHECKING:
 CPU_SAMPLE_INTERVAL = 1.0
 # Seconds from the end of one tick to the start of the next.
 METRICS_INTERVAL = 10.0
-UPTIME_INTERVAL = 60.0
+UPTIME_INTERVAL = 15.0
 ROLLUP_INTERVAL = 60.0
 TELEMETRY_INTERVAL = SEND_INTERVAL.total_seconds()
 
 ALERT_EVENT = "resource_limit_breached"
-
 
 
 class Monitor:
@@ -53,6 +55,9 @@ class Monitor:
         "Innodb_row_lock_waits",
         "Threads_connected",
     )
+    # Short CPU and memory spikes are normal, so a breach must last this long to fire, and the
+    # usage must stay under the limit this long to resolve.
+    alert_window_seconds = 300
 
     def __init__(self, bench: "Bench"):
         self.bench = bench
@@ -163,14 +168,9 @@ class Monitor:
         """The file with the resource alert state."""
         return self.system_log_path.with_suffix(".alerts")
 
-    def _alert_payload(self, breached: list[str], system_record: dict) -> dict[str, typing.Any]:
+    def _alert_payload(self, breaches: list[dict]) -> dict[str, typing.Any]:
         """Alert body for the webhook, mail, and Central sinks: event, message, context."""
-        limits = self.bench.config.resource_limits
-        readings = self._readings(system_record)
-        crossed = [
-            {"limit": name, "threshold": getattr(limits, name), "reading": readings[name]}
-            for name in breached
-        ]
+        crossed = [{key: breach[key] for key in ("limit", "threshold", "reading")} for breach in breaches]
         summary = ", ".join(f"{item['limit']} at {item['reading']}%" for item in crossed)
         return {
             "event": ALERT_EVENT,
@@ -181,47 +181,37 @@ class Monitor:
             "message": f"{self.bench.config.name}: {summary}",
             "context": {
                 "bench": self.bench.config.name,
-                "time": system_record["time"],
-                "sustained_seconds": SustainedAlerts.window_seconds,
+                "time": max(breach["time"] for breach in breaches),
+                "sustained_seconds": self.alert_window_seconds,
                 "breached_limits": crossed,
             },
         }
 
     def send_alert_if_required(self, system_record: dict) -> None:
-        """Send system alerts if required based on the breach limits set"""
-        alerts = SustainedAlerts(self.alerts_path)
-        due = alerts.due(self._breached_limits(system_record))
+        """A breach that holds for the window fires one alert for all limits it crossed, which resolves once
+        usage stays under the limit for the window. A limit turned off drops its alert without a resolution."""
         limits = self.bench.config.resource_limits
-        self.announce_recovered([name for name in alerts.recovered if getattr(limits, name, 0)])
-
-        # Recording runs off `sustained`, not `due`: a sink accepting the alert retires
-        # the condition from `due` for good, and must not retire an incident the bench
-        # never managed to write down. Once written it is not written again.
-        unrecorded = alerts.unrecorded(alerts.sustained())
-        if unrecorded and record_alert(self.bench, self._alert_payload(unrecorded, system_record)):
-            alerts.mark_recorded(unrecorded)
-
-        if not due:
-            return
-
-        if self.bench.notifier.send(self._alert_payload(due, system_record)):
-            alerts.mark_notified(due)
-
-    def announce_recovered(self, names: list[str]) -> None:
-        """Tell webhooks that resource use they heard about is back under its limit."""
-        if not names:
-            return
-        raise_event(
-            self.bench,
-            feed=False,
-            event="resource_limit_recovered",
-            title="Resource use back under the limit",
-            category="Server",
-            severity="Info",
-            message=f"{self.bench.config.name}: {', '.join(names)} back under the limit",
-            action_route="/insights/analytics",
-            context={"recovered_limits": names},
+        enabled = [name for name in RESOURCE_LIMIT_FIELDS if getattr(limits, name)]
+        breaches = self.get_breaches(system_record)
+        alerts = AlertLog(self.alerts_path, self.alert_window_seconds)
+        alerts.retain(enabled)
+        alerts.update(active=breaches, clear=[name for name in enabled if name not in breaches])
+        alerts.deliver(
+            self.bench, FIRING, lambda names: self._alert_payload(alerts.get_details(names)), grouped=True
         )
+        alerts.deliver(self.bench, RESOLVED, self.get_recovered_payload, grouped=True)
+
+    def get_recovered_payload(self, names: list[str]) -> dict[str, typing.Any]:
+        """The event that resolves a resource alert."""
+        return {
+            "event": "resource_limit_recovered",
+            "title": "Resource use back under the limit",
+            "category": "Server",
+            "severity": "Info",
+            "action_route": "/insights/analytics",
+            "message": f"{self.bench.config.name}: {', '.join(names)} back under the limit",
+            "context": {"bench": self.bench.config.name, "time": utc_now(), "recovered_limits": names},
+        }
 
     @staticmethod
     def _readings(system_record: dict) -> dict[str, float]:
@@ -232,15 +222,20 @@ class Monitor:
             "disk_space_limit": system_record["storage"]["disk"]["percent"],
         }
 
-    def _breached_limits(self, system_record: dict) -> list[str]:
-        """The resource limits the readings exceed."""
+    def get_breaches(self, system_record: dict) -> dict[str, dict]:
+        """Each resource limit the readings exceed, with its threshold, reading and time."""
         limits = self.bench.config.resource_limits
-        breached = []
+        breaches = {}
         for name, reading in self._readings(system_record).items():
             limit = getattr(limits, name)
             if limit and reading > limit:
-                breached.append(name)
-        return breached
+                breaches[name] = {
+                    "limit": name,
+                    "threshold": limit,
+                    "reading": reading,
+                    "time": system_record["time"],
+                }
+        return breaches
 
     def collect_system_metrics(self) -> dict:
         """The system metrics record."""
@@ -410,6 +405,7 @@ def _to_int(value: object) -> int:
 def _production_monitors() -> list[Monitor]:
     """A monitor for each production bench."""
     from pilot.core.bench import Bench
+
     return [
         Monitor(bench=Bench(bench_config, bench_path))
         for bench_path, bench_config in Server().benches.iter_configs()
@@ -464,14 +460,14 @@ def send_telemetry() -> None:
     shipper.send_update_events()
 
 
-def run_every(interval: float, job: typing.Callable[[], None]) -> None:
-    """Run job, then wait interval, forever. A failed tick is logged and the next one runs."""
-    while True:
+def run_every(interval: float, job: typing.Callable[[], None], stop: threading.Event) -> None:
+    """Run job, then wait interval, until stop is set. A failed tick is logged and the next one runs."""
+    while not stop.is_set():
         try:
             job()
         except Exception:
             traceback.print_exc()
-        time.sleep(interval)
+        stop.wait(interval)
 
 
 def update_site_rollups() -> None:
@@ -480,25 +476,37 @@ def update_site_rollups() -> None:
 
     for bench_path, config in Server().benches.iter_configs():
         bench = Bench(config, bench_path)
-        for rollup in (UptimeRollup(bench), RequestRollup(bench)):
+        for rollup in (UptimeRollup(bench), SiteActivityRollup(bench)):
             try:
                 rollup.update()
             except Exception:
                 traceback.print_exc()
 
 
+def start_monitor_threads(stop: threading.Event) -> list[threading.Thread]:
+    """Start each loop on its own daemon thread, so a slow metrics tick cannot delay the uptime pings."""
+    monitor_log_dir().mkdir(parents=True, exist_ok=True)
+    loops = (
+        ("metrics", METRICS_INTERVAL, collect_metrics),
+        ("uptime", UPTIME_INTERVAL, uptime_monitoring.UptimeRunner().run),
+        ("rollups", ROLLUP_INTERVAL, update_site_rollups),
+        ("telemetry", TELEMETRY_INTERVAL, send_telemetry),
+    )
+    threads = [
+        threading.Thread(target=run_every, args=(interval, job, stop), name=name, daemon=True)
+        for name, interval, job in loops
+    ]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
 def main() -> None:
-    """Uptime pings and telemetry get their own threads, so a slow metrics tick cannot delay them."""
-    threading.Thread(
-        target=run_every, args=(UPTIME_INTERVAL, uptime_monitoring.main), name="uptime", daemon=True
-    ).start()
-    threading.Thread(
-        target=run_every, args=(ROLLUP_INTERVAL, update_site_rollups), name="rollups", daemon=True
-    ).start()
-    threading.Thread(
-        target=run_every, args=(TELEMETRY_INTERVAL, send_telemetry), name="telemetry", daemon=True
-    ).start()
-    run_every(METRICS_INTERVAL, collect_metrics)
+    """The pilot-monitor unit of an older Pilot, which stays until a bench moves to its Pilot daemon. It runs the
+    monitor only while it holds the host's monitor lock, so it never runs beside a daemon's monitor."""
+    from pilot.core.server.daemon.monitor import MonitorLease
+
+    MonitorLease(threading.Event()).hold()
 
 
 if __name__ == "__main__":

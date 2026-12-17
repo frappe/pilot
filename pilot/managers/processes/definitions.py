@@ -33,10 +33,13 @@ class ProcessDefinition:
     app: str | None = None  # the app that declares it; None for the bench's own processes
     socket_file: Path | None = None  # removed before each start; a stale one blocks listen()
     listen_address: str | None = None  # systemd holds it, so a restart queues requests instead of refusing them
+    starts_on_connect: bool = False  # only its socket starts with the bench; the first connection starts it
     restart_on_failure: bool = True
     stop_main_process_only: bool = False  # it stops its own children; a signal to them too kills their jobs
     pre_run: list[str] = field(default_factory=list)
     post_run: list[str] = field(default_factory=list)
+    read_paths: list[str] = field(default_factory=list)  # sandbox: extra paths this unit may read
+    write_paths: list[str] = field(default_factory=list)  # sandbox: extra paths this unit may write
 
     @property
     def argv_with_hooks(self) -> list[str]:
@@ -93,8 +96,6 @@ class ProcessDefinitionBuilder:
             self.redis_definition("redis_cache", "redis_cache.conf"),
             self.redis_definition("redis_queue", "redis_queue.conf"),
         ]
-        if self.bench.config.production.process_manager == "systemd":
-            self.wait_for_database_before_web(defs)
         defs.extend(self.bench.processes.get_app_definitions())
         check_unique_names(defs)
         return defs
@@ -122,19 +123,6 @@ class ProcessDefinitionBuilder:
             self.admin_definition(),
             *worker_defs,
             self.schedule_definition(),
-        ]
-
-    def wait_for_database_before_web(self, defs: list[ProcessDefinition]) -> None:
-        """Make the web process wait for the database."""
-        from pilot.core.server import Server
-
-        web = next(pd for pd in defs if pd.name == "web")
-        web.pre_run = [
-            str(AdminEnvManager(Server().root).python),
-            str(Server().root / "bin" / "pilot"),
-            "-b",
-            str(self.bench.path),
-            "wait-for-database",
         ]
 
     def process_definitions(self) -> list[ProcessDefinition]:
@@ -386,26 +374,21 @@ class ProcessDefinitionBuilder:
         )
 
     def admin_definition(self) -> ProcessDefinition:
-        """The Admin process."""
+        """The Admin process: the bench's Pilot daemon, serving its Admin and running its task worker."""
         from pilot.core.server import Server
 
         root = Server().root
-        admin = AdminEnvManager(root)
         return ProcessDefinition(
             name="admin",
             argv=[
-                str(admin.gunicorn),
-                "-c",
-                str(self.bench.config_path / "admin-gunicorn.conf.py"),
-                "admin.backend.wsgi:application",
+                str(AdminEnvManager(root).python),
+                "-m",
+                "pilot.core.server.daemon",
+                "--bench-root",
+                str(self.bench.path),
             ],
             log_file=self.bench.logs_path / "admin.log",
-            env={
-                **self.python_env(),
-                "BENCH_ADMIN_ROOT": str(self.bench.path),
-                "PYTHONPATH": str(root),
-                "MALLOC_ARENA_MAX": "2",
-            },
+            env={**self.python_env(), "PYTHONPATH": str(root), "MALLOC_ARENA_MAX": "2"},
             working_dir=root,
         )
 

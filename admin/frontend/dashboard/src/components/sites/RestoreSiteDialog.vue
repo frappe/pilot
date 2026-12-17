@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, Checkbox, Select, TabButtons, TextInput } from 'frappe-ui'
+import { Button, Checkbox, Select, TextInput } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { apiErrorMessage } from '@/api/client'
@@ -28,25 +28,47 @@ const { names: siteNames, load: loadSites } = useSites()
 type Source = 'upload' | 'site' | 'remote' | 'frappe-cloud'
 
 const SOURCES = [
-  { value: 'upload', label: 'Upload files' },
-  { value: 'site', label: 'Other site' },
-  { value: 'remote', label: 'Remote site' },
-  { value: 'frappe-cloud', label: 'Frappe Cloud v1' },
+  {
+    value: 'upload',
+    label: 'Upload files',
+    description: 'Backup files from your computer',
+  },
+  { value: 'site', label: 'Other site', description: 'A site on this bench' },
+  {
+    value: 'remote',
+    label: 'Remote site',
+    description: 'Any Frappe site, with its admin password',
+  },
+  {
+    value: 'frappe-cloud',
+    label: 'Frappe Cloud v1',
+    description: 'A site hosted on Frappe Cloud',
+  },
 ]
 const PARTS = [
-  { part: 'database', label: 'Database', hint: 'Usually ends in .sql.gz or .sql', accept: '.sql,.gz' },
-  { part: 'public', label: 'Public files', hint: 'Usually ends in -files.tar', accept: '.tar,.tgz' },
+  {
+    part: 'database',
+    label: 'Database',
+    accept: '.sql,.gz',
+    hint: 'Usually ends in .sql.gz or .sql',
+  },
+  {
+    part: 'public',
+    label: 'Public files',
+    accept: '.tar,.tgz',
+    hint: 'Usually ends in -files.tar',
+  },
   {
     part: 'private',
     label: 'Private files',
-    hint: 'Usually ends in -private-files.tar',
     accept: '.tar,.tgz',
+    hint: 'Usually ends in -private-files.tar',
   },
   {
     part: 'config',
     label: 'Site config',
-    hint: 'Usually ends in -site_config_backup.json',
     accept: '.json',
+    hint: 'Usually ends in -site_config_backup.json',
   },
 ]
 
@@ -68,7 +90,9 @@ const backupUpload = useBackupUpload(() => props.siteName)
 const error = ref('')
 
 const sourceOptions = computed(() =>
-  siteNames.value.filter((name) => name !== props.siteName).map((name) => ({ label: name, value: name })),
+  siteNames.value
+    .filter((name) => name !== props.siteName)
+    .map((name) => ({ label: name, value: name })),
 )
 const remoteBackupOptions = computed(() =>
   (remoteBackups.value ?? []).map((backup) => ({
@@ -97,6 +121,30 @@ const hasChosenBackup = computed(() => {
   if (source.value === 'frappe-cloud') return isFrappeCloudAuthorized.value
   return true
 })
+const uploadPercent = computed(() => {
+  const sent = parts.value.map((part) => backupUpload.progress.value[part] ?? 0)
+
+  return sent.length
+    ? Math.floor((sent.reduce((sum, value) => sum + value, 0) / sent.length) * 100)
+    : 0
+})
+const restoreLabel = computed(() => {
+  if (restoring.value && source.value === 'upload') return `Uploading ${uploadPercent.value}%`
+  if (parts.value.length === 1) {
+    const label = PARTS.find(({ part }) => part === parts.value[0])?.label ?? ''
+
+    return `Restore ${label.toLowerCase()}`
+  }
+
+  return parts.value.length && parts.value.length < PARTS.length
+    ? `Restore ${parts.value.length} parts`
+    : 'Restore'
+})
+const showParts = computed(
+  () =>
+    (source.value !== 'remote' || Boolean(selectedRemoteBackup.value)) &&
+    (source.value !== 'frappe-cloud' || Boolean(frappeCloudBackup.value)),
+)
 const isReady = computed(() => {
   if (!parts.value.length) return false
   if (source.value === 'site') return Boolean(sourceSite.value)
@@ -150,10 +198,15 @@ const getBackups = async () => {
   fetchingBackups.value = true
   error.value = ''
   try {
-    const data = await sitesApi.remoteBackups(props.siteName, remoteSite.value.trim(), password.value)
+    const data = await sitesApi.remoteBackups(
+      props.siteName,
+      remoteSite.value.trim(),
+      password.value,
+    )
     if (!('backups' in data))
       error.value = apiErrorMessage(data, 'Could not get the backups of this site.')
-    else if (!data.backups.length) error.value = 'No backups found. Take a backup on that site first.'
+    else if (!data.backups.length)
+      error.value = 'No backups found. Take a backup on that site first.'
     else {
       remoteBackups.value = data.backups
       remoteBackup.value = data.backups[0].timestamp
@@ -167,6 +220,7 @@ const getBackups = async () => {
 
 const pickFile = (part: string, event: Event) => {
   const input = event.target as HTMLInputElement
+
   uploads.value[part] = input.files?.[0] ?? null
   input.value = ''
 }
@@ -209,9 +263,13 @@ const restoreUploadedFiles = async (): Promise<TaskPayload> => {
 
 const uploadHint = (part: string, hint: string) => {
   const file = uploads.value[part]
+
   if (!file) return hint
+
   const sent = backupUpload.progress.value[part]
+
   if (sent === undefined) return file.name
+
   return sent === 1 ? `${file.name} · Uploaded` : `${file.name} · ${Math.floor(sent * 100)}%`
 }
 
@@ -236,119 +294,128 @@ const restore = async () => {
 <template>
   <ActionDialog
     v-model:open="open"
-    title="Restore Site"
+    title="Restore site"
     size="lg"
     :error="error"
-    confirm-label="Restore"
+    :confirm-label="restoreLabel"
     confirm-theme="red"
     :loading="restoring"
     :disabled="!isReady"
     :hide-actions="!hasChosenBackup"
     @confirm="restore"
   >
-    <div class="space-y-4">
-      <TabButtons v-model="source" :options="SOURCES" class="w-full" />
+    <Select v-model="source" side="bottom" label="Source" :options="SOURCES" :disabled="restoring">
+      <template #item-label="{ item }">
+        <p class="truncate leading-tighter">{{ item.label }}</p>
+        <p class="mt-1 truncate text-xs leading-tighter text-ink-gray-5">
+          {{ item.description }}
+        </p>
+      </template>
+    </Select>
 
-      <div v-if="source === 'upload'" class="divide-y divide-outline-gray-1">
-        <div
-          v-for="item in PARTS"
-          :key="item.part"
-          class="flex justify-between items-center gap-4 py-2.5"
-        >
-          <div class="min-w-0">
-            <p class="font-medium text-ink-gray-8 text-sm">{{ item.label }}</p>
-            <p class="text-ink-gray-5 text-p-sm truncate">
-              {{ uploadHint(item.part, item.hint) }}
-            </p>
-          </div>
-          <input
-            :ref="(el) => (inputs[item.part] = el as HTMLInputElement | null)"
-            type="file"
-            :accept="item.accept"
-            class="hidden"
-            @change="pickFile(item.part, $event)"
-          />
-          <Button
-            v-if="uploads[item.part]"
-            variant="ghost"
-            icon="lucide-x"
-            :aria-label="`Remove ${item.label}`"
-            @click="removeFile(item.part)"
-          />
-          <Button v-else class="shrink-0" @click="inputs[item.part]?.click()">Choose</Button>
+    <div v-if="source === 'upload'" class="divide-y divide-outline-gray-1">
+      <div
+        v-for="item in PARTS"
+        :key="item.part"
+        class="flex justify-between items-center gap-4 py-2.5"
+      >
+        <div class="min-w-0">
+          <p class="text-ink-gray-8 text-base-medium">{{ item.label }}</p>
+
+          <p class="text-ink-gray-5 text-p-sm truncate">
+            {{ uploadHint(item.part, item.hint) }}
+          </p>
         </div>
+
+        <input
+          :ref="(el) => (inputs[item.part] = el as HTMLInputElement | null)"
+          type="file"
+          :accept="item.accept"
+          class="hidden"
+          @change="pickFile(item.part, $event)"
+        />
+
+        <Button
+          v-if="uploads[item.part]"
+          variant="ghost"
+          icon="lucide-x"
+          :aria-label="`Remove ${item.label}`"
+          @click="removeFile(item.part)"
+        />
+
+        <Button v-else class="shrink-0" @click="inputs[item.part]?.click()">Choose</Button>
+      </div>
+    </div>
+
+    <Select
+      v-else-if="source === 'site'"
+      v-model="sourceSite"
+      side="bottom"
+      label="Site"
+      :options="sourceOptions"
+      placeholder="Choose a site"
+    />
+
+    <template v-else-if="source === 'remote'">
+      <div class="grid grid-cols-2 gap-3">
+        <TextInput v-model="remoteSite" label="Site" placeholder="erp.example.com" />
+
+        <TextInput
+          v-model="password"
+          label="Administrator password"
+          type="password"
+          autocomplete="new-password"
+          data-1p-ignore
+          data-lpignore="true"
+          data-bwignore
+        />
       </div>
 
-      <template v-else>
-        <Select
-          side="bottom"
-          v-if="source === 'site'"
-          v-model="sourceSite"
-          label="Site"
-          :options="sourceOptions"
-          placeholder="Choose a site"
-        />
+      <Select
+        v-if="remoteBackups"
+        v-model="remoteBackup"
+        side="bottom"
+        label="Backup"
+        :options="remoteBackupOptions"
+      />
 
-        <FrappeCloudSource
-          v-else-if="source === 'frappe-cloud'"
-          v-model:backup="frappeCloudBackup"
-          v-model:error="error"
-          v-model:authorized="isFrappeCloudAuthorized"
-          :site-name="siteName"
-        />
+      <Button
+        v-else
+        :loading="fetchingBackups"
+        :disabled="!remoteSite.trim() || !password"
+        @click="getBackups"
+      >
+        Get backups
+      </Button>
+    </template>
 
-        <div v-else class="space-y-3">
-          <TextInput v-model="remoteSite" label="Site" placeholder="erp.example.com" />
-          <TextInput
-            v-model="password"
-            label="Administrator password"
-            type="password"
-            autocomplete="new-password"
-            data-1p-ignore
-            data-lpignore="true"
-            data-bwignore
-          />
-          <Select
-            side="bottom"
-            v-if="remoteBackups"
-            v-model="remoteBackup"
-            label="Backup"
-            :options="remoteBackupOptions"
-          />
-          <Button
-            v-else
-            :loading="fetchingBackups"
-            :disabled="!remoteSite.trim() || !password"
-            @click="getBackups"
-          >
-            Get backups
-          </Button>
-        </div>
+    <FrappeCloudSource
+      v-else
+      v-model:backup="frappeCloudBackup"
+      v-model:error="error"
+      v-model:authorized="isFrappeCloudAuthorized"
+      :site-name="siteName"
+    />
 
-        <div
-          v-if="
-            (source !== 'remote' || selectedRemoteBackup) &&
-            (source !== 'frappe-cloud' || frappeCloudBackup)
-          "
-          class="flex flex-wrap gap-1"
-        >
-          <Checkbox
-            v-for="item in PARTS"
-            :key="item.part"
-            v-model="chosen[item.part]"
-            :label="item.label"
-            :disabled="!availableParts.includes(item.part)"
-            padded
-          />
-        </div>
-      </template>
+    <div v-if="source !== 'upload' && showParts" class="flex flex-wrap gap-x-1">
+      <p class="w-full pb-1.5 text-sm text-ink-gray-5">Parts</p>
 
       <Checkbox
-        v-if="hasChosenBackup && (source !== 'frappe-cloud' || frappeCloudBackup)"
-        v-model="skipFailingPatches"
-        label="Skip failing patches"
+        v-for="part in PARTS"
+        :key="part.part"
+        v-model="chosen[part.part]"
+        :label="part.label"
+        :disabled="!availableParts.includes(part.part)"
         padded
       />
     </div>
+
+    <Checkbox
+      v-if="hasChosenBackup && (source !== 'frappe-cloud' || frappeCloudBackup)"
+      v-model="skipFailingPatches"
+      label="Skip failing patches"
+      padded
+      class="-mx-2"
+    />
   </ActionDialog>
 </template>

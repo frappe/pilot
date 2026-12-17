@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from pilot.managers.cron import CronManager
 if TYPE_CHECKING:
     from pilot.core.app import App
     from pilot.core.bench import Bench
+    from pilot.core.site.activity_rollup import SiteActivity
     from pilot.core.site.backups import SiteBackups
     from pilot.core.site.backups.migration import SiteMigrationBackup
     from pilot.core.site.backups.restore import BackupRun
@@ -23,7 +25,11 @@ if TYPE_CHECKING:
     from pilot.core.site.console.completions import ConsoleCompletions
     from pilot.core.site.console.script import SiteScript
     from pilot.core.site.domains import SiteDomains
+    from pilot.core.site.failed_jobs import SiteFailedJobs
     from pilot.core.site.frappe_cloud import SiteFrappeCloud
+    from pilot.core.site.history import SiteHistoryReader
+
+RELOCATE_RENAMED_BLOBS_METHOD = "frappe.storage.relocate.relocate_renamed_site_blobs"
 
 
 class Site:
@@ -104,6 +110,30 @@ class Site:
         return SiteDatabaseState(self.bench.path, self.config.name)
 
     @property
+    def failed_jobs(self) -> "SiteFailedJobs":
+        """Recent scheduler job failures, read from the site database."""
+        from pilot.core.site.failed_jobs import SiteFailedJobs
+
+        return SiteFailedJobs(self)
+
+    @property
+    def activity(self) -> "SiteActivity":
+        """The last 24 hours of requests and jobs. The monitor keeps the rollup current; a read
+        first folds in one capped step of new lines, so a bench without the monitor fills too."""
+        from pilot.core.site.activity_rollup import SiteActivityRollup
+
+        rollup = SiteActivityRollup(self.bench)
+        rollup.update(catch_up=False)
+        return rollup.get_activity(self.config.name)
+
+    @property
+    def history(self) -> "SiteHistoryReader":
+        """When the site was created, last updated and each app installed."""
+        from pilot.core.site.history import SiteHistoryReader
+
+        return SiteHistoryReader(self)
+
+    @property
     def db_type(self) -> str:
         """The engine frappe connects this site to, with frappe's own fallback."""
         return self.config_file.read().get("db_type") or "mariadb"
@@ -158,6 +188,25 @@ class Site:
         """Build a frappe bench_helper command."""
         return [*self.bench.frappe_call, *args]
 
+    @property
+    def has_s3_storage(self) -> bool:
+        """Whether Frappe stores this site's files on S3, where each key carries the site name."""
+        return self.config_file.read().get("storage_driver") == "s3"
+
+    def relocate_renamed_blobs(self) -> None:
+        """Have Frappe copy the stored files left under a former name to this site's prefix."""
+        argv = self._frappe_call(
+            "frappe", "--site", self.config.name, "execute", RELOCATE_RENAMED_BLOBS_METHOD
+        )
+        lines = run_command(argv, cwd=self.bench.sites_path).stdout.strip().splitlines()
+        # `execute` prints the return value last; Frappe may print warnings before it.
+        stats = json.loads(lines[-1]) if lines else {}
+        if stats.get("errors") != 0:
+            raise BenchError(
+                f"Some stored files of {self.config.name} did not move to the new name: {stats or 'no result'}. "
+                "Retry the relocate-renamed-blobs task."
+            )
+
     def create(self, db_type: str | None = None) -> None:
         """Create the site."""
         from pilot.core.site.commands import SiteCommands
@@ -186,6 +235,40 @@ class Site:
         # The restored database decides which apps the site runs.
         if "database" in parts:
             self.bench.processes.apply()
+
+    def rotate_database_user(self) -> None:
+        """Move the site to a new MariaDB user with a random password. The old user keeps working,
+        named in retiring_db_user, so web workers that cached the old config still connect, until
+        retire_database_user drops it. A site still retiring a user already has one of its own."""
+        from pilot.managers.database.mariadb import MariaDBManager
+
+        config = self.config_file.read()
+        if config.get("retiring_db_user"):
+            return
+        manager = MariaDBManager(self.bench.config.mariadb)
+        old_user = config.get("db_user") or config["db_name"]
+        user, password = f"{config['db_name']}_{secrets.token_hex(4)}", secrets.token_hex(16)
+        manager.create_site_user(user, password, config["db_name"], like=old_user)
+        try:
+            self.config_file.set_values(
+                {"db_user": user, "db_password": password, "retiring_db_user": old_user}
+            )
+        except BaseException:
+            manager.drop_user(user)
+            raise
+
+    def retire_database_user(self) -> None:
+        """Drop the user rotate_database_user replaced. Call it once no worker can still be using it."""
+        from pilot.managers.database.mariadb import MariaDBManager
+
+        config = self.config_file.read()
+        user = config.get("retiring_db_user")
+        if not user:
+            return
+        if user != (config.get("db_user") or config["db_name"]):
+            MariaDBManager(self.bench.config.mariadb).drop_user(user)
+        with self.config_file.updating() as current:
+            current.pop("retiring_db_user", None)
 
     def reinstall(self, admin_password: str) -> None:
         """Reinstall the site with a new admin password."""
@@ -369,11 +452,12 @@ class Site:
         on_progress: Callable[[str], None] = lambda message: None,
         keep_old_hostname: bool = True,
         make_primary: bool = False,
+        resource_handoff_from: str | None = None,
     ) -> None:
-        """Rename the site."""
+        """Rename the site. `resource_handoff_from` is the running task whose locks follow-up tasks take over."""
         from pilot.core.site.rename import SiteRename
 
-        SiteRename(self, new_name, keep_old_hostname, make_primary).run(on_progress)
+        SiteRename(self, new_name, keep_old_hostname, make_primary, resource_handoff_from).run(on_progress)
 
     def _provider_domains(self) -> list[str]:
         """Capture provider-owned domains before the site config is removed."""
@@ -405,13 +489,22 @@ class Site:
         *,
         schedule_backups: bool = True,
         skip_assets: bool = False,
+        disable_scheduler: bool = False,
+        site_config: dict | None = None,
     ) -> "Site":
         """Create a site, install apps, reload nginx, and issue TLS if needed."""
         from pilot.core.site.provisioning import SiteProvisioner
 
-        return SiteProvisioner(bench, name, apps, admin_password, db_type, skip_assets).provision(
-            on_progress, schedule_backups=schedule_backups
-        )
+        return SiteProvisioner(
+            bench,
+            name,
+            apps,
+            admin_password,
+            db_type,
+            skip_assets,
+            disable_scheduler=disable_scheduler,
+            site_config=site_config,
+        ).provision(on_progress, schedule_backups=schedule_backups)
 
     def finish_provisioning(
         self, apps: list[str], on_progress: Callable[[str], None] = lambda message: None

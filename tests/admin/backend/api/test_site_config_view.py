@@ -205,6 +205,19 @@ def test_site_config_patch_rejects_protected_keys_and_hidden_container_changes(t
     assert json.loads(config_path.read_text()) == original
 
 
+def test_the_database_user_pilot_drops_cannot_be_named_through_the_api(tmp_path) -> None:
+    bench_root = tmp_path / "benches" / "current"
+    client = _client(bench_root)
+    config_path = bench_root / "sites" / "s.localhost" / "site_config.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps({"db_name": "_s"}))
+
+    response = client.patch("/api/v1/sites/s.localhost/configuration", json={"retiring_db_user": "_other"})
+
+    assert response.status_code == 422
+    assert json.loads(config_path.read_text()) == {"db_name": "_s"}
+
+
 def test_a_secret_can_be_set_and_removed_but_never_read(tmp_path) -> None:
     bench_root = tmp_path / "benches" / "current"
     client = _client(bench_root)

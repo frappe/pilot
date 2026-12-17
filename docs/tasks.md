@@ -87,8 +87,10 @@ The limits below are conservative safety limits, not expected operation times. L
 | `new-app` | 1 hour | No |
 | `new-site` | 1 hour | Yes |
 | `new-site-from-backup` | 24 hours | Yes |
+| `refresh-bench-storage` | 15 minutes | Yes |
 | `refresh-storage-usage` | 5 minutes | Yes |
 | `reinstall-site` | 24 hours | No |
+| `relocate-renamed-blobs` | 24 hours | Yes |
 | `remove-app` | 1 hour | Yes |
 | `rename-site` | 1 hour | No |
 | `restart-database` | 1 hour | No |
@@ -124,6 +126,7 @@ The limits below are conservative safety limits, not expected operation times. L
 | Domain provider command | 30 seconds | Per provider invocation. |
 | Git revision probe / branch switch | 30 / 300 seconds | Clone and other fetch paths rely on the outer task deadline. |
 | Remote backup API / download read | 30 / 300 seconds | Download reads have an idle limit, not a total transfer deadline. |
+| Backup File index | 300 seconds | The `frappe execute` call after an offsite backup with files. A timeout skips the index, not the backup. |
 | Prebuilt asset download read | 60 seconds | Per socket operation; the task deadline bounds total work. |
 | Site login / app enable or disable | 30 / 110 seconds | These can run directly in Admin requests rather than as queued tasks. |
 
@@ -137,15 +140,19 @@ Core code that a task calls takes an optional `on_step` callback for its own pha
 
 `GET /sites/<name>/tasks/<task_id>` adds `steps`, `activity`, `percent`, and `error` to an app task. `activity` is the latest output line of the running step, and `percent` is the value of a progress bar in that line, such as Frappe's `Updating DocTypes` bar. `error` is the last output line of a failed task. Cloud Settings shows these on its progress card.
 
+For an update that `POST /sites/<name>/actions/update-apps` started, the task is the first task of a migration, so the same route reports the whole migration instead. `status` is `running` while the migration moves forward. It is `success` when the migration completes, and `failed` when it stops on a failure, restores the site after one, or ends in another way. `steps` lists the migration phases in order: back up site, update apps, migrate site, and restart services. Each step is `pending`, `running`, `done`, or `failed`. `activity` and `percent` come from the migration task that runs now, and `error` is the failure message of the migration. `MigrationProgress` in `pilot/core/bench/migration/progress.py` builds this response.
+
 Call `self.step_failed()` only when a task handles an error internally and still needs to mark the active step as failed.
 
 ## Callbacks
 
-`@on_success`, `@on_failure`, and `@on_cancel` take no arguments. The decorated method returns callback args, and the method name becomes the operation with underscores converted to hyphens. The operation must exist in `CallbackOperations.operations` (`pilot/internal/tasks/callbacks.py`); an unknown operation fails at queue time with `ValueError`.
+`@on_success`, `@on_failure`, and `@on_cancel` take no arguments. The decorated method returns callback args, and the method name becomes the operation with underscores converted to hyphens. The operation must exist in `CallbackOperations.operations` (`pilot/internal/tasks/callbacks.py`); the decorator raises `ValueError` for any other name when the task class is defined.
 
 Return `None` to skip a callback for that task instance.
 
-Explicit callbacks passed to `queue()` override callbacks declared on the task.
+Explicit callbacks passed to `queue()` override callbacks declared on the task. They are checked against the same operations at queue time.
+
+A callback can run more than once. If its process stops before the wrapper removes `callbacks.json`, for example on a host restart, an out-of-memory kill, or a worker crash during a replayed callback, recovery runs the callback again from the start. Write each operation so that repeating it is safe.
 
 ## Idempotency
 

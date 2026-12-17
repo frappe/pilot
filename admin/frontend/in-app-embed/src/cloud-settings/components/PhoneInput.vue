@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Combobox, TextInput } from 'frappe-ui'
+import { Combobox, ErrorMessage, TextInput } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useTranslation } from '../translation'
 import { COUNTRY_DIAL_CODES } from './countryDialCodes'
@@ -95,9 +95,11 @@ const pickCountry = (value?: string | number | null) => {
       autocomplete="tel-national"
       :label="label"
       :required="required"
-      :error="error"
+      :aria-invalid="Boolean(error) || undefined"
       :placeholder="__('Enter phone number')"
       :disabled="disabled"
     />
+
+    <ErrorMessage :message="error" class="-mt-1 col-start-2" />
   </div>
 </template>

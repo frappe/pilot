@@ -34,8 +34,10 @@ class TmpEnv:
 
     def create(self, bench: "Bench") -> "TmpEnv":
         """Built on the bench's interpreter, so source the bench can compile does
-        not fail to build here."""
-        self._dir = tempfile.mkdtemp(prefix="pilot-app-validate-")
+        not fail to build here. Kept on the bench disk, so uv hardlinks from its
+        cache instead of copying gigabytes into a small tmpfs /tmp."""
+        bench.staging_path.mkdir(parents=True, exist_ok=True)
+        self._dir = tempfile.mkdtemp(prefix="pilot-app-validate-", dir=bench.staging_path)
         try:
             run_command(
                 [ensure_uv(), "venv", "--python", str(bench.python), str(self.path)],

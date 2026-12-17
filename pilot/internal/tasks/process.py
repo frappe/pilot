@@ -106,9 +106,11 @@ class TaskProcess:
                 return task_id
             if status == TaskStatus.RUNNING:
                 self.interrupt(task_id)
+                if self._store.read_status(task_id) == TaskStatus.RUNNING:
+                    return task_id
             elif status == TaskStatus.QUEUED or not self._recover_finished_task(task_id):
                 return task_id
-        return self._recover_terminal_callbacks()
+        return self._recover_terminal_cleanup()
 
     def _reconciled_ownership(self, task_id: str) -> ProcessOwnership:
         """The task's ownership after resolving uncertain and finished cases."""
@@ -363,18 +365,18 @@ class TaskProcess:
             return
         self._run_stored_callback(task_id, trigger)
 
-    def _recover_terminal_callbacks(self) -> str | None:
-        """Finish callbacks for finished tasks; return a task that still has a live process."""
-        for task_id in self._store.terminal_task_ids_with_callbacks():
+    def _recover_terminal_cleanup(self) -> str | None:
+        """Finish callbacks and drop secrets of finished tasks; return a task that still has a live process."""
+        for task_id in self._store.terminal_task_ids_with_cleanup():
             if not self._recover_finished_task(task_id):
                 return task_id
         return None
 
     def _recover_finished_task(self, task_id: str) -> bool:
-        """Run the finished task's callback and clear its files; False while its process lives."""
-        self._run_stored_callback_for_status(task_id)
+        """Run the finished task's callback and clear its files; False while its process may live."""
         if self._reconciled_ownership(task_id) in {ProcessOwnership.OWNED, ProcessOwnership.UNKNOWN}:
             return False
+        self._run_stored_callback_for_status(task_id)
         self._store.remove_private_files(task_id, "process.json", "secrets.json", "callbacks.json")
         return True
 

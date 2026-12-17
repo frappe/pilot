@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pilot.exceptions import BenchError
+from pilot.internal.atomic_file import exclusive_file_lock
 
 # The frontend toolchain (unplugin via frappe-ui/vite) uses import.meta.dirname,
 # which only exists in Node 20.11+. Older Node fails the build with an opaque
@@ -38,20 +40,19 @@ def build_admin_frontend(
     from pilot.core.server import Server
 
     _check_node_version()
-    root = Server().root
-    _build_frontend(
-        _find_frontend(), root / "admin" / "backend" / "static" / "dashboard", "dashboard", on_progress, force=force
-    )
-    _build_frontend(
-        _find_editor(), root / "admin" / "backend" / "static" / "editor", "editor", on_progress, force=force
-    )
-    _build_frontend(
-        _find_in_app_embed(),
-        root / "admin" / "backend" / "static" / "in-app-embed" / "cloud-settings",
-        "in-app-embed",
-        on_progress,
-        force=force,
-    )
+    static = Server().root / "admin" / "backend" / "static"
+    static.mkdir(parents=True, exist_ok=True)
+    # Every bench shares these sources and their node_modules, and benches can be initialised at once.
+    with exclusive_file_lock(static / "build"):
+        _build_frontend(_find_frontend(), static / "dashboard", "dashboard", on_progress, force=force)
+        _build_frontend(_find_editor(), static / "editor", "editor", on_progress, force=force)
+        _build_frontend(
+            _find_in_app_embed(),
+            static / "in-app-embed" / "cloud-settings",
+            "in-app-embed",
+            on_progress,
+            force=force,
+        )
     on_progress("\nAdmin frontend up to date.")
 
 
@@ -61,8 +62,9 @@ def _build_frontend(
     """Build a frontend unless it is built."""
     from pilot.internal.command import run_command
 
-    if not force and _is_built(dist):
-        on_progress(f"{label} frontend is already built, skipping.")
+    # The frontends share sources, such as cloud-sdk, so any change under admin/frontend rebuilds each.
+    if not force and _is_built(dist) and not _has_newer_source(frontend.parent, dist):
+        on_progress(f"{label} frontend is up to date, skipping.")
         return
     on_progress(f"Building {label} frontend at {frontend}...")
     if _is_npm_install_stale(frontend):
@@ -91,6 +93,26 @@ def _is_built(dist: Path) -> bool:
     is_app = (dist / "index.html").is_file() and (dist / "assets").is_dir()
     is_embed = (dist / "cloud-settings.js").is_file() and (dist / "esm" / "cloud-settings.js").is_file()
     return is_app or is_embed
+
+
+def _has_newer_source(sources: Path, dist: Path) -> bool:
+    """Whether a source file changed after the build in dist."""
+    built_at = _built_at(dist)
+    for directory, subdirectories, files in os.walk(sources):
+        subdirectories[:] = [
+            name for name in subdirectories if name != "node_modules" and not name.startswith(".")
+        ]
+        if any((Path(directory) / name).lstat().st_mtime > built_at for name in files):
+            return True
+    return False
+
+
+def _built_at(dist: Path) -> float:
+    """When the build in dist was written."""
+    marker = dist / "index.html"
+    if not marker.is_file():
+        marker = dist / "cloud-settings.js"
+    return marker.stat().st_mtime
 
 
 def _has_frontend_source(root: Path) -> bool:

@@ -24,10 +24,12 @@ def _app(tmp_path: Path) -> SimpleNamespace:
     subprocess.run(["git", "init", "-q", str(path)], check=True)
     subprocess.run(["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c"], check=True)
     commit = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    return SimpleNamespace(path=path, installed_hash=commit, config=SimpleNamespace(name="myapp"))
+    return SimpleNamespace(path=path, installed_hash=commit, module_name="myapp", config=SimpleNamespace(name="myapp"))
 
 
-def _publish(directory: Path, app, manifest: dict | None = None, checksum: str | None = None) -> None:
+def _publish(
+    directory: Path, app, manifest: dict | None = None, checksum: str | None = None, extra: dict | None = None
+) -> None:
     """What scripts/build-app-assets.sh writes: the archive and its .sha256."""
     name = f"myapp-{app.installed_hash}.tar.gz"
     manifest = manifest or {"app": "myapp", "commit": app.installed_hash, "paths": ["myapp/public/dist", "myapp/www/x.html"]}
@@ -36,8 +38,10 @@ def _publish(directory: Path, app, manifest: dict | None = None, checksum: str |
         files = {
             "manifest.json": json.dumps(manifest),
             "myapp/public/dist/js/new.bundle.BBBBBBBB.js": "new",
+            "myapp/public/dist/island/dashboard.ABCD1234.js": "island",
             "myapp/www/x.html": "<html>",
             "myapp/public/app_builds/portal/index.js": "portal",
+            **(extra or {}),
         }
         for member, content in files.items():
             data = content.encode()
@@ -175,37 +179,46 @@ def test_merging_an_app_s_entries_drops_its_stale_keys(tmp_path: Path) -> None:
     }
 
 
-def _frappe_with_islands(tmp_path: Path, release: Path, other_app_has_islands: bool) -> SimpleNamespace:
-    """A frappe archive with Frappe's own page island, on a bench whose islands include crm's."""
-    app = _app(tmp_path)
-    app.config.name = "frappe"
-    other_app = SimpleNamespace(config=SimpleNamespace(name="crm"), has_page_islands=other_app_has_islands)
-    app.bench = SimpleNamespace(apps=lambda: [app, other_app])
-    islands = app.path / "frappe" / "public" / "dist" / "page-island"
-    islands.mkdir(parents=True)
-    (islands / "crm.page.board.js").write_text("crm island")
-    name = f"frappe-{app.installed_hash}.tar.gz"
+def _release_archive(release: Path, name: str, files: dict[str, str]) -> None:
+    """Publish `name` with these members and its .sha256."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        manifest = {
-            "app": "frappe",
-            "commit": app.installed_hash,
-            "paths": ["frappe/public/dist"],
-            "assets.json": {
-                "desk.bundle.js": "/assets/frappe/dist/js/desk.bundle.CCCCCCCC.js",
-                "frappe.page.setup.js": "/assets/frappe/dist/page-island/setup.js",
-            },
-        }
-        for member, content in {
-            "manifest.json": json.dumps(manifest),
-            "frappe/public/dist/js/desk.bundle.CCCCCCCC.js": "desk",
-            "frappe/public/dist/page-island/setup.js": "frappe island",
-        }.items():
+        for member, content in files.items():
             info = tarfile.TarInfo(member)
             info.size = len(content)
             archive.addfile(info, io.BytesIO(content.encode()))
     (release / name).write_bytes(buffer.getvalue())
     (release / f"{name}.sha256").write_text(f"{hashlib.sha256(buffer.getvalue()).hexdigest()}  {name}\n")
+
+
+def _frappe_with_islands(tmp_path: Path, release: Path, other_app_has_islands: bool) -> SimpleNamespace:
+    """A frappe archive with Frappe's own page island, on a bench whose islands include crm's."""
+    app = _app(tmp_path)
+    app.config.name = "frappe"
+    app.module_name = "frappe"
+    other_app = SimpleNamespace(module_name="crm", has_page_islands=other_app_has_islands)
+    app.bench = SimpleNamespace(apps=lambda: [app, other_app])
+    islands = app.path / "frappe" / "public" / "dist" / "page-island"
+    islands.mkdir(parents=True)
+    (islands / "crm.page.board.js").write_text("crm island")
+    manifest = {
+        "app": "frappe",
+        "commit": app.installed_hash,
+        "paths": ["frappe/public/dist"],
+        "assets.json": {
+            "desk.bundle.js": "/assets/frappe/dist/js/desk.bundle.CCCCCCCC.js",
+            "frappe.page.setup.js": "/assets/frappe/dist/page-island/setup.js",
+        },
+    }
+    _release_archive(
+        release,
+        f"frappe-{app.installed_hash}.tar.gz",
+        {
+            "manifest.json": json.dumps(manifest),
+            "frappe/public/dist/js/desk.bundle.CCCCCCCC.js": "desk",
+            "frappe/public/dist/page-island/setup.js": "frappe island",
+        },
+    )
     return app
 
 
@@ -235,6 +248,64 @@ def test_a_frappe_archive_s_page_islands_serve_a_bench_with_only_frappe_pages(tm
     assert "frappe.page.setup.js" in prebuilt.asset_maps["assets.json"]
 
 
+@pytest.mark.parametrize("has_page_islands", [False, True])
+def test_the_archive_tells_whether_it_has_the_app_s_page_islands(
+    tmp_path: Path, release: Path, has_page_islands: bool
+) -> None:
+    app = _app(tmp_path)
+    pages = {"myapp/public/dist/island/pages/myapp.page.board.island.A.js": "page"}
+    _publish(release, app, extra=pages if has_page_islands else None)
+
+    prebuilt = PrebuiltAssets(app)
+    assert prebuilt.install() is True
+
+    assert prebuilt.has_page_islands is has_page_islands
+
+
+def _frappe_archive_with_own_page_islands(tmp_path: Path, release: Path, other_app_has_islands: bool) -> SimpleNamespace:
+    """A newer Frappe archive, with its pages in island/pages, on a bench with the shared build."""
+    app = _frappe_with_islands(tmp_path, release, other_app_has_islands=other_app_has_islands)
+    manifest = {"app": "frappe", "commit": app.installed_hash, "paths": ["frappe/public/dist"]}
+    _release_archive(
+        release,
+        f"frappe-{app.installed_hash}.tar.gz",
+        {
+            "manifest.json": json.dumps(manifest),
+            "frappe/public/dist/island/pages/frappe.page.setup.island.A.js": "frappe page",
+        },
+    )
+    return app
+
+
+def test_a_frappe_archive_with_its_own_page_islands_drops_a_shared_build_of_only_frappe_pages(
+    tmp_path: Path, release: Path
+) -> None:
+    app = _frappe_archive_with_own_page_islands(tmp_path, release, other_app_has_islands=False)
+    prebuilt = PrebuiltAssets(app)
+
+    assert prebuilt.install() is True
+
+    dist = app.path / "frappe" / "public" / "dist"
+    assert prebuilt.has_page_islands is True
+    assert not (dist / "page-island").exists()
+    assert (dist / "island" / "pages" / "frappe.page.setup.island.A.js").exists()
+
+
+def test_a_frappe_archive_with_its_own_page_islands_keeps_other_apps_shared_build_for_the_rebuild(
+    tmp_path: Path, release: Path
+) -> None:
+    """Frappe's page build finds the shared build, removes it and builds every app's pages."""
+    app = _frappe_archive_with_own_page_islands(tmp_path, release, other_app_has_islands=True)
+    prebuilt = PrebuiltAssets(app)
+
+    assert prebuilt.install() is True
+
+    dist = app.path / "frappe" / "public" / "dist"
+    assert prebuilt.has_page_islands is False
+    assert (dist / "page-island" / "crm.page.board.js").read_text() == "crm island"
+    assert (dist / "island" / "pages" / "frappe.page.setup.island.A.js").exists()
+
+
 def test_replacing_frappe_s_entries_keeps_page_island_entries(tmp_path: Path) -> None:
     from pilot.core.app.prebuilt_assets import PAGE_ISLAND_URL
     from pilot.managers.python_assets import PythonAssetBuilder
@@ -248,3 +319,37 @@ def test_replacing_frappe_s_entries_keeps_page_island_entries(tmp_path: Path) ->
     )
 
     assert json.loads(assets_json.read_text()) == {"desk.bundle.js": "/assets/frappe/dist/js/new.js", **island}
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("/assets/myapp/dist/js/missing.js", "missing file"),
+        ("/assets/myapp/app_builds/portal/index.js", "missing file"),
+        ("/assets/myapp/../www/x.html", "invalid URL"),
+    ],
+)
+def test_invalid_asset_urls_leave_the_current_build_in_place(
+    tmp_path: Path, release: Path, url: str, message: str
+) -> None:
+    app = _app(tmp_path)
+    _publish(release, app, _manifest(app, **{"assets.json": {"desk.bundle.js": url}}))
+
+    with pytest.raises(BenchError, match=message):
+        PrebuiltAssets(app).install()
+
+    dist = app.path / "myapp" / "public" / "dist" / "js"
+    assert [path.name for path in dist.iterdir()] == ["old.bundle.AAAAAAAA.js"]
+    assert not (app.path / "myapp" / "www" / "x.html").exists()
+
+
+def test_prebuilt_assets_use_the_python_module_name(tmp_path: Path, release: Path) -> None:
+    app = _app(tmp_path)
+    app.config.name = "my-app-checkout"
+    _publish(
+        release,
+        app,
+        _manifest(app, **{"assets.json": {"bundle": "/assets/myapp/dist/js/new.bundle.BBBBBBBB.js"}}),
+    )
+
+    assert PrebuiltAssets(app).install()

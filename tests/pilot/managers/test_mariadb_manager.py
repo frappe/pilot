@@ -41,7 +41,7 @@ def test_external_server_does_not_infer_pilot_managed_socket(tmp_path) -> None:
         patch.object(type(manager), "state_dir", new_callable=PropertyMock, return_value=tmp_path),
         patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=False),
     ):
-        assert manager._detect_socket() == ""
+        assert manager.client_socket == ""
 
 
 def test_default_port_avoids_standard_mysql_port() -> None:
@@ -73,9 +73,9 @@ def test_small_vm_limits_leave_memory_for_other_pilot_processes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("total_memory_mb", "buffer_pool_mb"), [(512, 64), (799, 64), (800, 128), (1024, 128)]
+    ("total_memory_mb", "buffer_pool_mb"), [(512, 64), (956, 64), (1023, 64), (1024, 128)]
 )
-def test_a_host_under_800_mb_gets_the_small_buffer_pool(total_memory_mb: int, buffer_pool_mb: int) -> None:
+def test_a_host_under_1_gb_gets_the_small_buffer_pool(total_memory_mb: int, buffer_pool_mb: int) -> None:
     assert calculate_mariadb_memory(total_memory_mb).innodb_buffer_pool_mb == buffer_pool_mb
 
 
@@ -815,6 +815,7 @@ def test_linux_unit_starts_with_option_file_and_memory_limits(tmp_path) -> None:
     assert f"MemoryHigh={sizing.memory_high_mb}M" in content
     assert f"MemoryMax={sizing.memory_max_mb}M" in content
     assert "MemorySwapMax=0\n" in content
+    assert "Type=notify\nTimeoutStartSec=15min\n" in content and "Type=simple" not in content
 
 
 def _tune(manager, tmp_path, current_max_mb):
@@ -1126,6 +1127,7 @@ def test_run_sql_as_superuser_no_sudo() -> None:
     cmd = run.call_args[0][0]
     assert "sudo" not in cmd
     assert cmd[0] == "mariadb"
+    assert run.call_args.kwargs["timeout"] == m.admin_sql_timeout
 
 
 def test_is_reachable_on_macos_ignores_local_socket_path() -> None:
@@ -1520,3 +1522,123 @@ def test_external_client_command_honors_an_explicit_socket_on_macos() -> None:
         command = manager._client_command()
     assert "--socket=/tmp/external-mariadb.sock" in command
     assert "-h" not in command
+
+
+def test_admin_sql_connects_within_the_client_timeout_but_lets_the_batch_run_longer() -> None:
+    manager = _manager()
+    with patch("subprocess.run") as run:
+        manager.run_admin_sql("CREATE DATABASE `site`;")
+
+    argv = run.call_args.args[0]
+    assert f"--connect-timeout={manager.client_timeout}" in argv
+    # A clone's CREATE DATABASE and GRANT batch took over 5 s on a loaded host (#847).
+    assert run.call_args.kwargs["timeout"] == manager.admin_sql_timeout > manager.client_timeout
+
+
+def test_provision_checks_for_a_server_while_holding_the_provision_lock(tmp_path) -> None:
+    manager = _manager()
+    events = []
+    lock = MagicMock()
+    lock.return_value.__enter__.side_effect = lambda: events.append("locked")
+    lock.return_value.__exit__.side_effect = lambda *args: events.append("unlocked")
+
+    with (
+        patch("pilot.managers.platform.HostPlatform.is_macos", new_callable=PropertyMock, return_value=False),
+        patch.object(manager, "install"),
+        patch.object(type(manager), "config_dir", new_callable=PropertyMock, return_value=tmp_path),
+        patch.object(manager, "is_provisioned", side_effect=lambda: events.append("checked") or True),
+        patch.object(manager, "_initialize_data_dir") as initialize,
+        patch.object(manager, "install_sizing_unit"),
+        patch.object(manager, "enable_and_start"),
+        patch.object(manager, "_wait_until_reachable"),
+        patch.object(manager, "secure_installation"),
+        patch(f"{MODULE}.exclusive_file_lock", lock),
+    ):
+        manager.provision()
+
+    # A bench initialised in parallel waits, then finds the server the first one created.
+    lock.assert_called_once_with(tmp_path / "provision")
+    assert events == ["locked", "checked", "unlocked"]
+    initialize.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("existing", "is_macos", "host"),
+    [(False, False, "127.0.0.1"), (True, False, "db.example.com"), (False, True, "db.example.com")],
+)
+def test_sites_reach_pilots_server_on_the_loopback_address(existing: bool, is_macos: bool, host: str) -> None:
+    manager = MariaDBManager(MariaDBConfig(host="db.example.com", existing=existing))
+    with patch.object(HostPlatform, "is_macos", new_callable=PropertyMock, return_value=is_macos):
+        assert manager.site_host == host
+
+
+def test_rotate_root_password_saves_the_password_before_setting_it(tmp_path) -> None:
+    from contextlib import nullcontext
+
+    from pilot.config.common import CommonConfig
+
+    CommonConfig(mariadb=MariaDBConfig(root_password="image")).write(tmp_path)
+    m = _manager("image")
+    saved_when_set = []
+
+    def secure_installation() -> None:
+        saved_when_set.append(CommonConfig.read(tmp_path).mariadb.root_password)
+
+    with (
+        patch.object(m, "database_action_lock", nullcontext),
+        patch.object(m, "secure_installation", side_effect=secure_installation),
+    ):
+        m.rotate_root_password(tmp_path)
+
+    assert m.config.root_password not in ("", "image")
+    assert saved_when_set == [m.config.root_password]
+
+
+def _connection(hosts: list[tuple[str]]) -> MagicMock:
+    connection = MagicMock()
+    connection.cursor.return_value.__enter__.return_value.fetchall.return_value = hosts
+    return connection
+
+
+def test_a_site_user_is_created_on_every_host_of_the_user_it_replaces() -> None:
+    m = _manager()
+    connection = _connection([("%",), ("localhost",)])
+
+    with patch.object(m, "connect", return_value=connection):
+        m.create_site_user("_site_1a2b", "new", "_site", like="_site")
+
+    cursor = connection.cursor.return_value.__enter__.return_value
+    assert cursor.execute.call_args_list[1:] == [
+        call("CREATE USER %s@%s IDENTIFIED BY %s", ("_site_1a2b", "%", "new")),
+        call("GRANT ALL PRIVILEGES ON `_site`.* TO %s@%s", ("_site_1a2b", "%")),
+        call("CREATE USER %s@%s IDENTIFIED BY %s", ("_site_1a2b", "localhost", "new")),
+        call("GRANT ALL PRIVILEGES ON `_site`.* TO %s@%s", ("_site_1a2b", "localhost")),
+    ]
+    connection.close.assert_called_once()
+
+
+def test_a_site_user_is_not_created_like_an_unknown_user() -> None:
+    m = _manager()
+    connection = _connection([])
+
+    with (
+        patch.object(m, "connect", return_value=connection),
+        pytest.raises(DatabaseError, match="does not exist"),
+    ):
+        m.create_site_user("_site_1a2b", "new", "_site", like="_gone")
+
+    connection.close.assert_called_once()
+
+
+def test_dropping_a_user_drops_it_on_every_host() -> None:
+    m = _manager()
+    connection = _connection([("%",), ("localhost",)])
+
+    with patch.object(m, "connect", return_value=connection):
+        m.drop_user("_site")
+
+    cursor = connection.cursor.return_value.__enter__.return_value
+    assert cursor.execute.call_args_list[1:] == [
+        call("DROP USER IF EXISTS %s@%s", ("_site", "%")),
+        call("DROP USER IF EXISTS %s@%s", ("_site", "localhost")),
+    ]

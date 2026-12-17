@@ -168,12 +168,12 @@ class TaskStore:
                     continue
             return sorted(task_ids)
 
-    def terminal_task_ids_with_callbacks(self) -> list[str]:
-        """Every finished task that still has callbacks to run."""
+    def terminal_task_ids_with_cleanup(self) -> list[str]:
+        """Every finished task with no recorded process that still has callbacks or secrets."""
         with self.locked():
             task_ids = []
             for task_dir in self._files.task_dirs():
-                if not (task_dir / "callbacks.json").exists():
+                if not (task_dir / "callbacks.json").exists() and not (task_dir / "secrets.json").exists():
                     continue
                 if (task_dir / "process.json").exists():
                     continue
@@ -254,6 +254,13 @@ class TaskStore:
         PrivateDirectory(self.tasks_root).create(parents=True)
         with exclusive_file_lock(self._lock_target):
             yield
+
+    def get_active_task_id(self, resource_key: str) -> str | None:
+        """The active task holding this resource, if any."""
+        with self.locked():
+            return next(
+                (task_id for task_id, held in self._active_resources_locked() if resource_key in held), None
+            )
 
     @contextmanager
     def reserve(self, resource_key: str) -> Iterator[None]:

@@ -69,6 +69,16 @@ def test_new_command_creates_directory_and_toml(tmp_path: Path, monkeypatch: pyt
     assert target.is_dir()
     content = (target / "bench.toml").read_text()
     assert 'name = "my-bench"' in content
+    assert tomllib.loads(content)["production"]["sandbox"] is True
+
+
+def test_a_new_supervisor_bench_is_not_sandboxed(tmp_path: Path) -> None:
+    from pilot.core.bench.creator import BenchCreator
+
+    target = tmp_path / "benches" / "my-bench"
+    BenchCreator(target, "my-bench", process_manager="supervisor", admin_password="Test-password1!").run()
+
+    assert tomllib.loads((target / "bench.toml").read_text())["production"]["sandbox"] is False
 
 
 @pytest.mark.parametrize(
@@ -677,10 +687,14 @@ def test_build_command_builds_only_named_apps(tmp_path: Path) -> None:
 
     bench = make_bench(tmp_path)
     bench.create_directories()
+    (bench.sites_path / "assets").mkdir(exist_ok=True)
+    (bench.sites_path / "assets/assets.json").write_text(
+        '{"desk.bundle.js": "/assets/frappe/dist/js/desk.bundle.AAAAAAAA.js"}'
+    )
     hrms = fake_app("hrms")
 
     with (
-        patch("pilot.managers.environment.PythonEnvManager.build_assets_for_app") as mock_build,
+        patch("pilot.managers.python_assets.PythonAssetBuilder.build_app_assets") as mock_build,
         patch.object(bench, "apps", return_value=[fake_app("frappe"), hrms]),
     ):
         BuildCommand(bench, apps=["hrms"]).run()
@@ -692,11 +706,15 @@ def test_build_command_named_apps_with_force_skips_prebuilt(tmp_path: Path) -> N
 
     bench = make_bench(tmp_path)
     bench.create_directories()
+    (bench.sites_path / "assets").mkdir(exist_ok=True)
+    (bench.sites_path / "assets/assets.json").write_text(
+        '{"desk.bundle.js": "/assets/frappe/dist/js/desk.bundle.AAAAAAAA.js"}'
+    )
     hrms = fake_app("hrms")
 
     with (
-        patch("pilot.managers.environment.PythonEnvManager.build_assets") as mock_build_all,
-        patch("pilot.managers.environment.PythonEnvManager.build_assets_for_app") as mock_build,
+        patch("pilot.managers.python_assets.PythonAssetBuilder.build_all_locked") as mock_build_all,
+        patch("pilot.managers.python_assets.PythonAssetBuilder.build_app_assets") as mock_build,
         patch.object(bench, "apps", return_value=[fake_app("frappe"), hrms]),
     ):
         BuildCommand(bench, apps=["hrms"], force=True).run()
@@ -711,7 +729,7 @@ def test_build_command_rejects_unknown_app(tmp_path: Path) -> None:
     bench.create_directories()
 
     with (
-        patch("pilot.managers.environment.PythonEnvManager.build_assets_for_app") as mock_build,
+        patch("pilot.managers.python_assets.PythonAssetBuilder.build_app_assets") as mock_build,
         patch.object(bench, "apps", return_value=[fake_app("frappe")]),
         pytest.raises(BenchError, match="nope"),
     ):
@@ -807,13 +825,17 @@ def test_requirements_installs_js_for_app_with_package_json(tmp_path: Path) -> N
         assert mock_rc.call_args[0][0] == ["yarn", "install"]
 
 
-def test_upgrade_command_performs_upgrade() -> None:
+def test_upgrade_command_upgrades_then_restarts_every_admin() -> None:
     from pilot.commands.admin.upgrade import UpgradeCommand
 
-    with patch("pilot.updater.perform_upgrade") as mock_upgrade:
+    calls: list[str] = []
+    with (
+        patch("pilot.updater.perform_upgrade", side_effect=lambda on_progress: calls.append("upgrade")),
+        patch("pilot.updater.restart_admins_with_new_code", side_effect=lambda: calls.append("restart")),
+    ):
         UpgradeCommand().run()
 
-    mock_upgrade.assert_called_once()
+    assert calls == ["upgrade", "restart"]
 
 
 def test_bench_update_apps_raises_on_command_error(tmp_path: Path) -> None:
@@ -1045,6 +1067,7 @@ def test_restart_production_restarts_when_configured(tmp_path: Path) -> None:
     from pilot.commands.runtime.restart import RestartCommand
 
     bench = make_bench(tmp_path)
+    bench.sites_path.mkdir(parents=True)
     bench.config.production.enabled = True
     bench.config.production.process_manager = "supervisor"
     with patch("pilot.managers.processes.local.ProcessManager.for_bench") as create:
@@ -1151,30 +1174,6 @@ def test_start_dev_uninitialized_runs_wizard(tmp_path: Path) -> None:
         BenchRuntime(bench).start(lambda _message: None)
     wizard.assert_called_once()
     rebuild.assert_not_called()
-
-
-@pytest.mark.parametrize("database", ["mariadb", "postgres"])
-def test_database_startup_wait_times_out_without_starting_work(tmp_path: Path, database: str) -> None:
-    from pilot.core.bench.runtime import BenchRuntime
-
-    bench = make_bench(tmp_path)
-    bench.config.production.enabled = True
-    bench.config.db_type = database
-    manager = "PostgresManager" if database == "postgres" else "MariaDBManager"
-    with patch(f"pilot.managers.database.{manager}") as manager_class:
-        manager_class.return_value.config.existing = False
-        manager_class.return_value.is_reachable.return_value = False
-        with pytest.raises(BenchError, match="database did not become ready"):
-            BenchRuntime(bench).wait_for_database(timeout_seconds=0)
-
-
-def test_database_startup_wait_skips_a_development_bench(tmp_path: Path) -> None:
-    from pilot.core.bench.runtime import BenchRuntime
-
-    bench = make_bench(tmp_path)
-    with patch("pilot.managers.database.MariaDBManager") as manager_class:
-        BenchRuntime(bench).wait_for_database(timeout_seconds=0)
-    manager_class.assert_not_called()
 
 
 def test_start_dev_initialized_stops_then_starts(tmp_path: Path) -> None:

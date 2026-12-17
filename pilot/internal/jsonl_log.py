@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from pilot.internal.private_files import PrivateFile
 
@@ -49,17 +50,55 @@ class JsonLines:
             if remainder.strip():
                 yield remainder
 
+    def find_offset(self, is_before: Callable[[dict], bool]) -> int:
+        """The start of the first line whose record is not before a point, by binary search, so a
+        reader of a time-ordered file can skip old lines without reading them. Lines that do not
+        parse are passed over to the next record."""
+        with self.path.open("rb") as handle:
+            low, high = 0, handle.seek(0, 2)
+            while high - low > self.block_size:
+                middle = (low + high) // 2
+                handle.seek(middle)
+                handle.readline()
+                record = self.read_next_record(handle, high)
+                if record is not None and is_before(record):
+                    low = middle
+                else:
+                    high = middle
+            handle.seek(low)
+            if low:
+                handle.readline()
+            start = handle.tell()
+            for line in handle:
+                record = self.parse(line)
+                if record is not None and not is_before(record):
+                    return start
+                start += len(line)
+            return start
+
+    def read_next_record(self, handle: BinaryIO, end: int) -> dict | None:
+        """The next record that parses before `end`, or None."""
+        while handle.tell() < end:
+            if (record := self.parse(handle.readline())) is not None:
+                return record
+        return None
+
     def read_tail_text(self, min_lines: int) -> str:
         """The end of the file as text, at least min_lines lines long when the file has them."""
-        size = self.path.stat().st_size
-        read_size = min(self.block_size, size)
         with self.path.open("rb") as handle:
-            while True:
-                handle.seek(size - read_size)
-                chunk = handle.read(read_size)
-                if read_size >= size or chunk.count(b"\n") >= min_lines:
-                    return chunk.decode(errors="replace")
-                read_size = min(read_size * 2, size)
+            return self.read_tail_text_from(handle, min_lines, self.block_size)
+
+    @staticmethod
+    def read_tail_text_from(handle: BinaryIO, min_lines: int, block_size: int = 65536) -> str:
+        """The end of an open binary file as text, at least min_lines lines long when it has them."""
+        size = handle.seek(0, 2)
+        read_size = min(block_size, size)
+        while True:
+            handle.seek(size - read_size)
+            chunk = handle.read(read_size)
+            if read_size >= size or chunk.count(b"\n") >= min_lines:
+                return chunk.decode(errors="replace")
+            read_size = min(read_size * 2, size)
 
     @staticmethod
     def parse(line: bytes | str) -> dict | None:

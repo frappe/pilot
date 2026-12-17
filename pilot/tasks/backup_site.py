@@ -40,7 +40,7 @@ class BackupSiteTask(Task):
             self.with_files = options["with_files"]
         self.backup()
 
-    @step("backup", lambda self: f"Backup site {self.site}")
+    @step("backup", "Back up site", icon="lucide-database")
     def backup(self) -> None:
         """Take, upload and prune a backup, and record it."""
         try:
@@ -50,6 +50,8 @@ class BackupSiteTask(Task):
             self.record(status="failed", timestamp="", files={}, offsite=False, pruned=[])
             self.notify_if_failing()
             sys.exit(getattr(error, "returncode", None) or 1)
+        if offsite and self.with_files:
+            self.record_files_index(timestamp)
         pruned = self.prune()
         self.record(status="success", timestamp=timestamp, files=files, offsite=offsite, pruned=pruned)
 
@@ -78,7 +80,7 @@ class BackupSiteTask(Task):
             return False
         return self.upload_to_s3(timestamp, backup_files)
 
-    @step("backup_upload", "Uploading backup to S3")
+    @step("backup_upload", "Uploading backup to S3", icon="lucide-database")
     def upload_to_s3(self, timestamp: str, backup_files: list[Path]) -> bool:
         """Upload the backup to S3; return whether that worked."""
         try:
@@ -90,7 +92,17 @@ class BackupSiteTask(Task):
             print(f"Something seems wrong with s3 integration currently skipping remote upload: {e!s}")
             return False
 
-    @step("retention", "Applying backup retention")
+    @step("backup_files_index", "Recording backup file index", icon="lucide-list")
+    def record_files_index(self, timestamp: str) -> None:
+        """Store the site's File index with the offsite run; a failure here must not fail the backup."""
+        try:
+            index = self.site_record.backups.get_files_index()
+            offsite_backup = OffsiteBackup.from_config(self.bench.config.s3, self.bench_root)
+            offsite_backup.set_files_index(self.site, timestamp, index)
+        except Exception as e:
+            print(f"Backup file index skipped due to error: {e!s}")
+
+    @step("retention", "Applying backup retention", icon="lucide-trash-2")
     def prune(self) -> list[str]:
         """Retention runs after every backup; a failure here must not fail the backup."""
         try:

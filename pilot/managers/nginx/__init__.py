@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import os
 import pwd
 import re
 import sys
@@ -23,6 +24,7 @@ from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.nginx.waf_render import ModSecurityRenderer
 from pilot.managers.packages import get_package_manager
 from pilot.managers.platform import HostPlatform, Privileges, SystemService
+from pilot.managers.python_assets import previous_bundles_root
 from pilot.managers.sudoers import has_passwordless_sudo_for, install_sudoers_grant, stage_and_copy
 from pilot.managers.waf import WafManager
 
@@ -33,6 +35,8 @@ if TYPE_CHECKING:
 
 _TEMPLATES = Path(__file__).parent / "templates"
 ADMIN_CLIENT_MAX_BODY_SIZE = "1024m"
+# Seconds nginx waits for an upstream to answer; site requests wait longer when gunicorn does.
+PROXY_READ_TIMEOUT = 120
 _ERROR_PAGE_TEMPLATE = Template.from_path(_TEMPLATES / "error_page.html.template")
 
 
@@ -112,12 +116,20 @@ class NginxConfigRenderer:
     bench_template = Template.from_path(_TEMPLATES / "bench.conf.template")
     server_template = Template.from_path(_TEMPLATES / "server.conf.template")
     recovery_template = Template.from_path(_TEMPLATES / "recovery.conf.template")
+    gzip_template = Template.from_path(_TEMPLATES / "gzip.conf.template")
     embed_template = Template.from_path(_TEMPLATES / "embed.conf.template")
+    asset_locations_template = Template.from_path(_TEMPLATES / "asset_locations.conf.template")
+    asset_snapshot_rule_template = Template.from_path(_TEMPLATES / "asset_snapshot_rule.conf.template")
     cors_paths = ("/api/v1/health", "/api/v1/bootstrap", "/api/v1/setup/actions/finish")
 
     def __init__(self, bench: "Bench") -> None:
         self.bench = bench
         self._proxy_servers_cache: list[str] | None = None
+
+    @property
+    def web_read_timeout(self) -> int:
+        """Seconds nginx waits for a web worker: no less than the worker's own timeout."""
+        return max(self.bench.config.gunicorn.timeout, PROXY_READ_TIMEOUT)
 
     def generate_bench_config(self, sites: list[tuple["SiteConfig", list[str]]], admin_ssl: bool) -> str:
         """Render the per-bench config from each site's serviceable TLS domains."""
@@ -164,6 +176,7 @@ class NginxConfigRenderer:
             pending=False,
             redirect=f"{scheme}://{mapping.target}" if mapping.redirect else "",
             proxy_pass=f"http://127.0.0.1:{admin.internal_port}",
+            read_timeout=PROXY_READ_TIMEOUT,
             site="",
         )
 
@@ -187,6 +200,7 @@ class NginxConfigRenderer:
             pending=False,
             redirect=f"{scheme}://{target}" if mapping.redirect else "",
             proxy_pass=f"http://bench-{self.bench.config.name}",
+            read_timeout=self.web_read_timeout,
             site=site.name,
             public_root=f"{self.bench.path}/sites/{site.name}/public",
         )
@@ -200,6 +214,44 @@ class NginxConfigRenderer:
             error_dir=error_dir,
             error_codes=list(ERROR_PAGES),
             cloudflare_networks=CLOUDFLARE_NETWORKS if self.bench.config.proxy.cloudflare else (),
+        )
+
+    def get_asset_locations(self) -> list[tuple[str, Path, Path]]:
+        """The URL prefix, the real folder and the prefix nginx does not check, for each app's public
+        folder and for each link directly in it. A link that leaves its app gets no entry, so nginx
+        does not serve it."""
+        bench_root = Path(os.path.realpath(self.bench.path))
+        locations = []
+        for app in self.bench.apps():
+            app_root = Path(os.path.realpath(app.path))
+            public = app_root / app.module_name / "public"
+            if not public.is_dir():
+                continue
+            unchecked = bench_root if app_root.is_relative_to(bench_root) else app_root
+            url = f"/assets/{app.module_name}/"
+            locations.append((url, public, unchecked))
+            for link in sorted(entry for entry in public.iterdir() if entry.is_symlink()):
+                target = Path(os.path.realpath(link))
+                if target.is_dir() and target.is_relative_to(app_root):
+                    locations.append((f"{url}{link.name}/", target, unchecked))
+        return locations
+
+    @property
+    def is_refusing_symlinks(self) -> bool:
+        """Only a sandboxed workload gains from a link in sites/: one without the sandbox already reads
+        everything the bench user can. So a bench without it keeps links, such as a storage folder."""
+        return self.bench.is_workload_sandboxed
+
+    @property
+    def asset_snapshot_rule(self) -> str:
+        """Serve a protected URL before nginx opens its live file."""
+        return self.asset_snapshot_rule_template.render(building_root=previous_bundles_root(self.bench) / "building")
+
+    def render_asset_locations(self) -> str:
+        return self.asset_locations_template.render(
+            locations=self.get_asset_locations(),
+            snapshot_rule=self.asset_snapshot_rule,
+            refuse_symlinks=self.is_refusing_symlinks,
         )
 
     def get_proxy_servers(self) -> list[str]:
@@ -317,6 +369,7 @@ class NginxConfigRenderer:
         return {
             "upstream_name": config.name,
             "upstream_server": GunicornManager(self.bench).upstream_server,
+            "web_read_timeout": self.web_read_timeout,
             "http_port": nginx.http_port,
             "https_port": nginx.https_port,
             "client_max_body_size": nginx.client_max_body_size,
@@ -330,21 +383,31 @@ class NginxConfigRenderer:
                 f"http://realtime-{config.name}" if socket else f"http://127.0.0.1:{self.bench.realtime_port}"
             ),
             "sites_root": f"{self.bench.path}/sites",
+            "bench_root": str(self.bench.path),
+            "refuse_symlinks": self.is_refusing_symlinks,
+            "asset_locations": self.render_asset_locations(),
+            "asset_snapshot_rule": self.asset_snapshot_rule,
+            "previous_bundles_root": previous_bundles_root(self.bench),
             "logs_path": str(self.bench.logs_path),
             "acme_root": config.letsencrypt.webroot_path,
             "error_dir": error_dir,
             "startup_recovery": self.recovery_template.render(error_dir=error_dir),
+            "gzip_settings": self.gzip_template.render(),
             "error_codes": list(ERROR_PAGES),
             "proxy_servers": self.get_proxy_servers(),
             "cloudflare_networks": CLOUDFLARE_NETWORKS if config.proxy.cloudflare else (),
             "proxy_gate_variable": "$bench_" + re.sub(r"[^a-zA-Z0-9_]", "_", config.name) + "_from_proxy",
-            "proxy_gate_enabled": any(vhost.trusted_proxy for vhost in vhosts),
+            # A serving alias trusts the edge scheme only from a known proxy, so it needs the gate too.
+            "proxy_gate_enabled": any(vhost.trusted_proxy for vhost in vhosts)
+            or bool(aliases and self.get_proxy_servers()),
             "firewall": config.firewall,
             "waf_active": self._is_waf_active(),
             "waf_rules_file": self.bench.config_path / "modsecurity" / "main.conf",
             "cors_paths": self.cors_paths,
             "admin_static": _admin_static_dir(),
-            "site_embed": self.embed_template.render(admin_static=_admin_static_dir()),
+            "site_embed": self.embed_template.render(
+                admin_static=_admin_static_dir(), admin_port=config.admin.internal_port
+            ),
             "vhosts": vhosts,
             "aliases": aliases or [],
         }
@@ -467,6 +530,34 @@ class NginxManager:
         print("Updating nginx configuration...")
         sys.stdout.flush()
         self.apply_config()
+
+    def prepare_asset_fallback(self) -> None:
+        """Load the fallback before touching assets, including on benches with a config written but not reloaded."""
+        if not self.bench.config.production.enabled or not self.is_installed():
+            return
+        current = self.include_path.read_text() if self.include_path.is_file() else ""
+        if "location /assets {" not in current:
+            return
+        receipt = self.include_path.with_name(".previous-bundles-priority-loaded")
+        if (
+            receipt.is_file()
+            and "location @previous_bundles" in current
+            and self._renderer.render_asset_locations() in current
+        ):
+            return
+        self.apply_config()
+        receipt.touch()
+
+    def reload_for_asset_change(self) -> None:
+        """Write the config again when an app's assets are not in it, such as after an install or an update,
+        or when the sandbox was turned on or off since nginx last got it. Asset locations are only in site
+        blocks, so a config without them has nothing to update."""
+        current = self.include_path.read_text() if self.include_path.is_file() else ""
+        if "location /assets {" not in current:
+            return
+        is_stale = self._renderer.render_asset_locations() not in current
+        if is_stale or ("disable_symlinks" in current) != self._renderer.is_refusing_symlinks:
+            self.reload_for_site_change()
 
     def _write_error_pages(self, nginx_dir: Path) -> None:
         """Write the error pages."""

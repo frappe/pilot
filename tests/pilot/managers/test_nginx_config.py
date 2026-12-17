@@ -26,10 +26,20 @@ _BASE_DATA: dict = {
 }
 
 _BASE_SITE = SiteConfig(name="site1.example.com", apps=["frappe"])
+# A systemd bench with no `sandbox` setting runs in the sandbox.
+_SANDBOXED_DATA: dict = {**_BASE_DATA, "production": {"enabled": True, "process_manager": "systemd"}}
 
 
 def _make_bench(tmp_path: Path, data: dict) -> Bench:
     return Bench(BenchConfig._from_dict(data), tmp_path)
+
+
+def _write_web_unit(bench: Bench, is_sandboxed: bool = True) -> None:
+    """The web unit systemd runs; nginx reads from it whether the workload is sandboxed."""
+    services = bench.config_path / "services"
+    services.mkdir(parents=True, exist_ok=True)
+    sandbox = "PrivateUsers=yes\n" if is_sandboxed else ""
+    (services / f"{bench.config.name}-web.service").write_text(f"[Service]\nExecStart=gunicorn\n{sandbox}")
 
 
 def _renderer(tmp_path: Path, data: dict | None = None, proxy_servers: list[str] | None = None):
@@ -114,6 +124,15 @@ def test_proxy_headers_and_error_pages_present(tmp_path: Path) -> None:
     assert "X-Forwarded-Proto" in config
     assert "error_page 404 /_errors/404.html;" in config
     assert "location ^~ /_errors/ {" in config
+
+
+def test_site_vhost_compresses_json_and_assets(tmp_path: Path) -> None:
+    config = _site_config(tmp_path, _BASE_SITE)
+    site_server = next(block for block in config.split("server {") if "location @previous_bundles" in block)
+
+    assert "gzip on;" in site_server
+    assert "gzip_proxied any;" in site_server
+    assert "gzip_types application/javascript text/javascript text/css application/json image/svg+xml;" in site_server
 
 
 def test_socketio_proxies_to_socketio_port(tmp_path: Path) -> None:
@@ -355,7 +374,7 @@ def test_admin_proxy_port_under_systemd(tmp_path: Path) -> None:
 
 
 def test_admin_proxy_port_under_supervisor(tmp_path: Path) -> None:
-    """Supervisor runs the same admin gunicorn config, bound to the internal port."""
+    """Under supervisor the Admin also serves on the internal port."""
     data = copy.deepcopy(_ADMIN_DATA)
     data["production"]["process_manager"] = "supervisor"
     config = _renderer(tmp_path, data).generate_bench_config([], admin_ssl=False)
@@ -440,6 +459,20 @@ def test_admin_vhost_offloads_editor_dashboard_and_in_app_embed_assets(tmp_path:
     # Assets + API JSON compressed on the wire (nginx's default gzip_types is html-only).
     assert "gzip on;" in config
     assert "application/javascript text/javascript text/css application/json" in config
+
+
+def test_site_vhost_proxies_only_the_site_editor_and_its_sign_in_to_the_admin(tmp_path: Path) -> None:
+    config = _site_config(tmp_path, _BASE_SITE)
+    start = config.index("location ~ ^/_pilot/(login|")
+    block = config[start : config.index("}", start)]
+
+    assert "location ^~ /_pilot/editor-assets/ {" in config
+    assert "location ^~ /_pilot/assets/ {" in config
+    assert "(login|editor/site/[^/]+|api/v1/(bootstrap|health|auth/session|sites/[^/]+/editor/.+))$" in block
+    assert "rewrite ^/_pilot(/.*)$ $1 break;" in block
+    assert "proxy_pass         http://127.0.0.1:" in block
+    assert 'proxy_set_header   Cookie             "sid=$cookie_pilot_sid";' in block
+    assert "proxy_set_header   X-Forwarded-Prefix /_pilot;" in block
 
 
 def test_in_app_embed_bundle_revalidates_instead_of_immutable(tmp_path: Path) -> None:
@@ -834,10 +867,11 @@ def _cloud_config(
     central_enabled: bool = True,
     hostname_mappings: dict[str, str] | None = None,
     redirect: bool = True,
+    proxy_servers: list[str] | None = None,
 ) -> str:
     data = copy.deepcopy(_BASE_DATA)
     data["admin"] = {"domain": "admin.example.com"}
-    renderer = _renderer(tmp_path, data)
+    renderer = _renderer(tmp_path, data, proxy_servers)
     # Central settings are host-shared.
     central = renderer.bench.config.central
     central.enabled = central_enabled
@@ -953,9 +987,14 @@ def test_a_serving_alias_serves_static_files(tmp_path: Path) -> None:
         [(_PLACEHOLDER_SITE, False)],
         hostname_mappings={_SITE_GLOB: _PLACEHOLDER_SITE.name},
         redirect=False,
+        proxy_servers=["203.0.113.10"],
     )
 
     alias_block = _alias_block(config)
+    # The edge terminates TLS, so the site must see its scheme, not the alias's plain HTTP.
+    assert "if ($bench_test_bench_from_proxy = 1) { set $pilot_scheme $http_x_forwarded_proto; }" in alias_block
+    assert "X-Forwarded-Proto  $scheme" not in alias_block
+    assert "Origin $pilot_scheme://$http_host;" in alias_block
     assert f"root {tmp_path}/sites;" in alias_block
     assert "location /assets" in alias_block
     assert "location /socket.io" in alias_block
@@ -963,6 +1002,20 @@ def test_a_serving_alias_serves_static_files(tmp_path: Path) -> None:
     assert "location ^~ /_pilot/embed/cloud-settings/esm/chunks/ {" in alias_block
     assert f"root {tmp_path}/sites/{_PLACEHOLDER_SITE.name}/public;" in alias_block
     assert "return 301" not in alias_block
+
+
+def test_a_serving_alias_compresses_json_and_assets(tmp_path: Path) -> None:
+    config = _cloud_config(
+        tmp_path,
+        [(_PLACEHOLDER_SITE, False)],
+        hostname_mappings={_SITE_GLOB: _PLACEHOLDER_SITE.name},
+        redirect=False,
+    )
+
+    alias_block = _alias_block(config)
+    assert "gzip on;" in alias_block
+    assert "gzip_proxied any;" in alias_block
+    assert "application/json" in alias_block
 
 
 def test_a_serving_alias_serves_public_files_of_any_extension(tmp_path: Path) -> None:
@@ -974,6 +1027,7 @@ def test_a_serving_alias_serves_public_files_of_any_extension(tmp_path: Path) ->
     )
 
     alias_block = _alias_block(config)
+    assert "$http_x_forwarded_proto" not in alias_block  # no known proxy to trust
     assert "location /files/ {" in alias_block
     assert "location ~* ^/files/" in alias_block
     assert 'add_header Content-Disposition "attachment";' in alias_block
@@ -1260,6 +1314,27 @@ def test_admin_takes_backup_uploads_of_at_least_one_gigabyte_while_sites_keep_th
 
     assert "client_max_body_size 1024m;" in admin
     assert "client_max_body_size 1024m;" not in config[: config.index("server_name admin.example.com;")]
+
+
+def test_site_requests_wait_as_long_as_the_web_worker_timeout(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path, _ADMIN_DATA)
+    renderer.bench.config.gunicorn.timeout = 600
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+    web = f"proxy_pass         http://bench-{renderer.bench.config.name};"
+    admin = f"proxy_pass         http://127.0.0.1:{renderer.bench.config.admin.internal_port};"
+
+    assert config.count(f"{web}\n        proxy_read_timeout 600;") == 2
+    assert f"{web}\n        proxy_read_timeout 120;" not in config
+    assert f"{admin}\n        proxy_read_timeout 120;" in config
+
+
+def test_a_short_web_worker_timeout_keeps_the_default_proxy_wait(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path)
+    renderer.bench.config.gunicorn.timeout = 30
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+
+    assert "proxy_read_timeout 120;" in config
+    assert "proxy_read_timeout 30;" not in config
 
 
 def test_a_larger_site_limit_also_applies_to_the_admin(tmp_path: Path) -> None:
@@ -1567,3 +1642,186 @@ def test_only_the_admin_is_kept_out_of_search_engines(tmp_path: Path) -> None:
     assert 'location = /robots.txt {\n        default_type text/plain;\n        return 200 "User-agent: *\\nDisallow: /\\n";' in admin_block
     assert "X-Robots-Tag" not in site_block
     assert "robots.txt" not in site_block
+
+
+def _location_bodies(config: str, opening: str) -> list[str]:
+    """The body of every `location` block whose first line starts with `opening`."""
+    bodies = []
+    start = config.find(opening)
+    while start != -1:
+        depth, end = 0, start
+        for end in range(config.index("{", start), len(config)):
+            depth += {"{": 1, "}": -1}.get(config[end], 0)
+            if depth == 0:
+                break
+        bodies.append(config[start:end])
+        start = config.find(opening, end)
+    return bodies
+
+
+def test_the_locations_that_read_sites_follow_no_symlinks_below_the_bench(tmp_path: Path) -> None:
+    """nginx runs as the bench user, so a link that a workload makes in sites/ could reach any of its files."""
+    renderer = _renderer(tmp_path, _SANDBOXED_DATA)
+    _write_web_unit(renderer.bench)
+    _app_folder(renderer)
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+    rule = f"disable_symlinks on from={renderer.bench.path};"
+
+    for opening in ("location /assets {", "location /files/ {", "location ~* ^/files/"):
+        bodies = _location_bodies(config, opening)
+        assert bodies, opening
+        assert all(rule in body for body in bodies), opening
+    app_assets = _location_bodies(config, "location ^~ /assets/")
+    assert app_assets
+    assert all("disable_symlinks on from=" in body for body in app_assets)
+
+
+def test_a_bench_without_the_sandbox_keeps_its_links(tmp_path: Path) -> None:
+    """Its workload already reads what the bench user can, so a link gives it nothing, and links such as a
+    storage folder under sites/<site>/public/files keep working."""
+    data = {**_BASE_DATA, "production": {"enabled": True, "process_manager": "systemd", "sandbox": False}}
+    renderer = _renderer(tmp_path, data)
+    _app_folder(renderer)
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+
+    assert _location_bodies(config, "location ^~ /assets/frappe/")
+    assert "disable_symlinks" not in config
+
+
+def test_a_bench_whose_units_fell_back_to_no_sandbox_keeps_its_links(tmp_path: Path) -> None:
+    """The host could not start a sandboxed unit, so systemd runs the workload without it."""
+    renderer = _renderer(tmp_path, _SANDBOXED_DATA)
+    _write_web_unit(renderer.bench, is_sandboxed=False)
+
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+
+    assert "disable_symlinks" not in config
+
+
+def test_acme_and_the_embed_still_follow_symlinks(tmp_path: Path) -> None:
+    """Their folders are outside the bench, so a workload cannot plant a link there. A server-wide rule would
+    check the whole path from /, and a webroot behind a link would fail certificate renewal."""
+    renderer = _renderer(tmp_path, _SANDBOXED_DATA)
+    _write_web_unit(renderer.bench)
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+
+    assert "disable_symlinks" in config
+    assert "\n    disable_symlinks" not in config
+    for opening in ("location /.well-known/acme-challenge/ {", "location ^~ /_pilot/embed/"):
+        bodies = _location_bodies(config, opening)
+        assert bodies, opening
+        assert not any("disable_symlinks" in body for body in bodies), opening
+
+
+def _app_folder(renderer, name: str = "frappe") -> Path:
+    public = renderer.bench.path / "apps" / name / name / "public"
+    public.mkdir(parents=True)
+    (public.parent.parent / ".git").mkdir()
+    return public.parent.parent
+
+
+def test_app_assets_are_served_from_their_real_folders(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path)
+    app = _app_folder(renderer)
+    (app / "node_modules").mkdir()
+    (app / "frappe" / "public" / "node_modules").symlink_to(app / "node_modules")
+    bench_root = renderer.bench.path.resolve()
+
+    assert renderer.get_asset_locations() == [
+        ("/assets/frappe/", bench_root / "apps/frappe/frappe/public", bench_root),
+        ("/assets/frappe/node_modules/", bench_root / "apps/frappe/node_modules", bench_root),
+    ]
+    config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+    assert f"location ^~ /assets/frappe/ {{\n        alias {bench_root}/apps/frappe/frappe/public/;" in config
+
+
+def test_a_link_that_leaves_its_app_is_not_served(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path)
+    app = _app_folder(renderer)
+    (tmp_path / "secrets").mkdir()
+    (app / "frappe" / "public" / "leak").symlink_to(tmp_path / "secrets")
+    (app / "frappe" / "public" / "file-leak").symlink_to(renderer.bench.path / "bench.toml")
+
+    assert [url for url, _, _ in renderer.get_asset_locations()] == ["/assets/frappe/"]
+
+
+@pytest.mark.parametrize("was_sandboxed, reloads", [(True, 0), (False, 1)])
+def test_nginx_reloads_when_the_sandbox_was_turned_on_or_off(
+    tmp_path: Path, was_sandboxed: bool, reloads: int
+) -> None:
+    """Assets unchanged, but the units were sandboxed or not since nginx last got its config."""
+    manager = NginxManager(_make_bench(tmp_path, _SANDBOXED_DATA))
+    _app_folder(manager._renderer)
+    _write_web_unit(manager.bench, was_sandboxed)
+    manager.include_path.parent.mkdir(parents=True)
+    manager.include_path.write_text(manager._renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False))
+    _write_web_unit(manager.bench)
+
+    with patch.object(NginxManager, "reload_for_site_change") as reload:
+        manager.reload_for_asset_change()
+
+    assert reload.call_count == reloads
+
+
+def test_nginx_does_not_reload_for_a_bench_without_sites(tmp_path: Path) -> None:
+    """Asset locations are only in site blocks, so a config without sites never lists them."""
+    manager = NginxManager(_make_bench(tmp_path, _SANDBOXED_DATA))
+    _app_folder(manager._renderer)
+    _write_web_unit(manager.bench)
+    manager.include_path.parent.mkdir(parents=True)
+    manager.include_path.write_text(manager._renderer.generate_bench_config([], admin_ssl=False))
+
+    with patch.object(NginxManager, "reload_for_site_change") as reload:
+        manager.reload_for_asset_change()
+
+    reload.assert_not_called()
+
+
+@pytest.mark.parametrize("is_current, reloads", [(True, 0), (False, 1)])
+def test_nginx_reloads_only_when_an_apps_assets_are_missing(tmp_path: Path, is_current: bool, reloads: int) -> None:
+    manager = NginxManager(_make_bench(tmp_path, _BASE_DATA))
+    _app_folder(manager._renderer)
+    manager.include_path.parent.mkdir(parents=True)
+    current = manager._renderer.render_asset_locations() if is_current else ""
+    manager.include_path.write_text(f"{current}    location /assets {{")
+
+    with patch.object(NginxManager, "reload_for_site_change") as reload:
+        manager.reload_for_asset_change()
+
+    assert reload.call_count == reloads
+
+
+def test_nginx_loads_the_first_asset_fallback_even_if_the_config_was_already_written(tmp_path: Path) -> None:
+    manager = NginxManager(_make_bench(tmp_path, _SANDBOXED_DATA))
+    _app_folder(manager._renderer)
+    manager.include_path.parent.mkdir(parents=True)
+    manager.include_path.write_text(
+        manager._renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
+    )
+
+    with (
+        patch.object(manager, "is_installed", return_value=True),
+        patch.object(manager, "apply_config") as apply,
+    ):
+        manager.prepare_asset_fallback()
+        manager.prepare_asset_fallback()
+
+    apply.assert_called_once()
+
+
+def test_nginx_skips_asset_reload_for_an_admin_only_vhost(tmp_path: Path) -> None:
+    manager = NginxManager(_make_bench(tmp_path, _SANDBOXED_DATA))
+    _app_folder(manager._renderer)
+    manager.include_path.parent.mkdir(parents=True)
+    manager.include_path.write_text("server { location /assets/ { proxy_pass http://localhost; } }")
+
+    with (
+        patch.object(manager, "is_installed", return_value=True),
+        patch.object(manager, "apply_config") as apply,
+        patch.object(manager, "reload_for_site_change") as reload,
+    ):
+        manager.prepare_asset_fallback()
+        manager.reload_for_asset_change()
+
+    apply.assert_not_called()
+    reload.assert_not_called()

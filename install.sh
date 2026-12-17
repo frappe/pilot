@@ -149,6 +149,28 @@ pkg_install() {
     esac
 }
 
+disable_man_db_auto_update() {
+    [ -n "$CI_MODE" ] || return 0
+    case "$DISTRO" in
+        debian|ubuntu) ;;
+        *) return 0 ;;
+    esac
+    # Debian/Ubuntu's man-db dpkg trigger checks this sentinel file; removing it
+    # skips manual-page indexing on every subsequent apt-get install. It only
+    # saves time, so a failure warns and the install goes on.
+    run_sudo rm -f /var/lib/man-db/auto-update || warn_man_db_skipped
+    if command -v debconf-set-selections >/dev/null 2>&1; then
+        tmp="$(mktemp)"
+        printf '%s\n' 'man-db man-db/auto-update boolean false' > "$tmp"
+        run_sudo debconf-set-selections "$tmp" || warn_man_db_skipped
+        rm -f "$tmp"
+    fi
+}
+
+warn_man_db_skipped() {
+    echo "Warning: could not turn off man-db indexing; apt installs may be slower." >&2
+}
+
 pkg_installed() {
     case "$DISTRO" in
         macos)  brew list --versions "$1" >/dev/null 2>&1 ;;
@@ -229,6 +251,7 @@ ensure_homebrew() {
 # Bare images ship almost nothing: the tools this script and Pilot both need
 # before first use, plus the build deps for the admin venv and frappe wheels,
 # and shared libraries for Frappe v16+ headless Chromium PDF generator.
+# Fonts give PDFs metric-compatible Arial and Times and most non-Latin scripts.
 # cron runs scheduled backups; Frappe's restore runs `file` to tell a gzipped dump apart.
 bootstrap_packages() {
     case "$DISTRO" in
@@ -240,28 +263,30 @@ bootstrap_packages() {
             else
                 # Headless browsers for E2E; backend CI jobs bring their own or none.
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep \
-                    libnss3 libatk1.0-0 libatk-bridge2.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
+                    libnss3 libatk1.0-0 libatk-bridge2.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libxkbcommon0 \
+                    fontconfig fonts-liberation fonts-noto-core
             fi ;;
         ubuntu)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep
             else
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep \
-                    libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64
+                    libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libxkbcommon0 \
+                    fontconfig fonts-liberation fonts-noto-core
             fi ;;
         fedora)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo shadow-utils python3 python3-devel gcc gcc-c++ make tzdata cronie file ripgrep
             else
                 printf '%s\n' git curl bash sudo shadow-utils python3 python3-devel gcc gcc-c++ make tzdata cronie file ripgrep \
-                    nss atk at-spi2-atk libXcomposite libXdamage libXfixes libXrandr mesa-libgbm alsa-lib
+                    nss atk at-spi2-atk libXcomposite libXdamage libXfixes libXrandr mesa-libgbm alsa-lib libxkbcommon
             fi ;;
         arch)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo python base-devel tzdata cronie file ripgrep
             else
                 printf '%s\n' git curl bash sudo python base-devel tzdata cronie file ripgrep \
-                    nss atk at-spi2-atk libxcomposite libxdamage libxfixes libxrandr mesa alsa-lib
+                    nss atk at-spi2-atk libxcomposite libxdamage libxfixes libxrandr mesa alsa-lib libxkbcommon
             fi ;;
     esac
 }
@@ -355,8 +380,8 @@ install_node() {
         if [ "$NODE_VERSION" -ge 24 ] 2>/dev/null; then
             return 0
         fi
-        echo "❌ Error: Pilot needs Node.js 24 or later, but found $(node -v)."
-        echo "Please install Node.js 24 or later and retry."
+        echo "❌ Error: Pilot needs Node.js 24 or later, but found $(node -v) at $(command -v node)."
+        echo "Install Node.js 24 or later, or put it first on PATH, and retry."
         exit 1
     fi
     # An unknown distro only gets Node when apt is there to install it.
@@ -406,7 +431,11 @@ install_system_packages() {
     # useradd). A non-root install may skip it only when the complete host stack
     # is already present, such as the second pass after root provisioning.
     if ! is_root; then
-        system_packages_present && return 0
+        if system_packages_present; then
+            # Node is present, so this only rejects one older than 24.
+            install_node
+            return 0
+        fi
         if ! command -v sudo >/dev/null 2>&1; then
             echo "sudo is not installed and you are not root, so base packages cannot"
             echo "be installed. Re-run this installer as root first, then as the bench user:"
@@ -416,6 +445,7 @@ install_system_packages() {
         fi
     fi
     echo "$DISTRO detected — installing base dependencies..."
+    disable_man_db_auto_update
     new_services=$(services_to_disable)
     ensure_curl
     add_distro_repos
@@ -577,6 +607,67 @@ EOF
     chmod 644 /etc/logrotate.d/pilot
 }
 
+# The distro mariadbd AppArmor profile (Ubuntu 26.04) denies ~/pilot; it includes
+# local/mariadbd, where this keeps one block per bench user. An empty profile
+# (MariaDB's own repo) or no AppArmor skips it.
+install_mariadb_apparmor_override() {
+    home="$(bench_home "$1")"
+    apparmor_dir="${APPARMOR_DIR:-/etc/apparmor.d}"
+    profile="$apparmor_dir/mariadbd"
+    [ -n "$home" ] && [ -f "$profile" ] || return 0
+    grep -q '^[[:space:]]*profile[[:space:]]' "$profile" || return 0
+    echo "Allowing mariadbd to use Pilot's MariaDB directories for '$1'..."
+    override="$apparmor_dir/local/mariadbd"
+    begin="# BEGIN Pilot for '$1'"
+    end="# END Pilot for '$1'"
+    mkdir -p "$apparmor_dir/local"
+    touch "$override"
+    {
+        awk -v begin="$begin" -v end="$end" '$0 == begin { skip = 1 } !skip { print } $0 == end { skip = 0 }' "$override"
+        cat <<EOF
+$begin
+owner $home/pilot/databases/ r,
+owner $home/pilot/databases/mariadb/ r,
+owner $home/pilot/databases/mariadb/** rwk,
+owner $home/pilot/system/logs/ r,
+owner $home/pilot/system/logs/** rw,
+$end
+EOF
+    } > "$override.pilot"
+    mv "$override.pilot" "$override"
+    chmod 644 "$override"
+    if command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -r "$profile"
+    fi
+}
+
+# Ubuntu 24.04+ blocks unprivileged user namespaces through AppArmor, so systemd
+# cannot start a sandboxed workload unit (PrivateUsers=) and Pilot falls back to
+# no sandbox. This profile lets systemd-executor, which sets up a unit's
+# namespaces before it starts the unit, create them.
+install_systemd_executor_userns_profile() {
+    apparmor_dir="${APPARMOR_DIR:-/etc/apparmor.d}"
+    executor="${SYSTEMD_EXECUTOR:-/usr/lib/systemd/systemd-executor}"
+    restrict="${USERNS_RESTRICT_SYSCTL:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}"
+    [ -d "$apparmor_dir" ] && [ -x "$executor" ] && [ "$(cat "$restrict" 2>/dev/null)" = 1 ] || return 0
+    echo "Allowing systemd to create the user namespaces of sandboxed bench units..."
+    cat > "$apparmor_dir/pilot-systemd-executor" <<EOF
+# Managed by Pilot install.sh: lets systemd start sandboxed (PrivateUsers=) units.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pilot-systemd-executor $executor flags=(unconfined) {
+  userns,
+
+  include if exists <local/pilot-systemd-executor>
+}
+EOF
+    chmod 644 "$apparmor_dir/pilot-systemd-executor"
+    if command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -r "$apparmor_dir/pilot-systemd-executor"
+    fi
+}
+
 # `command -v` returns the bare name for shell builtins like `test`, but a
 # sudoers Cmnd must be a fully-qualified path or visudo rejects the whole file.
 # Mirror the runtime's shutil.which by taking only an absolute PATH match.
@@ -637,14 +728,22 @@ mkdir -p "$dir"
 exec 9>"$dir/build-swap.lock"
 flock 9
 active() { grep -q "^$swapfile " /proc/swaps; }
-count=$(cat "$dir/build-swap.count" 2>/dev/null || echo 0)
-active || count=0
+# Running builds, counted per boot: the file is not in fstab, so a reboot ends them all.
+boot=$(cat /proc/sys/kernel/random/boot_id)
+{ read -r saved_boot count < "$dir/build-swap.count"; } 2>/dev/null || true
+[ "${saved_boot:-}" = "$boot" ] || count=0
+count=${count:-0}
 case "${1:-}" in
 on)
-    echo $((count + 1)) > "$dir/build-swap.count"
-    [ "$count" -eq 0 ] || exit 0
-    [ "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)" -eq 0 ] || exit 0
-    if [ "$(df -Pm "$dir" | awk 'NR == 2 {print $4}')" -lt $((size_mb + 1024)) ]; then
+    echo "$boot $((count + 1))" > "$dir/build-swap.count"
+    # A failed `on` gets no `off` from its build, so it must not stay counted.
+    trap '[ $? -eq 0 ] || echo "$boot $count" > "$dir/build-swap.count"' EXIT
+    ! active || exit 0
+    # A host's own small swap is mostly in use by its services; a large build needs more.
+    [ "$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)" -lt $((size_mb * 1024)) ] || exit 0
+    free_disk_mb=$(df -Pm "$dir" | awk 'NR == 2 {print $4}')
+    if [ $((free_disk_mb - 1024)) -lt "$size_mb" ]; then size_mb=$((free_disk_mb - 1024)); fi
+    if [ "$size_mb" -lt 512 ]; then
         echo "Not enough free disk for the build swap file." >&2
         exit 0
     fi
@@ -655,7 +754,7 @@ on)
     ;;
 off)
     if [ "$count" -gt 0 ]; then count=$((count - 1)); fi
-    echo "$count" > "$dir/build-swap.count"
+    echo "$boot $count" > "$dir/build-swap.count"
     if [ "$count" -eq 0 ] && active; then swapoff "$swapfile"; fi
     if [ "$count" -eq 0 ]; then rm -f "$swapfile"; fi
     ;;
@@ -709,6 +808,8 @@ prepare_host() {
     install_nginx_include "$BENCH_USER"
     set_nginx_worker_user "$BENCH_USER"
     install_logrotate "$BENCH_USER"
+    install_mariadb_apparmor_override "$BENCH_USER"
+    install_systemd_executor_userns_profile
     install_sudoers_grants "$BENCH_USER"
     install_build_swap_helper "$BENCH_USER"
 
@@ -745,12 +846,15 @@ require_linger() {
     exit 1
 }
 
-release_api_url() {
-    if [ -n "$PILOT_VERSION" ]; then
-        echo "https://api.github.com/repos/$GITHUB_SLUG/releases/tags/$PILOT_VERSION"
-    else
-        echo "https://api.github.com/repos/$GITHUB_SLUG/releases?per_page=1"
-    fi
+# The releases feed lists prereleases, newest first, and is not under the GitHub API rate limit.
+latest_release_tag() {
+    curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/$GITHUB_SLUG/releases.atom" \
+        | grep -o 'releases/tag/[^"]*' | sed -n '1s|.*/||p'
+}
+
+release_asset_url() {
+    tag="${PILOT_VERSION:-$(latest_release_tag)}"
+    [ -n "$tag" ] && echo "https://github.com/$GITHUB_SLUG/releases/download/$tag/pilot.tar.gz"
 }
 
 # The release tarball ships the compiled admin frontend and a VERSION file;
@@ -768,10 +872,9 @@ fetch_pilot() {
     fi
 
     echo "Fetching pilot ${PILOT_VERSION:-(latest release)}..."
-    asset_url=$(curl -fsSL --proto '=https' --tlsv1.2 "$(release_api_url)" \
-        | grep -o 'https://[^"]*/pilot\.tar\.gz' | head -n1)
+    asset_url=$(release_asset_url) || true
     if [ -z "$asset_url" ]; then
-        echo "Could not find a pilot.tar.gz release asset." >&2
+        echo "Could not find the latest Pilot release." >&2
         echo "Install a development checkout instead with: $INSTALL_URL --dev" >&2
         exit 1
     fi
@@ -904,7 +1007,7 @@ install_for_user() {
 }
 
 # ── run ───────────────────────────────────────────────────────────────────────
-require_supported_release
+require_supported_release /etc/os-release
 install_system_packages
 
 if is_root; then

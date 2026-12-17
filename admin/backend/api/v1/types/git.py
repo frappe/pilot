@@ -33,6 +33,7 @@ class GitRepository(TypedDict):
     description: str
     default_branch: str
     clone_url: str
+    owner_avatar_url: NotRequired[str]
 
 
 class GitConnectionAttempt(TypedDict):

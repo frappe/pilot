@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -168,14 +169,27 @@ class PerformanceSection:
 
 
 class Database(ABC):
+    placeholder = "%s"
+
     @abstractmethod
-    def execute(self, query: str, read_only: bool = True) -> QueryResult:
-        """Run the query and return its result."""
+    def execute(self, query: str, read_only: bool = True, *, params: Sequence = ()) -> QueryResult:
+        """Run the query and return its result. Values go in `params`, written as `placeholder`
+        in the query, so the driver escapes them; never format a value into the query text."""
 
     def quote_identifier(self, name: str) -> str:
         """ANSI double quoting, which PostgreSQL and SQLite both accept.
         MariaDB overrides it with backticks."""
         return '"{}"'.format(name.replace('"', ""))
+
+    @property
+    def has_driver(self) -> bool:
+        """Whether this Python can load the engine's client library."""
+        return True
+
+    @property
+    def connection_settings(self) -> dict:
+        """How to connect, for a query run by another interpreter."""
+        raise NotImplementedError(f"{type(self).__name__} needs no driver outside the standard library")
 
     @abstractmethod
     def get_tables(self) -> list[str]:

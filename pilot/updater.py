@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -9,6 +8,7 @@ import tempfile
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pilot
 from pilot.exceptions import BenchError
@@ -21,21 +21,21 @@ Progress = Callable[[str], None]
 
 
 def latest_release() -> dict | None:
-    """Newest release as {tag, asset_url, body}, or None. Uses the releases list (prereleases included)."""
+    """Newest release as {tag, asset_url}, or None. Reads the public releases feed, which lists
+    prereleases and is not under the GitHub API rate limit."""
     request = urllib.request.Request(
-        f"https://api.github.com/repos/{RELEASE_REPO}/releases?per_page=1",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "pilot"},
+        f"https://github.com/{RELEASE_REPO}/releases.atom", headers={"User-Agent": "pilot"}
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        releases = json.load(response)
-    if not releases:
+        feed = ElementTree.parse(response).getroot()
+    link = feed.find("atom:entry/atom:link[@rel='alternate']", {"atom": "http://www.w3.org/2005/Atom"})
+    if link is None:
         return None
-    release = releases[0]
-    asset_url = next(
-        (a.get("browser_download_url") for a in release.get("assets", []) if a.get("name") == _TARBALL_ASSET),
-        None,
-    )
-    return {"tag": release.get("tag_name"), "asset_url": asset_url, "body": release.get("body", "")}
+    tag = link.get("href", "").rsplit("/", 1)[-1]
+    return {
+        "tag": tag,
+        "asset_url": f"https://github.com/{RELEASE_REPO}/releases/download/{tag}/{_TARBALL_ASSET}",
+    }
 
 
 def update_available() -> tuple[bool, str | None]:
@@ -47,9 +47,7 @@ def update_available() -> tuple[bool, str | None]:
 
 
 def perform_upgrade(on_progress: Progress = lambda message: None) -> None:
-    """Update the Pilot code in place and restart the monitor. Restarting the admin service is
-    the caller's job."""
-    from pilot.core.server.monitoring_config import MonitorConfigurator
+    """Update the Pilot code in place. Restarting the Admins is the caller's job."""
     from pilot.internal.patch_runner import run_patches
 
     run_patches("pre_update", on_progress=on_progress)
@@ -58,8 +56,21 @@ def perform_upgrade(on_progress: Progress = lambda message: None) -> None:
     else:
         _upgrade_release(on_progress)
     run_patches("post_update", on_progress=on_progress)
-    # The monitor runs for the life of the host, so it keeps the old modules until restarted.
-    MonitorConfigurator().restart()
+
+
+def restart_admins_with_new_code() -> None:
+    """Restart every bench's Admin, as each runs Pilot's code and one of them runs the host monitor.
+    Try every bench, then fail naming those that did not restart."""
+    from pilot.core.server import Server
+
+    failed = []
+    for bench_path in Server().bench_paths:
+        try:
+            restart_admin_with_new_code(bench_path)
+        except subprocess.CalledProcessError:
+            failed.append(bench_path.name)
+    if failed:
+        raise BenchError(f"Could not restart the admin of: {', '.join(failed)}")
 
 
 def restart_admin_with_new_code(bench_path: Path) -> None:
@@ -67,18 +78,23 @@ def restart_admin_with_new_code(bench_path: Path) -> None:
     from pilot.core.server import Server
 
     env = {**os.environ, "PYTHONPATH": str(Server().root)}
-    subprocess.run([sys.executable, "-m", "pilot.updater", str(bench_path)], check=True, env=env)
+    # -P: PYTHONPATH finds Pilot, not the caller's working directory, which may be a bench's sites/.
+    subprocess.run([sys.executable, "-P", "-m", "pilot.updater", str(bench_path)], check=True, env=env)
 
 
 def restart_admin(bench_path: Path) -> None:
-    """Restart a managed admin service. `pilot start` must be restarted by the operator."""
+    """Restart a running managed admin service. A stopped one is left stopped, and `pilot start` must be
+    restarted by the operator."""
     from pilot.core.bench import Bench
     from pilot.managers.processes.base import ManagedProcessManager
     from pilot.managers.processes.local import ProcessManager
 
-    manager = ProcessManager.detect_running(Bench(bench_path))
+    manager = ProcessManager.detect_admin_manager(Bench(bench_path))
     if not isinstance(manager, ManagedProcessManager):
         print("`pilot start` runs the admin here. Restart it to run the new version.")
+        return
+    if not manager.is_admin_running():
+        print("The admin service is stopped. It runs the new version when it starts.")
         return
     print("Restarting admin service...")
     manager.restart_admin()

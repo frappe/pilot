@@ -5,10 +5,10 @@ import os
 import subprocess
 from pathlib import Path
 
+from pilot.exceptions import BenchError
 from pilot.internal.atomic_file import fsync_directory_files
 from pilot.internal.command import run_command
 from pilot.managers.environment import AdminEnvManager
-from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.platform import Privileges
 from pilot.managers.processes.base import (
     ManagedProcessManager,
@@ -17,8 +17,9 @@ from pilot.managers.processes.base import (
 )
 from pilot.managers.processes.definitions import ProcessState
 from pilot.managers.processes.local import ProcessDefinition
+from pilot.managers.processes.sandbox import PilotSandboxPaths
 from pilot.managers.processes.systemd_render import SystemdRenderer
-from pilot.managers.systemd_user import SystemdUserMixin
+from pilot.managers.systemd_user import SystemdUserMixin, get_sandbox_error
 
 # systemd's DefaultTimeoutStopSec: how long a unit without TimeoutStopSec may take to stop.
 
@@ -26,15 +27,10 @@ from pilot.managers.systemd_user import SystemdUserMixin
 class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
     """Manages bench processes via systemd --user (no sudo required)."""
 
-    # Until write_config compares them, assume both admin units changed.
     # Longer than systemd's 90-second start limit, so systemd reports a slow start first.
-    # Seconds of inactivity before the socket-activated admin stops. This outlives the
-    # window a host image builder keeps a machine running before it captures a memory
-    # snapshot, so the admin is still resident in the snapshot instead of cold on resume.
-    admin_idle_timeout = 600
-
     systemctl_timeout = 120
 
+    # Until write_config compares them, assume both admin units changed.
     admin_service_changed = True
     admin_socket_changed = True
     # Workload sockets write_config rewrote, which install_config must hand their ports to.
@@ -55,14 +51,15 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         AdminEnvManager(Server().root).ensure()
         self._ensure_redis_config()
         self._ensure_gunicorn_config()
-        GunicornManager(self.bench).generate_admin_config()
         self.systemd_conf_dir.mkdir(parents=True, exist_ok=True)
 
-        # Build first, so a broken app declaration leaves the current units in place.
+        # Build and probe first, so a broken app declaration or sandbox leaves the current units in place.
         defs = self._prod_process_definitions()
+        sandbox_properties = self.get_checked_sandbox_properties(defs)
+        self.record_flow_server_manager(defs)
 
         self._remove_units()
-        renderer = SystemdRenderer(self.bench.config.name, self.database_service)
+        renderer = SystemdRenderer(self.bench.config.name, self.database_service, sandbox_properties)
         workload_units = self._write_units(defs, renderer)
         (self.systemd_conf_dir / self._target_name()).write_text(renderer.render_target(workload_units))
         if self.bench.config.central.enabled:
@@ -75,6 +72,29 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         self.changed_sockets = tuple(
             name for name, text in sockets_after.items() if sockets_before.get(name) != text
         )
+
+    def record_flow_server_manager(self, defs: list[ProcessDefinition]) -> None:
+        """Frappe's flow server writes in common_site_config.json that a process manager runs it, and the
+        sandbox mounts that file read-only. So Pilot writes it before the units start, and Frappe skips it."""
+        from pilot.config.common_site_config import read_common_site_config, update_common_site_config
+
+        manager = next(
+            (pd.env["FLOW_SERVER_MANAGER"] for pd in defs if "FLOW_SERVER_MANAGER" in pd.env), None
+        )
+        if (
+            manager is None
+            or read_common_site_config(self.bench.sites_path).get("flow_server_manager") == manager
+        ):
+            return
+        with update_common_site_config(self.bench.sites_path) as config:
+            config["flow_server_manager"] = manager
+
+    @property
+    def is_sandboxed(self) -> bool:
+        """Whether the written web unit runs in the sandbox. `write_config` falls back to no sandbox on a
+        host that cannot start one, so the unit, not the setting, says how the workload runs."""
+        web_unit = self.systemd_conf_dir / self._unit_name("web")
+        return web_unit.is_file() and "\nPrivateUsers=yes\n" in web_unit.read_text()
 
     @property
     def database_service(self) -> str:
@@ -96,13 +116,16 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         workload_units: list[str] = []
         for pd in defs:
             if pd.name == "admin":
-                (self.systemd_conf_dir / self._unit_name("admin")).write_text(self._admin_service_text())
+                (self.systemd_conf_dir / self._unit_name("admin")).write_text(
+                    renderer.render_admin_service(pd, self._admin_socket_name())
+                )
                 (self.systemd_conf_dir / self._admin_socket_name()).write_text(
                     renderer.render_admin_socket(self.bench.config.admin.internal_port)
                 )
                 continue
             (self.systemd_conf_dir / self._unit_name(pd.name)).write_text(renderer.render(pd))
-            workload_units.append(self._unit_name(pd.name))
+            if not pd.starts_on_connect:
+                workload_units.append(self._unit_name(pd.name))
             if socket := renderer.get_socket_name(pd):
                 (self.systemd_conf_dir / socket).write_text(renderer.render_socket(pd))
                 workload_units.append(socket)
@@ -120,6 +143,57 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
                 str(self.bench.logs_path / "central-bootstrap.log"),
             )
         )
+
+    def get_checked_sandbox_properties(self, defs: list | None = None) -> list[str]:
+        """Sandbox directives for the workload units, once a trial unit shows this host can start them."""
+        production = self.bench.config.production
+        if not production.is_sandboxed:
+            return []
+        # The bench's siblings are its neighbours, wherever the benches directory is.
+        read_paths, write_paths = self.get_sandbox_paths()
+        # Folders an app declares in the bench: for every unit, or for one process.
+        declared = [*write_paths, *(path for pd in defs or [] for path in pd.write_paths)]
+        PilotSandboxPaths.create_entries(self.bench, declared)
+        properties = SystemdRenderer.get_sandbox_properties(
+            self.bench.path, self.bench.path.parent, read_paths, write_paths
+        )
+        if error := self.get_python_error() or get_sandbox_error(properties):
+            raise BenchError(
+                f"Bench '{self.bench.config.name}' cannot run sandboxed units here: {error}\n"
+                "Set sandbox = false under [production] to run the bench without it."
+            )
+        return properties
+
+    def get_python_error(self) -> str:
+        """Why the bench venv's Python cannot run beside the sandbox, or "". Outside the sandbox Pilot runs
+        that Python with -P, so a workload's sites/frappe/ cannot replace Frappe, and -P needs 3.11.
+        A new bench has no venv until setup builds it, and setup writes the units again then."""
+        if not self.bench.python.exists():
+            return ""
+        version = self.bench.python_version
+        if version >= (3, 11):
+            return ""
+        found = f"uses Python {'.'.join(map(str, version))}" if version else "has no known Python version"
+        return (
+            f"the bench venv {found}, and the sandbox needs 3.11 or later "
+            "(python -P keeps sites/ off sys.path outside the sandbox)."
+        )
+
+    def get_sandbox_paths(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Paths every workload unit gets back from the masked home.
+
+        Tier 1 is what Pilot needs and linked apps; tier 2 is what the active apps declare."""
+        read = PilotSandboxPaths(self.bench).read
+        write: list[str] = []
+        active = self.bench.processes.active_apps
+        for app in self.bench.apps():
+            if app.is_linked:
+                read.append(str(app.path.resolve()))
+            if app.module_name in active:
+                declared = app.processes.get_sandbox_paths()
+                read += declared.read
+                write += declared.write
+        return tuple(read), tuple(write)
 
     def _workload_socket_text(self) -> dict[str, str]:
         """The workload socket units as they stand on disk, by name."""
@@ -239,8 +313,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         # A target restart also restarts the sockets, which drops the requests waiting in them.
         if not self.is_running():
             return super().restart()
-        units = [self._unit_name(pd.name) for pd in self.process_definitions if pd.name != "admin"]
-        run_command(self._systemctl("restart", *units), env=self._systemctl_env())
+        definitions = [pd for pd in self.process_definitions if pd.name != "admin"]
+        self._restart_units(definitions, timeout=None)
         return None
 
     @override
@@ -314,12 +388,18 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
     @override
     def restart_processes(self, definitions: list[ProcessDefinition]) -> None:
         """Restart the processes."""
-        units = [self._unit_name(definition.name) for definition in definitions]
         # A restart waits for the slowest unit to stop, then for the units to start.
         timeout = self.systemctl_timeout + max(
             (definition.stop_timeout or 90 for definition in definitions), default=0
         )
-        run_command(self._systemctl("restart", *units), env=self._systemctl_env(), timeout=timeout)
+        self._restart_units(definitions, timeout=timeout)
+
+    def _restart_units(self, definitions: list[ProcessDefinition], timeout: int | None) -> None:
+        """Restart the units; one started on connection restarts only if it runs, so it is not started early."""
+        for action, on_connect in (("restart", False), ("try-restart", True)):
+            units = [self._unit_name(pd.name) for pd in definitions if pd.starts_on_connect is on_connect]
+            if units:
+                run_command(self._systemctl(action, *units), env=self._systemctl_env(), timeout=timeout)
 
     def is_configured(self) -> bool:
         """Whether the bench target is enabled."""
@@ -376,27 +456,6 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         """The bench target name."""
         return f"{self.bench.config.name}.target"
 
-    def _admin_service_text(self) -> str:
-        """The Admin service unit."""
-        from pilot.core.server import Server
-
-        root = Server().root
-        gunicorn = AdminEnvManager(root).gunicorn
-        admin_conf = GunicornManager(self.bench).admin_config_path
-        pd = ProcessDefinition(
-            name="admin",
-            argv=[str(gunicorn), "-c", str(admin_conf), "admin.backend.wsgi:application"],
-            log_file=self.bench.logs_path / "admin.log",
-            env={
-                "BENCH_ADMIN_ROOT": str(self.bench.path),
-                "PYTHONPATH": str(root),
-                "BENCH_ADMIN_IDLE_TIMEOUT": str(self.admin_idle_timeout),
-                "MALLOC_ARENA_MAX": "2",
-            },
-            working_dir=root,
-        )
-        return SystemdRenderer(self.bench.config.name).render_admin_service(pd, self._admin_socket_name())
-
     def _control_admin(self, action: str, env: dict) -> None:
         """Run an action on the Admin units."""
         if action == "start":
@@ -412,7 +471,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
 
     def _activate_admin(self, env: dict) -> None:
         """The kernel queues requests on a listening socket while the service restarts.
-        Restarting the socket drops them, so only a changed or idle socket restarts."""
+        Restarting the socket drops them, so only a changed or idle socket restarts.
+        The service then runs, as it runs the bench's task worker."""
         socket_state = subprocess.run(
             self._systemctl("is-active", self._admin_socket_name()), capture_output=True, env=env
         )
@@ -421,9 +481,12 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         elif self.admin_service_changed:
             self._control_admin("restart", env)
         self.admin_service_changed = self.admin_socket_changed = False
+        run_command(
+            self._systemctl("start", self._unit_name("admin")), env=env, timeout=self.systemctl_timeout
+        )
 
     def _activate_admin_socket(self, env: dict) -> None:
-        """Start the Admin through its socket."""
+        """Restart the Admin socket."""
         # Stop the service first: a stale port hold would make the new socket 502.
         socket = self._admin_socket_name()
         service = self._unit_name("admin")
@@ -433,7 +496,8 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         run_command(self._systemctl("restart", socket), env=env, timeout=self.systemctl_timeout)
 
     def _installed_bench_units(self) -> set[str]:
-        """The installed units of this bench."""
+        """The installed units of this bench. The name glob also matches a bench named `<bench>-...`,
+        so a unit linked from another directory is left out."""
         result = subprocess.run(
             self._systemctl(
                 "list-units",
@@ -450,9 +514,20 @@ class SystemdProcessManager(SystemdUserMixin, ManagedProcessManager):
         units = set()
         for line in result.stdout.splitlines():
             parts = line.split()
-            if parts and (parts[0].endswith(".service") or parts[0].endswith(".socket")):
+            if (
+                parts
+                and parts[0].endswith((".service", ".socket"))
+                and not self.is_linked_elsewhere(parts[0])
+            ):
                 units.add(parts[0])
         return units
+
+    def is_linked_elsewhere(self, unit: str) -> bool:
+        """Whether the unit's link in the user unit directory points outside this bench's unit directory."""
+        link = self.user_unit_dir / unit
+        if not link.is_symlink():
+            return False
+        return link.resolve(strict=False).parent != self.systemd_conf_dir.resolve()
 
     def _reap_stale_units(self, desired: set[str]) -> None:
         """Stop and remove units that are no longer wanted."""

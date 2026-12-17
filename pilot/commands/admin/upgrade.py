@@ -10,14 +10,12 @@ from pilot.commands import BenchMode, Command
 class UpgradeCommand(Command):
     name: ClassVar[str] = "upgrade"
     group: ClassVar[str] = "admin"
-    help: ClassVar[str] = "Update Pilot to the latest version and restart the admin service."
-    # OPTIONAL: used only to restart the admin service in production, if one is active.
-    bench_mode: ClassVar[BenchMode] = BenchMode.OPTIONAL
+    help: ClassVar[str] = "Update Pilot to the latest version and restart every bench's admin service."
+    bench_mode: ClassVar[BenchMode] = BenchMode.NONE
 
     def run(self) -> None:
-        """Upgrade Pilot and restart the Admin when asked."""
-        from pilot.updater import perform_upgrade, restart_admin_with_new_code
+        """Upgrade Pilot and restart every bench's Admin."""
+        from pilot.updater import perform_upgrade, restart_admins_with_new_code
 
         perform_upgrade(on_progress=self.report)
-        if self.bench:
-            restart_admin_with_new_code(self.bench.path)
+        restart_admins_with_new_code()

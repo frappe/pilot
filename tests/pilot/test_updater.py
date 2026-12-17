@@ -1,19 +1,43 @@
 from __future__ import annotations
 
+import io
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from pilot import updater
-from pilot.core.server.monitoring_config import MonitorConfigurator
+from pilot.exceptions import BenchError
+
+FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.0.103-pre-alpha</id>
+    <link rel="alternate" type="text/html" href="https://github.com/frappe/pilot/releases/tag/v0.0.103-pre-alpha"/>
+    <title>Release name differs from tag</title>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/frappe/pilot/releases/tag/v0.0.102-pre-alpha"/>
+  </entry>
+</feed>"""
 
 
-@pytest.fixture(autouse=True)
-def _keep_the_host_monitor_running(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    restarts: list[str] = []
-    monkeypatch.setattr(MonitorConfigurator, "restart", lambda self: restarts.append("restart monitor"))
-    return restarts
+def test_latest_release_reads_the_newest_entry_of_the_public_feed() -> None:
+    with patch.object(updater.urllib.request, "urlopen", return_value=io.BytesIO(FEED)) as urlopen:
+        release = updater.latest_release()
+
+    assert urlopen.call_args.args[0].full_url == "https://github.com/frappe/pilot/releases.atom"
+    assert release == {
+        "tag": "v0.0.103-pre-alpha",
+        "asset_url": "https://github.com/frappe/pilot/releases/download/v0.0.103-pre-alpha/pilot.tar.gz",
+    }
+
+
+def test_latest_release_is_none_for_an_empty_feed() -> None:
+    feed = b'<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+    with patch.object(updater.urllib.request, "urlopen", return_value=io.BytesIO(feed)):
+        assert updater.latest_release() is None
 
 
 def test_update_available_true_when_tag_differs() -> None:
@@ -72,10 +96,8 @@ def test_perform_upgrade_routes_to_release_when_not_dev() -> None:
     dev.assert_not_called()
 
 
-def test_perform_upgrade_runs_patches_in_order_then_restarts_the_monitor(
-    _keep_the_host_monitor_running: list[str],
-) -> None:
-    calls = _keep_the_host_monitor_running
+def test_perform_upgrade_runs_patches_around_the_upgrade() -> None:
+    calls: list[str] = []
     with (
         patch.object(updater.pilot, "is_dev_build", True),
         patch.object(updater, "_upgrade_dev", side_effect=lambda _on_progress: calls.append("upgrade")),
@@ -86,7 +108,66 @@ def test_perform_upgrade_runs_patches_in_order_then_restarts_the_monitor(
     ):
         updater.perform_upgrade()
 
-    assert calls == ["pre_update", "upgrade", "post_update", "restart monitor"]
+    assert calls == ["pre_update", "upgrade", "post_update"]
+
+
+def test_every_admin_restart_is_tried_and_the_failed_benches_are_named(tmp_path: Path) -> None:
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "bench.toml").write_text("")
+    failure = subprocess.CalledProcessError(1, ["python"])
+
+    with (
+        patch("pilot.core.server.Server.benches_dir", tmp_path),
+        patch.object(updater.subprocess, "run", side_effect=[failure, None, failure]) as run,
+        pytest.raises(BenchError, match="Could not restart the admin of: a, c"),
+    ):
+        updater.restart_admins_with_new_code()
+
+    assert [call.args[0][-1] for call in run.call_args_list] == [str(tmp_path / name) for name in "abc"]
+
+
+def _restart_admin(tmp_path: Path, enabled: bool, active: set[str]) -> list[list[str]]:
+    """Run `restart_admin` on a systemd bench against a systemctl whose is-active succeeds for `active`."""
+    bench_dir = tmp_path / "one"
+    bench_dir.mkdir()
+    toml = f'[bench]\nname = "one"\npython = "3.14"\n\n[production]\nenabled = {str(enabled).lower()}\n'
+    (bench_dir / "bench.toml").write_text(
+        toml + 'process_manager = "systemd"\n\n[admin]\ndomain = "one.example.com"\n'
+    )
+    unit_dir = tmp_path / "user_units"
+    unit_dir.mkdir()
+    (unit_dir / "one-admin.service").write_text("")
+    calls: list[list[str]] = []
+
+    def systemctl(argv, **kwargs):
+        calls.append(argv[2:])
+        is_down = argv[2] == "is-active" and argv[3] not in active
+        return subprocess.CompletedProcess(argv, 3 if is_down else 0)
+
+    with (
+        patch("pilot.managers.systemd_user.user_unit_dir", return_value=unit_dir),
+        patch("pilot.managers.processes.systemd.subprocess.run", side_effect=systemctl),
+        patch("pilot.managers.processes.systemd.run_command", side_effect=systemctl),
+    ):
+        updater.restart_admin(bench_dir)
+    return [call for call in calls if call[0] != "is-active"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "active"),
+    [(True, {"one.target", "one-admin.service"}), (False, {"one-admin.service", "one-admin.socket"})],
+    ids=["production bench", "bench in its setup wizard"],
+)
+def test_a_running_admin_restarts_on_the_new_code(tmp_path: Path, enabled: bool, active: set[str]) -> None:
+    assert _restart_admin(tmp_path, enabled, active) == [
+        ["reset-failed", "one-admin.service"],
+        ["restart", "one-admin.service"],
+    ]
+
+
+def test_a_stopped_admin_stays_stopped(tmp_path: Path) -> None:
+    assert _restart_admin(tmp_path, enabled=True, active=set()) == []
 
 
 def test_perform_upgrade_skips_post_update_patches_when_upgrade_fails() -> None:

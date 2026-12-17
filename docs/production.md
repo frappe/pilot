@@ -35,7 +35,7 @@ pilot setup letsencrypt
 
 A configured cloud site alias shows a waiting page while its target site is absent. The page refreshes every five seconds. `/api/method/ping` returns 503 until the target exists, so readiness checks do not treat the waiting page as a working site. Unknown hostnames still return 404.
 
-Production web processes wait up to 60 seconds for the managed database before they start. systemd keeps the web socket open during this wait. Existing external databases keep their current startup behavior.
+Pilot's MariaDB and PostgreSQL units are `Type=notify`: systemd counts them as started once the server accepts connections, and the web unit starts after that. systemd keeps the web socket open meanwhile, so early requests queue. systemd waits 15 minutes for MariaDB, which extends that time while it recovers from a crash, and sets no time limit for PostgreSQL. A patch rewrites the database units and the bench units from before this change. The patch restarts nothing, so a database unit takes effect at the next restart of the database. Existing external databases have no unit and keep their current startup behavior.
 
 If nginx cannot reach a backend, browser GET requests receive a reconnecting page that refreshes every five seconds. API requests and form submissions retain their gateway error status.
 
@@ -91,7 +91,13 @@ Programs declared only in extension fragments are not members of Pilot's generat
 
 ## Nginx And TLS
 
+On a sandboxed bench, nginx follows no symlinks below the bench (`disable_symlinks`). nginx reads this from the web unit that Pilot wrote, not from the `sandbox` setting, because a host that cannot start a sandboxed unit runs the bench without the sandbox, because a workload can write in `sites/` and nginx reads files as the bench user. A bench with `sandbox = false` keeps its links, such as a storage folder linked into `sites/<site>/public/files`: its workload can already read everything the bench user can. Pilot rewrites the nginx config after `pilot restart` applies a change to `sandbox`. When nginx rejects the config, for example because of another bench's file, the restart still completes and shows a warning. Pilot serves each app's assets from the real `public` folder of the app. A link directly in that folder, such as `node_modules`, is served only when it points to a folder in the same app. Pilot adds a new app or link when it applies the app's processes, on `pilot restart`, or on `pilot setup production`. The rule is on the locations that read `sites/` and the app assets only. The ACME webroot and the Admin embed are outside the bench, so a workload cannot plant a link there, and they still work when their path has a link in it.
+
 Nginx config is rendered from bench and site state. Regenerate it with `pilot setup nginx` or `pilot setup config`.
+
+Every site vhost, serving alias and the Admin vhost compresses responses with gzip: HTML, JavaScript, CSS, JSON and SVG of 1024 bytes or more, also when the response comes from the app (`gzip_proxied any`). nginx always compresses `text/html` when gzip is on. These `server` blocks set `gzip on` themselves, so `gzip off` in the host `nginx.conf` does not turn it off for them. A redirecting alias sends only redirects, so it has no gzip settings.
+
+Pilot does not set `ssl_ecdh_curve`, so nginx uses the key exchange groups of its OpenSSL. With OpenSSL 3.5 or later (`nginx -V`), these include the post-quantum hybrid group `X25519MLKEM768`, and a TLS 1.3 client that supports it gets it with no configuration. An older OpenSSL does not know the group. Check a site with `openssl s_client -groups X25519MLKEM768 -tls1_3 -connect <domain>:443`, which prints `Negotiated TLS1.3 group: X25519MLKEM768`.
 
 All benches on a host share one nginx. A config change holds the host lock `benches/.nginx.lock` from its first write until `nginx -t` passes and nginx reloads, or until Pilot puts back the files that nginx rejected. Another bench's config change waits for the lock, so its `nginx -t` never sees untested files.
 
@@ -119,9 +125,48 @@ A vhost that receives TLS through PROXY protocol v2 uses its local `$scheme` ins
 
 ## Admin Domain
 
-The Admin backend runs behind nginx in production. The public Admin port and the internal Gunicorn port come from `[admin]`.
+The Admin backend runs behind nginx in production. The public Admin port and the internal Admin port come from `[admin]`. The bench's [Pilot daemon](#the-pilot-daemon) serves the Admin on the internal port.
 
 When using Central or another upstream proxy, keep the local Admin service private and set TLS according to where HTTPS terminates.
+
+## Sandbox
+
+[Sandbox](sandbox.md) explains what the sandbox is, which processes run in it and what it does not do. This section lists the systemd directives.
+
+The sandbox runs the bench's workload units (web, socketio, workers, redis and app processes) with `systemd.exec` sandbox directives. It needs `process_manager = "systemd"`, and only a bench with `sandbox = true` under `[production]` uses it. A new bench gets `sandbox = true`, or `false` when it is created for Supervisor. A bench without the setting is not sandboxed; set it to `true` to opt in. When the host cannot run the sandbox, a bench with `sandbox = true` fails to write its units and says so. A Supervisor bench is never sandboxed. Sites reach MariaDB over TCP on `127.0.0.1`, because the sandbox hides the database socket: its `unix_socket` login needs no password. The admin and central bootstrap units stay unsandboxed because the admin runs the nginx and certbot sudo commands.
+
+| Directives | Effect |
+|---|---|
+| `NoNewPrivileges` | sudo and setuid programs fail. |
+| `PrivateUsers` | Needed by the mount directives in a user unit. |
+| `ProtectSystem=strict`, `ReadWritePaths=<bench>/<folder>`, `PrivateTmp` | Writes only inside the bench's workload folders. Each unit has its own `/tmp`. |
+| `ProtectHome=tmpfs`, `TemporaryFileSystem=<home>:ro` | The home directory is empty, so SSH keys, other dotfiles and the user bus in `/run/user` are not there to read. `ProtectHome` masks only `/home` and `/root`, so the second directive masks a home elsewhere, such as `/srv/frappe`. |
+| `TemporaryFileSystem=/run:ro`, `TemporaryFileSystem=/dev/shm`, `InaccessiblePaths=-/var/log/journal` | Host sockets in `/run` are hidden, such as `docker.sock`, `libvirt-sock` and the system D-Bus, which the user's groups could otherwise open. `/run/systemd/resolve` and a database socket folder under `/run` are bound back. Shared memory in `/dev/shm` is private to the unit, and the system journal cannot be read. SysV IPC and `/dev/mqueue` stay shared with the user's processes, because `PrivateIPC` fails to start some user units. |
+| `BindReadOnlyPaths=<bench>/config/<entry>` | A workload cannot change the files that the admin trusts and runs outside the sandbox: `services`, `nginx`, `modsecurity`, `letsencrypt`, `frappe_cloud`, `site-renames`, `site-creations`, `site-aliases.json`, `site-templates.json`, `realtime-folders.txt`, the gunicorn configs, `Procfile` and the redis configs. Pilot creates the folders before the units start, so a workload cannot plant one first. The rest of `config/` stays writable, because Frappe creates its lock files there (`config/<name>.lock`) and production realtime creates its socket there (`config/socketio.sock`). Pilot writes the protected files in place, because Linux detaches a file mount once the file under it is renamed over. Before each write, Pilot saves the new text in `<bench>/.overwrites/`, outside the sandbox. If a crash stops the write, the next write of that file completes it from that copy. Workload units never read `bench.toml`: Frappe takes its database settings from `common_site_config.json` and `site_config.json`. |
+| `BindReadOnlyPaths=<bench>/apps <bench>/env` | A workload cannot change the code that the Admin, its tasks and the CLI run outside the sandbox, such as for the console, backups and `migrate`. Otherwise a `.pth` file in `env/` or a git hook in `apps/` would run there. An app cannot claim either folder in `write_paths`. |
+| `BindReadOnlyPaths=<bench>/sites/common_site_config.json` | A workload cannot change, move or delete the bench-wide settings that every site and the unsandboxed `pilot frappe` commands read. Pilot writes the file in place at mode 0600, so its edits reach running units at once. A crash during a write is repaired from `<bench>/.overwrites/` on the next write. |
+| `BindReadOnlyPaths` | Brings back, from the masked home, only what the bench uses: the Python the venv links to (such as a uv-managed one), the Node in use, nvm (`$NVM_DIR` or `~/.nvm`), the database socket directory, linked apps, and the `read_paths` of apps. The rest of the Pilot install, including the database data files, stays hidden. |
+| `TemporaryFileSystem=<benches dir>:ro`, `BindPaths=<bench>/<folder>`, and `BindPaths=<bench>/logs/workload:<bench>/logs` for `logs` | The neighbouring benches and `common_config.toml` are hidden. Of the bench itself, only `apps`, `env`, `sites`, `config`, `logs`, `pids`, `chromium`, `flow-server` and the bench folders that apps declare are mounted, and Pilot creates them before the units start. `logs` is mounted from `logs/workload`, so a workload cannot touch the log files that Pilot and systemd write. Frappe's own log files are in `logs/workload/` on disk. If `logs/workload` is a link, Pilot refuses to write the units, because the link would mount its target as `logs`. So `bench.toml` with the admin password hash and JWT secret, `.credentials`, the admin's `tasks/` and its state files are not there, even after Pilot rewrites them. |
+| `SystemCallFilter=@system-service`, `SystemCallArchitectures=native`, `SystemCallErrorNumber=EPERM` | Blocks ptrace, mount, module loading and other privileged syscalls. |
+| `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectControlGroups`, `ProtectClock`, `ProtectHostname` | Kernel settings, logs, cgroups, the clock and the hostname are read-only. |
+| `PrivateDevices` | Only pseudo devices such as `/dev/null` are visible. |
+| `RestrictNamespaces`, `RestrictRealtime`, `RestrictSUIDSGID`, `LockPersonality` | No new namespaces, realtime scheduling or setuid files. |
+| `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` | Only local and IP sockets. |
+
+Apps can keep more home paths. Declare `read_paths` and `write_paths` under `[tool.pilot.sandbox]` in `pyproject.toml` for every workload unit, or on a `[tool.pilot.processes.<name>]` table for that unit only. See [App Processes](app-processes.md#sandbox-paths).
+
+Before Pilot replaces the units, it checks the Python version of the bench venv and starts a trial unit with the same directives. The sandbox needs Python 3.11 or later in the venv, and Pilot must be able to read the version. A venv with an unknown version counts as older than 3.11. When the check or the trial fails, a bench with no `sandbox` setting runs without the sandbox and logs why. A bench with `sandbox = true` fails setup with the error and keeps its current units. Set `sandbox = false` to deploy without the sandbox.
+
+The trial needs unprivileged user namespaces. Ubuntu 24.04 restricts them through AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`), so there the trial fails with exit code 226.
+
+With the sandbox on:
+
+- sudo fails in workload processes and app hooks.
+- A process can write only inside its bench's workload folders.
+- Web and workers no longer share files in `/tmp`.
+- A bench cannot read the other benches in its benches directory.
+
+All benches still run as one user. Code running in one bench can still read the files and environment of another bench's process through `/proc/<pid>`, signal its processes, reach its redis on `127.0.0.1` and reach its loopback ports. Put workloads that must not reach each other under separate host users.
 
 ## Firewall And WAF
 
@@ -141,9 +186,31 @@ To set a fixed cap instead, add `memory_limit_mb` under `[build]` in `bench.toml
 
 Node.js builds get a heap of 75% of the cap through `NODE_OPTIONS=--max-old-space-size`. A `--max-old-space-size` that you set in `NODE_OPTIONS` takes priority.
 
+## The Pilot Daemon
+
+Each bench with a managed Admin runs one long-running Pilot process, its daemon: `python -m pilot.core.server.daemon --bench-root <bench>`. With systemd it is the unit `<bench>-admin.service`. With supervisor it is the bench's `admin` program. It does these jobs:
+
+- It serves the bench's Admin on `127.0.0.1:<admin.internal_port>`. The Flask app runs on uvicorn through a2wsgi, on 4 threads.
+- It runs the bench's task worker. A task is a child process, and the unit sets `KillMode=process`, so a running task outlives a restart and the next process's worker takes it over.
+- It can run the host monitor, see [Monitoring](#monitoring).
+
+With systemd, the socket unit `<bench>-admin.socket` holds the Admin port, so requests wait in its queue while the daemon restarts instead of getting a 502. The service starts at boot and has `Restart=always`. `pilot stop` stops the workload and the daemon, so the bench runs no task until `pilot start`.
+
+The daemon is always on. To give memory back it starts itself again in place, with the same PID and the same open socket, after 5000 requests or when 600 seconds passed without a request after at least one. It never does so while a request or a task is active. On a stop it finishes the requests still running before it leaves, within the process manager's stop timeout. A second stop signal makes it exit at once.
+
+An Admin that fails to load keeps its port and answers 503. A later request loads it again, at most once every 10 seconds, so a repaired bench serves again without a daemon restart. Each failed load writes its traceback to the log.
+
+Its log goes to `<bench>/logs/admin.log`, and the output of a crash goes to `<bench>/logs/admin.log.error.log`. It writes no access log, because a request's query string can hold a one-time sign-in token. Check it with `systemctl --user status <bench>-admin.service`. A Pilot upgrade restarts every bench's daemon to load the new code.
+
+The upgrade patch `run_admin_as_pilot_daemon` moves a host from the gunicorn Admin and the `pilot-monitor.service` unit to the daemon. It checks that the Admin environment can import the daemon before it changes a unit. It then writes each systemd bench's Admin unit again, restarts it, and checks that the service runs. An Admin that `pilot stop` stopped gets the new unit and stays stopped. A supervisor bench gets its supervisord config again, so its `admin` program runs the new command. Every bench is tried, and the patch fails with the names of the benches that did not move. The patch removes the monitor unit when at least one bench moved, or when the host has no bench. Until then the monitor unit runs the host monitor only while no daemon holds the monitor lock.
+
+An update can stop before its patches run, for example when the Admin packages cannot be downloaded. The gunicorn Admin unit of the older Pilot is then still in place, and `admin/backend/wsgi.py` lets it start the Admin and the task worker on the new code. Run the update again to move the host to the daemon.
+
 ## Monitoring
 
-`pilot setup production` installs `pilot-monitor.service`, one user service for the host. It collects host, database and bench metrics every 10 seconds, and it pings every production site once a minute on a separate thread, so a slow metrics tick does not delay the pings. Its output goes to `system/logs/monitor.log` and `system/logs/monitor.error.log`. The service runs for the life of the host, so a Pilot upgrade restarts it to load the new code. Check it with `systemctl --user status pilot-monitor.service`.
+The host has one monitor. It collects host, database and bench metrics every 10 seconds, and it pings every production site every 15 seconds on a separate thread, so a slow metrics tick does not delay the pings.
+
+The monitor runs inside a bench's [Pilot daemon](#the-pilot-daemon) and is not a unit of its own. Each daemon on a Linux host tries to take an exclusive lock on `system/monitor.lock`, and the one that holds the lock runs the monitor. When that daemon stops, the kernel releases the lock, and another bench's daemon takes it within 30 seconds. A host where no bench daemon runs has no monitor, for example a host whose only bench is stopped with `pilot stop`. The monitor's errors go to the log of the daemon that runs it.
 
 ## Operational Notes
 

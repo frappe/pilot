@@ -7,6 +7,7 @@ import pytest
 
 from pilot.config import PostgresConfig
 from pilot.exceptions import DatabaseError
+from pilot.internal.postgres_startup import run as run_sizing
 from pilot.managers.database.postgres import PostgresManager
 
 MODULE = "pilot.managers.database.postgres"
@@ -268,6 +269,8 @@ def test_provision_user_owned_initialises_and_installs_unit_when_fresh(tmp_path)
         patch.object(m, "_ensure_port_available"),
         patch.object(m, "is_running", return_value=False),
         patch.object(m, "_move_generated_config_into_config_dir"),
+        patch.object(m, "write_memory_sizing") as write_memory_sizing,
+        patch.object(m, "include_memory_sizing") as include_memory_sizing,
         patch.object(m, "_install_unit") as install_unit,
         patch.object(m, "_server_binary", side_effect=lambda name: name),
         patch(f"{MODULE}.run_command") as rc,
@@ -275,6 +278,8 @@ def test_provision_user_owned_initialises_and_installs_unit_when_fresh(tmp_path)
     ):
         m._provision_user_owned()
     install_unit.assert_called_once()
+    write_memory_sizing.assert_called_once()
+    include_memory_sizing.assert_called_once()
     enable_and_start.assert_called_once()
     argv_calls = [c.args[0] for c in rc.call_args_list]
     assert any("initdb" in argv for argv in argv_calls)
@@ -312,6 +317,60 @@ def test_install_unit_uses_explicit_config_file(tmp_path) -> None:
         m._install_unit()
         content = m.unit_path.read_text()
         assert f"--config-file={m.config_dir / 'postgresql.conf'}" in content
+        assert m.sizing_dependency in content
+        assert m.sizing_unit_path.read_text() == m.sizing_unit_text
+        assert "PYTHONPATH" not in content
+
+
+def test_sizing_unit_is_added_to_an_existing_server_once(tmp_path) -> None:
+    m = _mgr(port=5440)
+    unit = "[Unit]\nDescription=edited\n\n[Service]\nExecStart=/usr/lib/postgresql/14/bin/postgres -p 5440\n"
+    with (
+        patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path),
+        patch(f"{MODULE}.run_command"),
+    ):
+        m.unit_path.write_text(unit)
+        m.install_sizing_unit()
+        m.install_sizing_unit()
+
+        assert m.unit_path.read_text() == unit.replace("[Unit]\n", f"[Unit]\n{m.sizing_dependency}")
+        assert m.sizing_unit_path.read_text() == m.sizing_unit_text
+
+
+def test_a_unit_without_a_unit_section_is_refused(tmp_path) -> None:
+    m = _mgr()
+    with patch.object(type(m), "user_unit_dir", new_callable=PropertyMock, return_value=tmp_path):
+        m.unit_path.write_text("[Service]\nType=notify\n")
+        with pytest.raises(DatabaseError, match="no valid Unit section"):
+            m.install_sizing_unit()
+        assert not m.sizing_unit_path.exists()
+
+
+def test_the_sizing_unit_runs_before_each_start_and_cannot_stop_it(tmp_path) -> None:
+    root = tmp_path / "pilot 50%"
+    with patch("pilot.core.server.Server.root", new_callable=PropertyMock, return_value=root):
+        m = _mgr()
+        text = m.sizing_unit_text
+
+    assert "Before=pilot-postgres.service\n" in text
+    assert f'Environment="PYTHONPATH={root}"'.replace("%", "%%") in text
+    assert " -P -m pilot.internal.postgres_startup\n" in text
+    assert "RemainAfterExit" not in text
+    assert m.sizing_dependency.startswith("Wants=pilot-postgres-sizing.service\nAfter=")
+
+
+def test_a_failed_sizing_at_start_is_logged_and_keeps_the_last_settings(tmp_path, caplog) -> None:
+    sizing = tmp_path / "pilot-memory.conf"
+    sizing.write_text("shared_buffers = 512MB\n")
+    with (
+        patch.object(PostgresManager, "config_dir", new_callable=PropertyMock, return_value=tmp_path),
+        patch.object(PostgresManager, "_total_memory_mb", side_effect=DatabaseError("no memory total")),
+    ):
+        assert run_sizing() == 1
+
+    assert "Could not size PostgreSQL from host memory" in caplog.text
+    assert "no memory total" in caplog.text
+    assert sizing.read_text() == "shared_buffers = 512MB\n"
 
 
 def test_ensure_port_available_raises_when_port_taken() -> None:
@@ -450,6 +509,7 @@ def test_install_unit_execstart_uses_resolved_postgres_binary(tmp_path) -> None:
         m._install_unit()
     content = (tmp_path / "pilot-postgres.service").read_text()
     assert "ExecStart=/usr/lib/postgresql/17/bin/postgres " in content
+    assert "Type=notify\nTimeoutStartSec=infinity\n" in content and "Type=simple" not in content
 
 
 def test_install_unit_pins_unix_socket_directories_to_owned_dir(tmp_path) -> None:
@@ -482,6 +542,8 @@ def test_provision_user_owned_creates_socket_dir(tmp_path) -> None:
         patch.object(m, "_ensure_port_available"),
         patch.object(m, "is_running", return_value=False),
         patch.object(m, "_move_generated_config_into_config_dir"),
+        patch.object(m, "write_memory_sizing"),
+        patch.object(m, "include_memory_sizing"),
         patch.object(m, "_install_unit"),
         patch.object(m, "enable_and_start"),
         patch(f"{MODULE}.run_command"),
@@ -501,3 +563,12 @@ def test_client_binary_resolves_versioned_homebrew_install(tmp_path, name) -> No
         patch(f"{MODULE}.subprocess.run", return_value=MagicMock(returncode=0, stdout=str(tmp_path))),
     ):
         assert _mgr().client_binary(name) == str(binary)
+
+
+@pytest.mark.parametrize(("limit", "total"), [(2048, 2048), (16384, 8192), (None, 8192)])
+def test_a_cgroup_limit_below_host_memory_caps_postgres_sizing(limit: int | None, total: int) -> None:
+    with (
+        patch("os.sysconf", side_effect=lambda name: {"SC_PHYS_PAGES": 2097152, "SC_PAGE_SIZE": 4096}[name]),
+        patch(f"{MODULE}.container_memory_limit_mb", return_value=limit),
+    ):
+        assert _mgr().memory_mb == total

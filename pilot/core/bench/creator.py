@@ -95,6 +95,8 @@ class BenchCreator:
         """The initial admin, worker and production settings."""
         import secrets
 
+        from pilot.managers.platform import HostPlatform
+
         settings = {
             "admin_enabled": True,
             "admin_password": self.admin_password or secrets.token_urlsafe(12),
@@ -108,6 +110,9 @@ class BenchCreator:
             settings["app_branch"] = self.frappe_branch
         if self.process_manager:
             settings["production_process_manager"] = self.process_manager
+        # Only a new bench is sandboxed, and only systemd runs the sandbox. A bench made before keeps no setting.
+        process_manager = self.process_manager or HostPlatform.native_process_manager
+        settings["production_sandbox"] = process_manager == "systemd"
         return settings
 
     def _pick_port_offset(self, bench_path: Path) -> int:
