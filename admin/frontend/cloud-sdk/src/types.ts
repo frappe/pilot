@@ -160,6 +160,7 @@ export interface BillingProfile {
   email: string
   phone?: string
   address_line1: string
+  address_line2?: string
   city: string
   state: string
   country: string
