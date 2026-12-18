@@ -71,6 +71,23 @@ def test_build_frontend_rebuilds_when_source_changed_after_the_build(tmp_path: P
     frontend_dir.mkdir(parents=True)
     (dist_dir / "assets").mkdir(parents=True)
     (dist_dir / "index.html").write_text("old index")
+    source = frontend_dir / "src" / "App.vue"
+    source.parent.mkdir()
+    source.write_text("<template/>")
+    built_at = (dist_dir / "index.html").stat().st_mtime
+    os.utime(source, (built_at + 60, built_at + 60))
+
+    with patch("pilot.internal.command.run_command", side_effect=write_build_output):
+        frontend._build_frontend(frontend_dir, dist_dir, "dashboard", lambda message: None)
+    assert (dist_dir / "index.html").read_text() == "new index"
+
+
+def test_build_frontend_rebuilds_when_an_extra_source_changed_after_the_build(tmp_path: Path) -> None:
+    frontend_dir = tmp_path / "frontend" / "in-app-embed"
+    dist_dir = tmp_path / "dist"
+    frontend_dir.mkdir(parents=True)
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("old index")
     shared_source = tmp_path / "frontend" / "cloud-sdk" / "index.ts"
     shared_source.parent.mkdir()
     shared_source.write_text("export {}")
@@ -78,8 +95,47 @@ def test_build_frontend_rebuilds_when_source_changed_after_the_build(tmp_path: P
     os.utime(shared_source, (built_at + 60, built_at + 60))
 
     with patch("pilot.internal.command.run_command", side_effect=write_build_output):
-        frontend._build_frontend(frontend_dir, dist_dir, "dashboard", lambda message: None)
+        frontend._build_frontend(
+            frontend_dir,
+            dist_dir,
+            "in-app-embed",
+            lambda message: None,
+            extra_sources=[shared_source.parent],
+        )
     assert (dist_dir / "index.html").read_text() == "new index"
+
+
+def test_build_frontend_ignores_changes_outside_its_own_source(tmp_path: Path) -> None:
+    frontend_dir = tmp_path / "frontend" / "dashboard"
+    dist_dir = tmp_path / "dist"
+    frontend_dir.mkdir(parents=True)
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("old index")
+    sibling_source = tmp_path / "frontend" / "editor" / "src" / "App.vue"
+    sibling_source.parent.mkdir(parents=True)
+    sibling_source.write_text("<template/>")
+    built_at = (dist_dir / "index.html").stat().st_mtime
+    os.utime(sibling_source, (built_at + 60, built_at + 60))
+
+    with patch("pilot.internal.command.run_command") as run_command:
+        frontend._build_frontend(frontend_dir, dist_dir, "dashboard", lambda message: None)
+    run_command.assert_not_called()
+
+
+def test_build_frontend_ignores_generated_declaration_files(tmp_path: Path) -> None:
+    frontend_dir = tmp_path / "frontend" / "in-app-embed"
+    dist_dir = tmp_path / "dist"
+    frontend_dir.mkdir(parents=True)
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("old index")
+    generated = frontend_dir / "auto-imports.d.ts"
+    generated.write_text("export {}")
+    built_at = (dist_dir / "index.html").stat().st_mtime
+    os.utime(generated, (built_at + 60, built_at + 60))
+
+    with patch("pilot.internal.command.run_command") as run_command:
+        frontend._build_frontend(frontend_dir, dist_dir, "in-app-embed", lambda message: None)
+    run_command.assert_not_called()
 
 
 def test_build_frontend_ignores_changes_in_node_modules(tmp_path: Path) -> None:
