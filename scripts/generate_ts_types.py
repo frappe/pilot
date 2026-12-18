@@ -263,6 +263,8 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     for file_name, source in render_all(_TARGETS).items():
         path = output_dir / file_name
+        if path.is_file() and path.read_text() == source:
+            continue
         path.write_text(source)
         print(f"wrote {path}")
 
