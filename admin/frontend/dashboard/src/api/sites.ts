@@ -89,8 +89,8 @@ export const sitesApi = {
       })
       .json(),
 
-  loginLink: (name: string): Promise<SiteLoginLink> =>
-    request.post(`sites/${encodeURIComponent(name)}/login`).json(),
+  loginLink: (name: string, reason = ''): Promise<SiteLoginLink> =>
+    request.post(`sites/${encodeURIComponent(name)}/login`, { json: { reason } }).json(),
 
   configuration: {
     get: (name: string): Promise<SiteConfig> =>

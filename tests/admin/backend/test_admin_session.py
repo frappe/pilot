@@ -286,6 +286,23 @@ def test_sid_login_records_redeemed_and_issued(tmp_path: Path) -> None:
     assert issued["via"] == "login_link"
 
 
+def test_sid_login_keeps_the_central_member_on_the_session(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    payload = {
+        "sub": "admin",
+        "scope": "bench",
+        "jti": "link-1",
+        "exp": int(time.time()) + 300,
+        "email": "jane@example.com",
+    }
+    _register(tmp_path / "benches" / "current", payload)
+
+    response = client.post("/api/v1/auth/session", json={"sid": pyjwt.encode(payload, "k3y", algorithm="HS256")})
+
+    assert response.status_code == 201
+    assert pyjwt.decode(client.get_cookie("sid").value, "k3y", algorithms=["HS256"])["email"] == "jane@example.com"
+
+
 def test_login_cookie_uses_explicit_is_secure_cookie(tmp_path: Path) -> None:
     client = _client(tmp_path)
     client.application.config["SESSION_COOKIE_SECURE"] = True

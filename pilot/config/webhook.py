@@ -9,6 +9,7 @@ WEBHOOK_EVENTS = {
     "site_reinstalled": "Site reinstalled",
     "site_down": "Site down",
     "site_up": "Site up again",
+    "site_admin_login": "Site admin login",
     "backup_completed": "Backup completed",
     "backup_deleted": "Backup deleted",
     "backups_failing": "Backups failing",

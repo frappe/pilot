@@ -216,6 +216,22 @@ def backups_failing(bench: "Bench", site: str, failures: int) -> None:
     )
 
 
+def site_admin_login(bench: "Bench", site: str, user: str, reason: str = "") -> None:
+    """Raised each time Pilot opens a login session on a site's desk."""
+    message = f"{user} logged in to {site}."
+    raise_event(
+        bench,
+        event="site_admin_login",
+        title=f"Administrator login to {site}",
+        category="Sites",
+        severity="Warning",
+        message=f"{message} Reason: {reason}" if reason else message,
+        site=site,
+        action_route=f"/sites/{site}",
+        context={"site": site, "user": user, "reason": reason},
+    )
+
+
 def _task_site(meta: dict) -> str | None:
     """The site a task acts on. Tasks that create a site take it as `name`."""
     args = meta.get("args") or {}

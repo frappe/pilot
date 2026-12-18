@@ -27,6 +27,7 @@ class Notifier:
             "backups_failing",
             "certificate_expiry",
             "certificate_failed",
+            "site_admin_login",
         }
     )
     # Central refuses an event type it does not define, so each alert uses Central's name.
@@ -37,7 +38,9 @@ class Notifier:
         "backups_failing": "backup_failure",
         "certificate_expiry": "certificate_expiry",
         "certificate_failed": "certificate_failed",
+        "site_admin_login": "site_admin_login",
     }
+    mailed_by_central = frozenset({"site_admin_login"})
 
     def __init__(self, bench: "Bench") -> None:
         self.bench = bench
@@ -65,6 +68,8 @@ class Notifier:
 
     def send_to_mail(self, payload: dict[str, typing.Any]) -> bool:
         """Email the alert to the bench's alert recipients, when mail is configured."""
+        if self.bench.config.central.enabled and payload["event"] in self.mailed_by_central:
+            return False
         recipients = self.bench.config.resource_limits.email_recipients
         mail = MailConfig.read(self.bench.sites_path)
         if not mail.is_configured or not recipients:

@@ -430,6 +430,7 @@ def test_a_site_alert_reaches_central_about_the_site(tmp_path: Path) -> None:
         ({"event": "backups_failing"}, "backup_failure"),
         ({"event": "certificate_expiry"}, "certificate_expiry"),
         ({"event": "certificate_failed"}, "certificate_failed"),
+        ({"event": "site_admin_login"}, "site_admin_login"),
         ({"event": "task_failed", "category": "Updates"}, "migration_failure"),
         ({"event": "task_failed", "category": "Sites"}, None),
         ({"event": "update_completed", "category": "Updates"}, None),
@@ -457,6 +458,18 @@ def test_a_failed_task_reaches_webhooks_but_not_mail_or_central(tmp_path: Path) 
     webhook.assert_called_once()
     assert FakeSMTP.sends == []
     central.assert_not_called()
+
+
+@pytest.mark.parametrize("is_managed", [True, False])
+def test_central_emails_an_admin_login_in_place_of_pilot_mail(tmp_path: Path, is_managed: bool) -> None:
+    bench = _bench(tmp_path, _mail())
+    bench.config.central.enabled = is_managed
+
+    with patch("smtplib.SMTP", FakeSMTP), patch.object(notifier, "CentralClient") as central:
+        assert Notifier(bench).send({**PAYLOAD, "event": "site_admin_login"}) is True
+
+    assert len(FakeSMTP.sends) == (0 if is_managed else 1)
+    assert central.return_value.notify_central.called is is_managed
 
 
 def test_a_webhook_receives_only_the_events_it_chose(tmp_path: Path) -> None:

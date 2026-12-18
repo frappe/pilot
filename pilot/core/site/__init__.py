@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import cached_property
@@ -520,9 +521,28 @@ class Site:
         self.config_file.set_values({"ssl": enabled})
 
     def admin_login_url(
-        self, proxy_tls: bool = False, user: str = "Administrator", full_name: str = ""
+        self,
+        proxy_tls: bool = False,
+        user: str = "Administrator",
+        full_name: str = "",
+        reason: str = "",
+        actor: str = "",
     ) -> str | None:
-        """A one-time login URL for the site's desk."""
+        """A one-time login URL for the site's desk. Each Administrator login is audited and
+        raised as an alert that names `actor`, the person who asked, when known."""
+        from pilot.core.notification.events import site_admin_login
         from pilot.core.site.login import SiteLogin
 
-        return SiteLogin(self).admin_url(proxy_tls=proxy_tls, user=user, full_name=full_name)
+        url = SiteLogin(self).admin_url(proxy_tls=proxy_tls, user=user, full_name=full_name)
+        if url and user == "Administrator":
+            actor = actor or user
+            self.bench.audit_action(
+                "admin_login", {"site": self.config.name, "user": actor, "reason": reason}
+            )
+            threading.Thread(
+                target=site_admin_login,
+                args=(self.bench, self.config.name, actor, reason),
+                name="site-admin-login",
+                daemon=True,
+            ).start()
+        return url
