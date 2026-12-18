@@ -36,6 +36,7 @@ const typeLabels: Record<string, string> = {
   task: 'Task',
   bypass_patch: 'Patch',
   console_script: 'Console',
+  admin_login: 'Admin login',
 }
 const activityTypeOptions = [
   { label: 'All types', value: '', icon: 'lucide-layout-grid' },

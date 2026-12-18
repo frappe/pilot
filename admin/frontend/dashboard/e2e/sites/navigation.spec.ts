@@ -54,8 +54,9 @@ test.describe('Site navigation actions', () => {
     await expect(page.locator('[data-sonner-toast]')).toHaveCount(0)
   })
 
-  test('Login as admin explicitly requests an admin login link', async ({ page }) => {
+  test('Login as admin confirms, then requests an admin login link with the reason', async ({ page }) => {
     const loginRequests: string[] = []
+    const loginBodies: unknown[] = []
     const detailRequests: string[] = []
     await page.route(`**/api/v1/sites/${siteName}`, async (route) => {
       detailRequests.push(route.request().method())
@@ -63,15 +64,24 @@ test.describe('Site navigation actions', () => {
     })
     await page.route(`**/api/v1/sites/${siteName}/login`, async (route) => {
       loginRequests.push(route.request().method())
+      loginBodies.push(route.request().postDataJSON())
       await route.fulfill({ json: { url: `https://${siteName}/desk?sid=admin-session` } })
     })
 
     await page.getByText('Login as admin', { exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByText(siteName)).toBeVisible()
+    expect(loginRequests).toEqual([])
 
+    await dialog.getByLabel('Reason').fill('  Investigating ticket 42 ')
+    await dialog.getByRole('button', { name: 'Log in' }).click()
+
+    await expect(dialog).toBeHidden()
     await expect(page.locator('body')).toHaveAttribute(
       'data-opened-url', `https://${siteName}/desk?sid=admin-session`,
     )
     expect(loginRequests).toEqual(['POST'])
+    expect(loginBodies).toEqual([{ reason: 'Investigating ticket 42' }])
     expect(detailRequests).toEqual([])
   })
 })

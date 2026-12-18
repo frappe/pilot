@@ -12,23 +12,22 @@ import {
 } from 'frappe-ui'
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-
+import { apiErrorMessage, hasApiError } from '@/api/client'
+import { tasksApi } from '@/api/tasks'
 import CloneDialog from '@/components/common/CloneDialog.vue'
 import SiteAnalytics from '@/components/sites/Analytics.vue'
 import SiteApps from '@/components/sites/Apps.vue'
 import SiteBackups from '@/components/sites/Backups.vue'
 import SiteConfig from '@/components/sites/Config.vue'
+import LoginAsAdminDialog from '@/components/sites/LoginAsAdminDialog.vue'
 import SiteOverview from '@/components/sites/Overview.vue'
 import SiteSettings from '@/components/sites/Settings.vue'
-import Activities from '@/pages/Activities.vue'
-
-import { apiErrorMessage, hasApiError } from '@/api/client'
-import { tasksApi } from '@/api/tasks'
 import { useAppRegistry } from '@/composables/apps/useAppRegistry'
 import { useSession } from '@/composables/auth/useSession'
 import { useBreadcrumbs } from '@/composables/common/useBreadcrumbs'
 import { useIsMobile } from '@/composables/common/useIsMobile'
 import { useSite } from '@/composables/sites/useSite'
+import Activities from '@/pages/Activities.vue'
 import { errorMessage } from '@/utils/error'
 import { toSentenceCase } from '@/utils/format'
 import { siteLabel } from '@/utils/taskFormat'
@@ -155,13 +154,7 @@ const viewCreateJob = async () => {
   }
 }
 
-const loginAsAdmin = () => {
-  toast.promise(login({ onHint: (hint) => toast.info(hint) }), {
-    loading: 'Logging in as admin',
-    success: 'Logged in as admin',
-    error: (caught: unknown) => errorMessage(caught, 'Could not log in as admin'),
-  })
-}
+const showLogin = ref(false)
 
 const backupNow = async () => {
   try {
@@ -182,7 +175,7 @@ const menuOptions = computed(() => [
   ...(isMobile.value
     ? [{ label: 'Install app', icon: 'lucide-plus', onClick: goToMarketplace }]
     : []),
-  { label: 'Login as admin', icon: 'lucide-log-in', onClick: loginAsAdmin },
+  { label: 'Login as admin', icon: 'lucide-log-in', onClick: () => (showLogin.value = true) },
   ...(session.codeEditor
     ? [{ label: 'Open in code editor', icon: 'lucide-code', onClick: openInEditor }]
     : []),
@@ -302,4 +295,6 @@ onMounted(() => {
     :source="siteName"
     @started="(taskId) => openTaskDetailPage(router, taskId)"
   />
+
+  <LoginAsAdminDialog v-model="showLogin" :site-name="siteName" />
 </template>

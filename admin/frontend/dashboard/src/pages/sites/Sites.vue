@@ -11,16 +11,15 @@ import {
 } from 'frappe-ui'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-
+import { apiErrorMessage, hasApiError } from '@/api/client'
+import { sitesApi } from '@/api/sites'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Sparkline from '@/components/common/Sparkline.vue'
 import StickyToolbar from '@/components/common/StickyToolbar.vue'
 import Table from '@/components/common/Table.vue'
+import LoginAsAdminDialog from '@/components/sites/LoginAsAdminDialog.vue'
 import NewSiteDialog from '@/components/sites/NewSiteDialog.vue'
 import SiteSkeleton from '@/components/sites/SiteSkeleton.vue'
-
-import { apiErrorMessage, hasApiError } from '@/api/client'
-import { sitesApi } from '@/api/sites'
 import { useIsMobile } from '@/composables/common/useIsMobile'
 import { useSiteStorage } from '@/composables/sites/useSiteStorage'
 import { useSites } from '@/composables/sites/useSites'
@@ -140,12 +139,6 @@ const listRows = computed(() =>
   })),
 )
 
-const loginAsAdmin = async (site: SiteResource) => {
-  return openSiteLink(() => sitesApi.loginLink(site.name), {
-    onHint: (hint) => toast.info(hint),
-  })
-}
-
 const openSite = async (site: SiteResource) => {
   try {
     await openSiteLink(async () => {
@@ -157,12 +150,12 @@ const openSite = async (site: SiteResource) => {
   }
 }
 
+const loginSite = ref('')
+const showLogin = ref(false)
+
 const openAsAdmin = (site: SiteResource) => {
-  toast.promise(loginAsAdmin(site), {
-    loading: 'Logging in as admin',
-    success: 'Logged in as admin',
-    error: (caught: unknown) => errorMessage(caught, 'Could not log in as admin'),
-  })
+  loginSite.value = site.name
+  showLogin.value = true
 }
 
 const backupNow = async (site: SiteResource) => {
@@ -403,4 +396,6 @@ onMounted(() => {
     :sites="sites"
     @started="(taskId) => openTaskDetailPage(router, taskId)"
   />
+
+  <LoginAsAdminDialog v-model="showLogin" :site-name="loginSite" />
 </template>

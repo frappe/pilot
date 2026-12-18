@@ -42,6 +42,8 @@ from pilot.tasks.new_site import NewSiteTask
 from pilot.tasks.reinstall_site import ReinstallSiteTask
 from pilot.tasks.rename_site import RenameSiteTask
 
+LOGIN_REASON_MAX_LENGTH = 500
+
 
 @sites_bp.get("")
 def list_sites():
@@ -309,8 +311,16 @@ def create_login_link(name: str):
     if not site_exists(bench_root, name):
         return site_not_found()
     user, full_name = Session.get_login_user(g.jwt_claims)
+    reason = (request.get_json(silent=True) or {}).get("reason") or ""
+    if not isinstance(reason, str) or len(reason) > LOGIN_REASON_MAX_LENGTH:
+        return error_response(
+            "invalid_reason", f"Reason must be text of at most {LOGIN_REASON_MAX_LENGTH} characters.", 422
+        )
     try:
-        url = Bench(bench_root).site(name).admin_login_url(user=user, full_name=full_name)
+        site = Bench(bench_root).site(name)
+        url = site.admin_login_url(
+            user=user, full_name=full_name, reason=reason.strip(), actor=(g.jwt_claims or {}).get("email", "")
+        )
     except Exception:
         return error_response(
             "configuration_unavailable",
