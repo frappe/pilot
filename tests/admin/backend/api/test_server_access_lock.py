@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -7,16 +8,17 @@ from admin.backend.api.responses import error_response
 from admin.backend.api.v1.sites.shared import server_access_locked_response
 from pilot.integrations.central.client import CentralClientError
 from tests.admin.backend.test_admin_app import _client
+from tests.admin.sync_client import run_async, run_in_request
 
 CREDENTIALS = {"central_endpoint": "https://central.example", "central_auth_token": "token"}
 
 
 @pytest.fixture
 def site_request(tmp_path):
-    """A request that holds a single site's token on a server that Central manages."""
+    """A request that holds a single site's token on a server that Central manages. `check` answers
+    as server_access_locked_response does inside that request."""
     client = _client(tmp_path / "benches" / "current")
     with (
-        client.application.test_request_context(),
         patch("admin.backend.middleware.is_bench_scoped", return_value=False),
         patch("pilot.core.bench.Bench") as bench,
         patch(
@@ -25,7 +27,9 @@ def site_request(tmp_path):
         ),
     ):
         bench.return_value.config.central.enabled = True
-        yield bench
+        yield SimpleNamespace(
+            bench=bench, check=lambda: run_in_request(client.application, server_access_locked_response)
+        )
 
 
 def _locked(value):
@@ -37,39 +41,39 @@ def _locked(value):
 
 def test_a_locked_server_refuses_a_site_token(site_request) -> None:
     with _locked(True):
-        body, status = server_access_locked_response()
+        body, status = site_request.check()
 
     assert status == 403
-    assert body.get_json()["error"]["code"] == "upgrade_required"
+    assert run_async(body.get_json())["error"]["code"] == "upgrade_required"
 
 
 def test_an_unlocked_server_allows_a_site_token(site_request) -> None:
     with _locked(False):
-        assert server_access_locked_response() is None
+        assert site_request.check() is None
 
 
 def test_an_unreachable_central_keeps_the_request_waiting(site_request) -> None:
     with _locked(CentralClientError("down")):
-        _, status = server_access_locked_response()
+        _, status = site_request.check()
 
     assert status == 503
 
 
 def test_a_bench_session_is_never_locked(site_request) -> None:
     with patch("admin.backend.middleware.is_bench_scoped", return_value=True), _locked(True):
-        assert server_access_locked_response() is None
+        assert site_request.check() is None
 
 
 def test_a_server_without_central_is_never_locked(site_request) -> None:
-    site_request.return_value.config.central.enabled = False
+    site_request.bench.return_value.config.central.enabled = False
 
     with _locked(True):
-        assert server_access_locked_response() is None
+        assert site_request.check() is None
 
 
 def test_a_central_server_that_cannot_read_its_credential_keeps_the_request_waiting(site_request) -> None:
     with patch("pilot.integrations.central.metadata.InstanceMetadata.get_credentials", return_value=None):
-        _, status = server_access_locked_response()
+        _, status = site_request.check()
 
     assert status == 503
 
@@ -94,7 +98,7 @@ def test_a_locked_server_keeps_its_site_config_unchanged(tmp_path) -> None:
 
 def test_a_central_that_stalls_keeps_the_request_waiting(site_request) -> None:
     with patch("urllib.request.urlopen", side_effect=TimeoutError("read timed out")):
-        _, status = server_access_locked_response()
+        _, status = site_request.check()
 
     assert status == 503
 

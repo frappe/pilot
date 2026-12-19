@@ -15,6 +15,7 @@ from pilot.exceptions import (
     TaskNotFoundError,
     TaskNotRunningError,
 )
+from tests.admin.sync_client import run_async, run_in_request
 
 
 def test_api_prefixes_define_one_version_boundary() -> None:
@@ -26,23 +27,27 @@ def test_resource_response_helpers_define_creation_and_deletion_contracts(
     tmp_path: Path,
 ) -> None:
     app = create_app(tmp_path)
-    with app.test_request_context():
-        created = created_response({"id": "one"}, "/api/v1/resources/one")
-        accepted = accepted_response({"id": "task-one"}, "/api/v1/tasks/task-one")
-        deleted = no_content_response()
+    created, accepted, deleted = run_in_request(
+        app,
+        lambda: (
+            created_response({"id": "one"}, "/api/v1/resources/one"),
+            accepted_response({"id": "task-one"}, "/api/v1/tasks/task-one"),
+            no_content_response(),
+        ),
+    )
 
-    assert (created.status_code, created.headers["Location"], created.get_json()) == (
+    assert (created.status_code, created.headers["Location"], run_async(created.get_json())) == (
         201,
         "/api/v1/resources/one",
         {"id": "one"},
     )
-    assert (accepted.status_code, accepted.headers["Location"], accepted.get_json()) == (
+    assert (accepted.status_code, accepted.headers["Location"], run_async(accepted.get_json())) == (
         202,
         "/api/v1/tasks/task-one",
         {"id": "task-one"},
     )
     assert deleted.status_code == 204
-    assert deleted.get_data() == b""
+    assert run_async(deleted.get_data()) == b""
 
 
 def test_health_is_an_open_liveness_check(tmp_path: Path) -> None:

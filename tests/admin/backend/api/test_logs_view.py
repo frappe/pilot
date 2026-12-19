@@ -135,9 +135,12 @@ def test_a_quiet_log_stream_sends_a_heartbeat_comment(tmp_path: Path) -> None:
 def test_follow_file_sends_a_heartbeat_when_the_file_stays_quiet(tmp_path: Path, monkeypatch) -> None:
     import admin.backend.providers.server.logs as logs_module
     from admin.backend.providers.server.logs import LogProvider
+    from pilot.internal.streams import Pause
 
     _make_log(tmp_path, "web.log", "")
     clock = iter(range(0, 1000, 10))
     monkeypatch.setattr(logs_module.time, "monotonic", lambda: next(clock))
 
-    assert next(LogProvider(tmp_path).follow_file("web.log")) is None
+    lines = LogProvider(tmp_path).follow_file("web.log")
+
+    assert next(line for line in lines if not isinstance(line, Pause)) is None
