@@ -190,7 +190,7 @@ Node.js builds get a heap of 75% of the cap through `NODE_OPTIONS=--max-old-spac
 
 Each bench with a managed Admin runs one long-running Pilot process, its daemon: `python -m pilot.core.server.daemon --bench-root <bench>`. With systemd it is the unit `<bench>-admin.service`. With supervisor it is the bench's `admin` program. It does these jobs:
 
-- It serves the bench's Admin on `127.0.0.1:<admin.internal_port>`. The Quart app runs on uvicorn, and its sync views run on a pool of 4 threads.
+- It serves the bench's Admin on `127.0.0.1:<admin.internal_port>`. The Quart app runs on uvicorn, and its sync views run on a pool of 4 threads. A view reads its request body on its own thread, and the Admin receives at most 1 MiB ahead of it, so an upload does not grow the daemon's memory.
 - It runs the bench's task worker. A task is a child process, and the unit sets `KillMode=process`, so a running task outlives a restart and the next process's worker takes it over.
 - It can run the host monitor, see [Monitoring](#monitoring).
 
