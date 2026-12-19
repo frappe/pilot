@@ -1,0 +1,44 @@
+import asyncio
+import threading
+from urllib.parse import quote
+
+from a2wsgi import ASGIMiddleware
+from quart import Quart
+from werkzeug.test import Client
+
+# Characters a browser leaves unescaped in a query string.
+QUERY_SAFE = "%&=+/:,;@?!$'()*-._~[]"
+
+# One event loop for every test client, so clients do not each leave a loop thread running.
+TEST_LOOP = asyncio.new_event_loop()
+threading.Thread(target=TEST_LOOP.run_forever, name="test-client-loop", daemon=True).start()
+
+
+class SyncApp(ASGIMiddleware):
+    """A Quart app as a WSGI app, so tests drive it with Werkzeug's synchronous client. Other
+    attributes, such as `config`, come from the Quart app."""
+
+    def __init__(self, app: Quart) -> None:
+        super().__init__(app, loop=TEST_LOOP)
+
+    def __getattr__(self, name: str):
+        return getattr(self.app, name)
+
+    def __call__(self, environ, start_response):
+        # a2wsgi passes the query string on as ASCII, and sets the client only with a port.
+        environ["QUERY_STRING"] = quote(environ.get("QUERY_STRING", "").encode("latin-1"), safe=QUERY_SAFE)
+        environ.setdefault("REMOTE_PORT", "0")
+
+        def start_with_titled_headers(status, headers, *rest):
+            # uvicorn sends lowercase names; tests compare them as a browser shows them.
+            return start_response(status, [(name.title(), value) for name, value in headers], *rest)
+
+        return super().__call__(environ, start_with_titled_headers)
+
+
+def sync_test_client(app: Quart, use_cookies: bool = True) -> Client:
+    """A synchronous test client for the app."""
+    return Client(SyncApp(app), use_cookies=use_cookies)
+
+
+Quart.test_client = sync_test_client  # type: ignore[assignment]

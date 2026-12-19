@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import request
+from quart import request
 
 from admin.backend.api.errors import ApiProblem
 from admin.backend.api.responses import accepted_response, created_response, no_content_response

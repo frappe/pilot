@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from flask import Flask
+from quart import Quart
 
 from admin.backend.api.v1.settings import settings_bp
+from admin.backend.middleware import install_body_reader
 from pilot.config import BenchConfig
 
 
@@ -17,7 +18,8 @@ def _client(bench_root: Path, production: bool = True):
     config.production.enabled = production
     config.production.process_manager = "systemd"
     (bench_root / "bench.toml").write_text(config.dumps())
-    app = Flask(__name__)
+    app = Quart(__name__)
+    install_body_reader(app)
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(settings_bp, url_prefix="/api/v1/settings")
     return app.test_client()

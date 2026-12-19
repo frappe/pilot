@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from flask import Flask
+from quart import Quart
 
 from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.v1.tasks import task_worker_bp, tasks_bp
+from admin.backend.middleware import install_body_reader
 from pilot.core.bench import Bench
 from pilot.exceptions import TaskNotFoundError
 from pilot.internal.tasks.store import TaskStore
@@ -20,7 +21,8 @@ RETRY_TASK_ID = "20260715-120100-ddeeff"
 
 
 def client(bench_root: Path):
-    app = Flask(__name__)
+    app = Quart(__name__)
+    install_body_reader(app)
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(tasks_bp, url_prefix="/api/v1/tasks")
     app.register_blueprint(task_worker_bp, url_prefix="/api/v1")
