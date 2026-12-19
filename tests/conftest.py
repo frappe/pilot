@@ -1,7 +1,18 @@
 import pytest
+from quart import Quart
 
 import pilot
 from pilot.internal import password_hash
+from tests.admin.sync_client import end_open_requests, sync_test_client
+
+Quart.test_client = sync_test_client  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_request_outlives_its_test():
+    """A stream a test stops reading would poll on the shared loop for the rest of the run."""
+    yield
+    end_open_requests()
 
 
 @pytest.fixture(autouse=True)
