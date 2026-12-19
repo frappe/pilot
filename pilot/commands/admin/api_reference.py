@@ -27,7 +27,7 @@ class ApiReferenceCommand(Command):
         output = (
             Path(self.output).resolve() if self.output else Server().root / "docs" / "admin-api-reference.md"
         )
-        # The routes need Flask, which only the admin venv has.
+        # The routes need Quart, which only the admin venv has.
         admin = AdminEnvManager(Server().root)
         admin.install_python_deps()
         run_command([str(admin.python), "-m", "admin.backend.api.reference", str(output)], cwd=Server().root)
