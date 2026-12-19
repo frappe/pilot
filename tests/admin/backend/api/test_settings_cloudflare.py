@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import settings_bp
-from admin.backend.middleware import install_body_reader
 from pilot.config import BenchConfig
 
 

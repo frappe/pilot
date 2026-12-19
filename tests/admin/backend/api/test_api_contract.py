@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from quart import request
-
 from admin.backend.api.errors import ApiProblem
+from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_response, created_response, no_content_response
 from admin.backend.api.routes import API_ROOT_PREFIX, API_V1_PREFIX
 from admin.backend.app import create_app
@@ -170,18 +169,14 @@ def test_unhandled_api_errors_are_json_without_internal_details(tmp_path: Path) 
 
 def test_payload_too_large_is_a_json_api_error(tmp_path: Path) -> None:
     app = create_app(tmp_path)
-    app.config["MAX_CONTENT_LENGTH"] = 8
+    app.config["MAX_FORM_MEMORY_SIZE"] = 8
 
     @app.post("/api/v1/test-upload")
     @allow_unauthenticated
     def test_upload():
-        return request.get_data()
+        return ApiRequest.read_form()[0]
 
-    response = app.test_client().post(
-        "/api/v1/test-upload",
-        data=b'{"password":"too long"}',
-        content_type="application/json",
-    )
+    response = app.test_client().post("/api/v1/test-upload", data={"password": "too long"})
 
     assert response.status_code == 413
     assert response.get_json() == {

@@ -5,6 +5,7 @@ from pathlib import Path
 from quart import Quart, Response, render_template, send_from_directory
 from werkzeug.exceptions import NotFound
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.responses import error_response
 from admin.backend.api.routes import API_V1_PREFIX
@@ -56,6 +57,7 @@ def create_app(bench_root: Path) -> Quart:
     set_audit_context_provider(request_audit_context)
 
     install_auth_guard(app, bench_root)
+    install_body_reader(app)
     register_blueprints(app)
     register_editor_frontend(app)
     register_in_app_embed_frontend(app)

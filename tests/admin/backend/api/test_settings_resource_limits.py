@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import ConfigPatcher, build_settings_response, settings_bp
-from admin.backend.middleware import install_body_reader
 from pilot.config import BenchConfig
 from pilot.config.common import CommonConfig
 from pilot.config.mail import MailConfig

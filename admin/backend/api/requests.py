@@ -1,36 +1,17 @@
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from quart import current_app, g, request
+from werkzeug.datastructures import MultiDict
 
+from admin.backend.api.body import BodyReader
 from admin.backend.api.errors import ApiProblem
 from admin.backend.api.responses import accepted_task_response
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
-
-
-class BodyReader:
-    """The current request's raw body as a blocking file, for a sync view on a thread. Each read
-    waits for the event loop to receive the next part."""
-
-    def __init__(self) -> None:
-        self.body = request.body
-        self.loop: asyncio.AbstractEventLoop = g.loop
-        self.rest = b""
-
-    def read(self, size: int) -> bytes:
-        """Up to `size` bytes; empty at the end of the body."""
-        if not self.rest:
-            try:
-                self.rest = asyncio.run_coroutine_threadsafe(self.body.__anext__(), self.loop).result()
-            except StopAsyncIteration:
-                return b""
-        data, self.rest = self.rest[:size], self.rest[size:]
-        return data
 
 
 class ApiRequest:
@@ -50,13 +31,22 @@ class ApiRequest:
 
     @staticmethod
     def read_json() -> Any:
-        """The JSON body, read before the view, or None."""
+        """The JSON body, or None. A sync view reads it once, on its own thread."""
+        if "json_body" not in g:
+            g.json_body = BodyReader().read_json()
         return g.json_body
 
     @staticmethod
-    def get_json_body() -> dict:
+    def read_form() -> tuple[MultiDict, MultiDict]:
+        """The fields and files of a form body. A sync view reads them once, on its own thread."""
+        if "form" not in g:
+            g.form = BodyReader().read_form()
+        return g.form
+
+    @classmethod
+    def get_json_body(cls) -> dict:
         """The JSON object body; raise a 400 malformed_request problem for anything else."""
-        data = g.json_body
+        data = cls.read_json()
         if not isinstance(data, dict):
             raise ApiProblem("malformed_request", "Expected a JSON object.", 400)
         return data

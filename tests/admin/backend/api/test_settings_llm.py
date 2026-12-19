@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import (
     ConfigPatcher,
     build_settings_response,
     settings_bp,
 )
-from admin.backend.middleware import install_body_reader
 from pilot.config import BenchConfig
 from pilot.integrations.llm import DEFAULT_SYSTEM_PROMPT, system_prompt_path
 from pilot.integrations.llm.frappe_llm import FrappeLLMIntegration

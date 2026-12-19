@@ -3,8 +3,8 @@ from unittest.mock import Mock
 import pytest
 from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import ConfigPatcher, s3_provider_options, settings_bp
-from admin.backend.middleware import install_body_reader
 from pilot.config import S3Config
 from pilot.config.bench import BenchConfig
 from pilot.core.bench.settings.payload import SettingsPayload

@@ -65,8 +65,8 @@ def test_patcher_leaves_firewall_untouched_when_absent() -> None:
 def test_my_ip_route_ignores_x_real_ip_from_untrusted_peer() -> None:
     from quart import Quart
 
+    from admin.backend.api.body import install_body_reader
     from admin.backend.api.v1.settings import network_bp
-    from admin.backend.middleware import install_body_reader
 
     app = Quart(__name__)
 
@@ -82,8 +82,8 @@ def test_my_ip_route_ignores_x_real_ip_from_untrusted_peer() -> None:
 def test_my_ip_route_reads_x_real_ip_from_trusted_peer() -> None:
     from quart import Quart
 
+    from admin.backend.api.body import install_body_reader
     from admin.backend.api.v1.settings import network_bp
-    from admin.backend.middleware import install_body_reader
 
     app = Quart(__name__)
 

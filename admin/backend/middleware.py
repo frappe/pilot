@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import asyncio
 import functools
 import ipaddress
 import threading
 from enum import StrEnum
 
 from quart import Quart, current_app, g, request
-from werkzeug.datastructures import MultiDict
 
 from admin.backend.api.responses import error_response
 from admin.backend.api.routes import is_api_path
@@ -137,23 +135,6 @@ def install_auth_guard(app: Quart, bench_root) -> None:
         g.jwt_claims = None
         g.jwt_token = None
         return _check_auth_request(app, bench_root)
-
-    install_body_reader(app)
-
-
-def install_body_reader(app: Quart) -> None:
-    """Read each authorized request's JSON or form body before its view, so a sync view on a
-    thread reads it without awaiting."""
-
-    @app.before_request
-    async def read_body() -> None:
-        g.json_body = None
-        g.form, g.files = MultiDict(), MultiDict()
-        g.loop = asyncio.get_running_loop()
-        if request.mimetype == "multipart/form-data":
-            g.form, g.files = await request.form, await request.files
-        elif request.is_json:
-            g.json_body = await request.get_json(silent=True)
 
 
 def _check_auth_request(app: Quart, bench_root):

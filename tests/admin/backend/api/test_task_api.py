@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.v1.tasks import task_worker_bp, tasks_bp
-from admin.backend.middleware import install_body_reader
 from pilot.core.bench import Bench
 from pilot.exceptions import TaskNotFoundError
 from pilot.internal.tasks.store import TaskStore

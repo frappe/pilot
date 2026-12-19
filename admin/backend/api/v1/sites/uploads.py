@@ -4,7 +4,8 @@ from pathlib import Path
 
 from quart import jsonify, request
 
-from admin.backend.api.requests import ApiRequest, BodyReader
+from admin.backend.api.body import BodyReader
+from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
 from admin.backend.api.v1.sites import sites_bp
 from admin.backend.api.v1.sites.shared import malformed_body, site_name, site_not_found

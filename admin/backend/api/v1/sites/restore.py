@@ -5,7 +5,7 @@ import secrets
 import shutil
 from pathlib import Path
 
-from quart import g, jsonify
+from quart import jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response, to_response
@@ -54,10 +54,11 @@ def restore_site_from_upload(name: str):
     bench_root = ApiRequest.get_bench_root()
     if not site_exists(bench_root, name):
         return site_not_found()
-    parts = _parts(g.form.getlist("parts"))
+    form, files = ApiRequest.read_form()
+    parts = _parts(form.getlist("parts"))
     if parts is None:
         return _invalid(f"Choose what to restore: {', '.join(RESTORE_PARTS)}.")
-    if missing := [part for part in parts if part not in g.files]:
+    if missing := [part for part in parts if part not in files]:
         return _invalid(f"Upload the {' and '.join(missing)} file.")
 
     # The task's cleanup-site-restore callback removes this directory if the restore fails.
@@ -67,8 +68,8 @@ def restore_site_from_upload(name: str):
     fields = [*parts, "config"] if "database" in parts else parts
     try:
         for field in fields:
-            if upload := g.files.get(field):
-                save_upload(upload, upload_dir / upload_file_name(field, upload.filename or ""))
+            if upload := files.get(field):
+                upload.save(upload_dir / upload_file_name(field, upload.filename or ""))
         response = to_response(_queue(bench_root, name, parts, upload_dir=str(upload_dir), idempotent=False))
     except Exception:
         shutil.rmtree(upload_dir, ignore_errors=True)
@@ -76,12 +77,6 @@ def restore_site_from_upload(name: str):
     if response.status_code >= 400:
         shutil.rmtree(upload_dir, ignore_errors=True)
     return response
-
-
-def save_upload(upload, path: Path) -> None:
-    """Write an uploaded file to the path."""
-    with path.open("wb") as target:
-        shutil.copyfileobj(upload.stream, target)
 
 
 def _restore_from_chunked_upload(bench_root: Path, name: str, parts: list[str], upload_id):
@@ -223,7 +218,7 @@ def _skips_failing_patches() -> bool:
     data = ApiRequest.read_json()
     if isinstance(data, dict):
         return data.get("skip_failing_patches") is True
-    return g.form.get("skip_failing_patches") == "true"
+    return ApiRequest.read_form()[0].get("skip_failing_patches") == "true"
 
 
 def _parts(value) -> list[str] | None:
