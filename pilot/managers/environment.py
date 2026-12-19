@@ -125,10 +125,9 @@ class AdminEnvManager:
         pyproject = self.venv_path.parent / "pyproject.toml"
         if not pyproject.exists():
             return [
-                "flask>=3.0",
+                "quart>=0.22",
                 "psutil>=5.9",
                 "pymysql>=1.1",
-                "a2wsgi>=1.10",
                 "uvicorn>=0.30",
                 "pyjwt[crypto]>=2.8",
             ]

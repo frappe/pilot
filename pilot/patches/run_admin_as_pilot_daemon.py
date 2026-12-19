@@ -6,7 +6,7 @@ from pathlib import Path
 
 PATCH_NAME = Path(__file__).stem
 # What the daemon imports to stay up.
-DAEMON_IMPORTS = "import a2wsgi, uvicorn, pilot.core.server.daemon"
+DAEMON_IMPORTS = "import quart, uvicorn, pilot.core.server.daemon"
 
 
 def run(benches_root: Path) -> None:
