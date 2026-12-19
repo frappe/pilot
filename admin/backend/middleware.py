@@ -277,7 +277,6 @@ def rate_limit(attempts: int, seconds: int, user_ip: bool = True):
 
 def _get_window(view, attempts: int, seconds: int) -> SlidingWindow:
     """One SlidingWindow per (Quart app, decorated view), created on first use."""
-    app = current_app._get_current_object()
     with _WINDOWS_LOCK:
-        windows = app.extensions.setdefault("rate_limit_windows", {})
+        windows = current_app.extensions.setdefault("rate_limit_windows", {})
         return windows.setdefault(view, SlidingWindow(attempts, seconds))
