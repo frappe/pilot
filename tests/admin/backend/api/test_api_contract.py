@@ -176,7 +176,9 @@ def test_payload_too_large_is_a_json_api_error(tmp_path: Path) -> None:
     def test_upload():
         return ApiRequest.read_form()[0]
 
-    response = app.test_client().post("/api/v1/test-upload", data={"password": "too long"})
+    response = app.test_client().post(
+        "/api/v1/test-upload", data={"password": "too long"}, content_type="multipart/form-data"
+    )
 
     assert response.status_code == 413
     assert response.get_json() == {
