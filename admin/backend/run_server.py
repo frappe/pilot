@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import socket
 import subprocess
@@ -105,7 +106,9 @@ def serve(sockets: list[socket.socket] | None) -> None:
 
     arguments = get_arguments()
     TaskWorkerControl(Path(arguments.bench_root)).start_background_worker()
-    AdminServer(get_server_config(arguments.port)).run(sockets=sockets)
+    # uvicorn raises Ctrl+C again once it has stopped, as its own command line expects.
+    with contextlib.suppress(KeyboardInterrupt):
+        AdminServer(get_server_config(arguments.port)).run(sockets=sockets)
 
 
 def main() -> None:
