@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import codecs
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from typing import TypedDict
 
-from flask import Response, current_app, jsonify, request, stream_with_context
+from quart import current_app, jsonify
 
+from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
+from admin.backend.api.streams import event_stream
 from admin.backend.api.v1.sites import sites_bp
 from admin.backend.api.v1.sites.shared import malformed_body, site_not_found
 from admin.backend.draining import is_draining
@@ -16,6 +18,7 @@ from pilot.core.site.console.completions import ConsoleCompletions
 from pilot.core.site.console.script import SiteScript
 from pilot.exceptions import CommandError, ScriptBusyError
 from pilot.internal.site_paths import site_exists
+from pilot.internal.streams import Pause
 
 
 class ConsoleOutputEvent(TypedDict):
@@ -46,7 +49,7 @@ class ConsoleDocType(TypedDict):
 @sites_bp.post("/<name>/console")
 def run_console_script(name: str):
     """Run a Python script with Frappe connected to the site and stream its output as events. Needs a bench session; one script runs at a time."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     code, commit = data.get("code"), data.get("commit", False)
@@ -62,11 +65,7 @@ def run_console_script(name: str):
         return error_response("invalid_script", str(error), 422)
 
     bench.audit_action("console_script", {"site": name, "commit": commit, "code": code})
-    return Response(
-        stream_with_context(_stream_script_events(script)),
-        mimetype="text/event-stream",
-        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
-    )
+    return event_stream(_stream_script_events(script))
 
 
 @sites_bp.get("/<name>/console/doctypes")
@@ -94,12 +93,14 @@ def _suggestions_response(name: str, read: Callable[[ConsoleCompletions], object
         return error_response("completions_unavailable", "Could not load suggestions from the site.", 503)
 
 
-def _stream_script_events(script: SiteScript) -> Iterator[str]:
-    """Yield the script output as events."""
+def _stream_script_events(script: SiteScript) -> Generator[str | Pause, None, None]:
+    """Yield the script output as events, passing pauses through."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     try:
         for chunk in script.run(should_stop=is_draining):
-            if chunk is None:
+            if isinstance(chunk, Pause):
+                yield chunk
+            elif chunk is None:
                 yield ": heartbeat\n\n"
             elif text := decoder.decode(chunk):
                 yield _format_event(ConsoleOutputEvent(output=text))

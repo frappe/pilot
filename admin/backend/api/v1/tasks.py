@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 
-from flask import (
+from quart import (
     Blueprint,
     Response,
     jsonify,
     request,
-    stream_with_context,
     url_for,
 )
 
@@ -18,6 +17,7 @@ from admin.backend.api.responses import (
     error_response,
     no_content_response,
 )
+from admin.backend.api.streams import event_stream, play
 from admin.backend.draining import is_draining
 from pilot.exceptions import (
     TaskConflictError,
@@ -25,6 +25,7 @@ from pilot.exceptions import (
     TaskNotFoundError,
     TaskNotRunningError,
 )
+from pilot.internal.streams import Pause
 from pilot.managers.task import (
     TaskActivityReader,
     TaskReader,
@@ -147,17 +148,16 @@ def task_events(task_id: str):
     except ValueError:
         skip = 0
 
-    return Response(
-        stream_with_context(_task_event_messages(reader, task_id, skip)),
-        mimetype="text/event-stream",
-        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
-    )
+    return event_stream(_task_event_messages(reader, task_id, skip))
 
 
-def _task_event_messages(reader: TaskReader, task_id: str, skip: int) -> Iterator[str]:
+def _task_event_messages(reader: TaskReader, task_id: str, skip: int) -> Generator[str | Pause, None, None]:
     """SSE messages, without the output events the client already has."""
     event_id = 0
     for event in reader.stream_output(task_id, should_stop=is_draining):
+        if isinstance(event, Pause):
+            yield event
+            continue
         if event is None:
             yield ": heartbeat\n\n"
             continue
@@ -182,7 +182,7 @@ def task_output(task_id: str):
     if not task.output_path.exists():
         return error_response("task_output_not_found", "Task output is not available.", 404)
     return Response(
-        stream_with_context(reader.iter_output(task_id)),
+        play(reader.iter_output(task_id)),
         mimetype="text/plain",
         headers={"Content-Disposition": f'attachment; filename="{task_id}_output.log"'},
     )
@@ -229,11 +229,7 @@ def debug_task(task_id: str):
         except LLMError as error:
             yield sse_message({"type": "error", "message": str(error)})
 
-    return Response(
-        stream_with_context(generate()),
-        mimetype="text/event-stream",
-        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
-    )
+    return event_stream(generate())
 
 
 @task_worker_bp.get("/task-worker")
