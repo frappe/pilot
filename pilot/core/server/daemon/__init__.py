@@ -39,7 +39,7 @@ class PilotDaemon:
     drain_seconds = 30
     join_seconds = 5.0
     worker_check_seconds = 15.0
-    # Threads of the Admin, which bound its concurrent requests and open event streams.
+    # Threads of the Admin, which bound its sync views and event stream steps running at once.
     admin_threads = 4
 
     def __init__(self, bench_root: Path) -> None:
@@ -47,7 +47,7 @@ class PilotDaemon:
         self.traffic = Traffic()
         self.draining = threading.Event()
         self.restarting = threading.Event()
-        # A second exit signal: the requests still on their threads are not waited for.
+        # A second exit signal: the work still on the Admin's threads is not waited for.
         self.stopping_now = threading.Event()
         self.monitor_stop = threading.Event()
         self.monitor: MonitorLease | None = None

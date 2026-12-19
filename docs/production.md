@@ -190,13 +190,13 @@ Node.js builds get a heap of 75% of the cap through `NODE_OPTIONS=--max-old-spac
 
 Each bench with a managed Admin runs one long-running Pilot process, its daemon: `python -m pilot.core.server.daemon --bench-root <bench>`. With systemd it is the unit `<bench>-admin.service`. With supervisor it is the bench's `admin` program. It does these jobs:
 
-- It serves the bench's Admin on `127.0.0.1:<admin.internal_port>`. The Flask app runs on uvicorn through a2wsgi, on 4 threads.
+- It serves the bench's Admin on `127.0.0.1:<admin.internal_port>`. The Quart app runs on uvicorn, and its sync views run on a pool of 4 threads.
 - It runs the bench's task worker. A task is a child process, and the unit sets `KillMode=process`, so a running task outlives a restart and the next process's worker takes it over.
 - It can run the host monitor, see [Monitoring](#monitoring).
 
 With systemd, the socket unit `<bench>-admin.socket` holds the Admin port, so requests wait in its queue while the daemon restarts instead of getting a 502. The service starts at boot and has `Restart=always`. `pilot stop` stops the workload and the daemon, so the bench runs no task until `pilot start`.
 
-The daemon is always on. To give memory back it starts itself again in place, with the same PID and the same open socket, after 5000 requests or when 600 seconds passed without a request after at least one. It never does so while a request or a task is active. On a stop it finishes the requests still running before it leaves, within the process manager's stop timeout. A second stop signal makes it exit at once.
+The daemon is always on. To give memory back it starts itself again in place, with the same PID and the same open socket, after 5000 requests or when 600 seconds passed without a request after at least one. It never does so while a request or a task is active, or while the work of a request still runs on an Admin thread. On a stop it finishes the requests still running before it leaves, within the process manager's stop timeout. A second stop signal makes it exit at once.
 
 An Admin that fails to load keeps its port and answers 503. A later request loads it again, at most once every 10 seconds, so a repaired bench serves again without a daemon restart. Each failed load writes its traceback to the log.
 
@@ -204,7 +204,7 @@ Its log goes to `<bench>/logs/admin.log`, and the output of a crash goes to `<be
 
 The upgrade patch `run_admin_as_pilot_daemon` moves a host from the gunicorn Admin and the `pilot-monitor.service` unit to the daemon. It checks that the Admin environment can import the daemon before it changes a unit. It then writes each systemd bench's Admin unit again, restarts it, and checks that the service runs. An Admin that `pilot stop` stopped gets the new unit and stays stopped. A supervisor bench gets its supervisord config again, so its `admin` program runs the new command. Every bench is tried, and the patch fails with the names of the benches that did not move. The patch removes the monitor unit when at least one bench moved, or when the host has no bench. Until then the monitor unit runs the host monitor only while no daemon holds the monitor lock.
 
-An update can stop before its patches run, for example when the Admin packages cannot be downloaded. The gunicorn Admin unit of the older Pilot is then still in place, and `admin/backend/wsgi.py` lets it start the Admin and the task worker on the new code. Run the update again to move the host to the daemon.
+An update can stop before its patches run, for example when the Admin packages cannot be downloaded. Run the update again to move the host to the daemon.
 
 ## Monitoring
 

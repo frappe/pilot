@@ -75,11 +75,14 @@ def test_restart_is_due_at_the_limit_or_idle_after_work(traffic: Traffic, is_due
     assert watch(traffic).is_restart_due is is_due
 
 
-def test_no_restart_with_a_request_in_flight_or_a_task_active() -> None:
+def test_no_restart_with_a_request_in_flight_work_running_or_a_task_active() -> None:
     busy = served(5000)
     busy.in_flight = 1
+    working = served(5000)
+    working.running_work = 1
 
     assert not watch(busy).is_restart_due
+    assert not watch(working).is_restart_due
     assert not watch(served(5000), has_active_task=True).is_restart_due
 
 

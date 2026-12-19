@@ -8,7 +8,8 @@ import socket
 import threading
 import time
 import typing
-from collections.abc import Awaitable, Callable, Iterable, Iterator, MutableMapping
+from collections.abc import Awaitable, Callable, Iterator, MutableMapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -17,23 +18,25 @@ if typing.TYPE_CHECKING:
 
 
 ASGIApp = Callable[..., Awaitable[None]]
+Parameters = typing.ParamSpec("Parameters")
+Result = typing.TypeVar("Result")
 
 logger = logging.getLogger("pilot.daemon")
 
 SOCKET_FDS_VARIABLE = "PILOT_DAEMON_SOCKET_FDS"
-# Where a request's scope holds the event that says its client has gone.
-CLIENT_GONE = "pilot.client_gone"
 SYSTEMD_FIRST_FD = 3
 LISTEN_BACKLOG = 2048
 
 
 class Traffic:
-    """The finished requests, the requests in flight, and the time of the last request."""
+    """The finished requests, the requests in flight, the work running on the Admin's threads, and the
+    time of the last request."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.requests = 0
         self.in_flight = 0
+        self.running_work = 0
         self.last_request = time.monotonic()
 
     @contextmanager
@@ -49,10 +52,57 @@ class Traffic:
                 self.requests += 1
                 self.last_request = time.monotonic()
 
+    @contextmanager
+    def track_work(self) -> Iterator[None]:
+        """Count one work item on an Admin thread as running for the block."""
+        with self._lock:
+            self.running_work += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self.running_work -= 1
+
+    @property
+    def is_busy(self) -> bool:
+        """Whether a request is in flight or work runs on an Admin thread."""
+        return bool(self.in_flight or self.running_work)
+
     @property
     def idle_seconds(self) -> float:
         """Seconds since the last request finished, or since the start before the first."""
         return time.monotonic() - self.last_request
+
+
+class AdminThreads(ThreadPoolExecutor):
+    """The Admin's threads, which run its sync views and stream steps as the event loop's default
+    executor. Each work item counts as running in the traffic until it ends: on a disconnect Quart
+    cancels the request, but a view already on a thread runs to its end."""
+
+    def __init__(self, threads: int, traffic: Traffic) -> None:
+        super().__init__(max_workers=threads, thread_name_prefix="admin")
+        self.traffic = traffic
+
+    def submit(
+        self, function: Callable[Parameters, Result], /, *args: Parameters.args, **kwargs: Parameters.kwargs
+    ) -> Future[Result]:
+        return super().submit(self.run_work, function, *args, **kwargs)
+
+    def run_work(
+        self, function: Callable[Parameters, Result], /, *args: Parameters.args, **kwargs: Parameters.kwargs
+    ) -> Result:
+        """Run one work item, counted in the traffic."""
+        with self.traffic.track_work():
+            return function(*args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Take no new work, without waiting. asyncio.run calls this as it closes the event loop, where a
+        wait would hold the daemon's stop; `wait_for_work` waits instead, which the daemon bounds."""
+        super().shutdown(wait=False, cancel_futures=cancel_futures)
+
+    def wait_for_work(self) -> None:
+        """Take no new work, and wait for the work still queued or running."""
+        super().shutdown(wait=True)
 
 
 async def send_status(send: Callable, status: int, body: bytes) -> None:
@@ -63,19 +113,17 @@ async def send_status(send: Callable, status: int, body: bytes) -> None:
 
 
 class AdminApp:
-    """The bench's Admin on a pool of threads, counting each HTTP request in the traffic. While it fails
-    to load it answers 503, and a request loads it again at most once every `retry_seconds`, so a
-    repaired bench serves without a daemon restart."""
+    """The bench's Quart Admin, with its sync work on the Admin's threads, counting each HTTP request in
+    the traffic. While it fails to load it answers 503, and a request loads it again at most once every
+    `retry_seconds`, so a repaired bench serves without a daemon restart."""
 
     retry_seconds = 10.0
 
     def __init__(self, bench_root: Path, threads: int, traffic: Traffic) -> None:
         self.bench_root = bench_root
-        self.threads = threads
         self.traffic = traffic
+        self.executor = AdminThreads(threads, traffic)
         self.app: ASGIApp | None = None
-        # Waits for the requests still running on threads after the server stopped.
-        self.finish_requests: Callable[[], None] = lambda: None
         self.loading = threading.Lock()
         self.last_attempt = 0.0
         self.load()
@@ -84,19 +132,15 @@ class AdminApp:
         """Load the Admin. A failure is logged with its traceback, and the Admin stays unloaded."""
         self.last_attempt = time.monotonic()
         try:
-            from a2wsgi import WSGIMiddleware
-
             from admin.backend.app import create_app
             from admin.backend.central_bootstrap import install_central_bootstrap_watcher
 
             app = create_app(self.bench_root)
             install_central_bootstrap_watcher(app, self.bench_root)
-            middleware = WSGIMiddleware(stop_when_client_gone(app), workers=self.threads)
         except Exception:
             logger.exception("the Admin of %s failed to load", self.bench_root)
             return
-        self.finish_requests = middleware.executor.shutdown
-        self.app = DisconnectWatch(middleware)
+        self.app = app
 
     @property
     def is_retry_due(self) -> bool:
@@ -106,6 +150,8 @@ class AdminApp:
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         if scope["type"] != "http":
             return
+        # uvicorn owns the event loop, so each request gives it the Admin's threads.
+        asyncio.get_running_loop().set_default_executor(self.executor)
         with self.traffic.track():
             await self.serve(scope, receive, send)
 
@@ -121,86 +167,6 @@ class AdminApp:
             await send_status(send, 503, b"Admin Unavailable")
             return
         await self.app(scope, receive, send)
-
-
-class DisconnectWatch:
-    """Tell a threaded app when its client has gone.
-
-    uvicorn drops what is sent on a closed connection without an error, so an event stream would run
-    on and keep its thread. This sets an event in the request's scope, which `stop_when_client_gone`
-    reads between two chunks."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
-        request = WatchedRequest(scope, receive)
-        try:
-            await self.app(scope, request.receive, send)
-        finally:
-            request.stop()
-
-
-class WatchedRequest:
-    """One request whose connection is watched once its body, if it has one, was read."""
-
-    def __init__(self, scope: dict, receive: Callable) -> None:
-        self.gone = scope[CLIENT_GONE] = threading.Event()
-        self._receive = receive
-        self.watcher: asyncio.Task | None = None
-        headers = dict(scope.get("headers", []))
-        self.has_body = headers.get(b"content-length", b"0") != b"0" or b"transfer-encoding" in headers
-        if not self.has_body:
-            self.watch()
-
-    async def receive(self) -> dict:
-        """The next message for the app. Without a body the watcher owns the connection's messages."""
-        if not self.has_body:
-            return {"type": "http.request", "body": b"", "more_body": False}
-        message = await self._receive()
-        if message["type"] == "http.disconnect":
-            self.gone.set()
-        elif not message.get("more_body", False):
-            self.watch()
-        return message
-
-    def watch(self) -> None:
-        """Wait for the disconnect, which is also what uvicorn reports when the response is complete."""
-        self.watcher = asyncio.get_running_loop().create_task(self.wait_until_gone())
-
-    async def wait_until_gone(self) -> None:
-        while (await self._receive())["type"] != "http.disconnect":
-            pass
-        self.gone.set()
-
-    def stop(self) -> None:
-        """Stop watching; the request is over."""
-        if self.watcher is not None:
-            self.watcher.cancel()
-
-
-def stop_when_client_gone(app: Callable) -> Callable:
-    """A WSGI app whose response ends once its client has gone, as a failed write ended it under a
-    server that writes from the app's own thread."""
-
-    def guarded(environ: dict, start_response: Callable) -> Iterator[bytes]:
-        gone = environ["asgi.scope"].get(CLIENT_GONE)
-        return until_gone(app(environ, start_response), gone)
-
-    return guarded
-
-
-def until_gone(chunks: Iterable[bytes], gone: threading.Event | None) -> Iterator[bytes]:
-    """The chunks until the event is set, closing the response either way."""
-    try:
-        for chunk in chunks:
-            if gone is not None and gone.is_set():
-                return
-            yield chunk
-    finally:
-        close = getattr(chunks, "close", None)
-        if close is not None:
-            close()
 
 
 def pop_inherited_fds(environment: MutableMapping[str, str]) -> list[int]:
@@ -327,10 +293,10 @@ class WebServer:
         self.server.force_exit = self.server.force_exit or force
 
     def finish_requests(self, timeout: float | None, stop: threading.Event) -> None:
-        """Wait for the requests that outlived the drain time, for at most `timeout` seconds and only
-        until `stop` is set. uvicorn drops their connections then, but an Admin request keeps its
-        thread, and cutting one short can leave its work half done."""
-        thread = threading.Thread(target=self.admin.finish_requests, daemon=True)
+        """Wait for the Admin work that outlived the drain time, for at most `timeout` seconds and only
+        until `stop` is set. uvicorn drops its connections then, but the work keeps its thread, and
+        cutting it short can leave it half done."""
+        thread = threading.Thread(target=self.admin.executor.wait_for_work, daemon=True)
         thread.start()
         deadline = time.monotonic() + (math.inf if timeout is None else timeout)
         while thread.is_alive() and not stop.is_set() and time.monotonic() < deadline:

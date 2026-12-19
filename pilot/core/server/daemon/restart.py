@@ -12,8 +12,9 @@ logger = logging.getLogger("pilot.daemon")
 
 
 class RestartWatch:
-    """Send SIGHUP to this process when it reached its request limit, or went idle after work,
-    while nothing is in flight and no task runs. A process that served nothing never restarts."""
+    """Send SIGHUP to this process when it reached its request limit, or went idle after work, while no
+    request is in flight, no work runs on an Admin thread, and no task runs. A process that served nothing
+    never restarts."""
 
     check_seconds = 15.0
 
@@ -49,7 +50,7 @@ class RestartWatch:
     @property
     def is_restart_due(self) -> bool:
         """Whether a restart can release memory now without cutting any work short."""
-        if self.traffic.in_flight or not (self.is_limit_reached or self.is_idle):
+        if self.traffic.is_busy or not (self.is_limit_reached or self.is_idle):
             return False
         return not self.has_active_task()
 
