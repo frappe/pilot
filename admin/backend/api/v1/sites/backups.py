@@ -134,7 +134,10 @@ async def download_backup_file(name: str, timestamp: str, file_id: str):
         return error_response("backup_not_found", "Backup file not found.", 404)
 
     bench.audit_action("backup", {"site": name, "event": "download", "timestamp": timestamp, "file": file_id})
-    return await send_file(target, as_attachment=True, attachment_filename=file_id)
+    response = await send_file(target, as_attachment=True, attachment_filename=file_id, conditional=True)
+    response.headers["Cache-Control"] = "no-cache"
+    response.accept_ranges = "bytes"
+    return response
 
 
 def _site_backups_dir(bench_root: Path, name: str) -> Path:

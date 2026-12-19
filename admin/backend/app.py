@@ -46,6 +46,7 @@ def create_app(bench_root: Path) -> Quart:
     app.config["MAX_CONTENT_LENGTH"] = None
     app.config["BODY_TIMEOUT"] = None
     app.config["RESPONSE_TIMEOUT"] = None
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = None
     app.config["TRUSTED_PROXY_PEERS"] = trusted_proxy_peers(bench_root)
     app.config["SESSION_COOKIE_SECURE"] = is_secure_cookie(bench_root)
 
@@ -195,7 +196,7 @@ def register_frontend(app: Quart) -> None:
                 if path.startswith("assets/"):
                     return "Asset not found.", 404
             else:
-                return _immutable(response) if path.startswith("assets/") else response
+                return _immutable(response) if path.startswith("assets/") else _revalidate(response)
         try:
             return _serve_index(dashboard_dir / "index.html", "/")
         except FileNotFoundError:

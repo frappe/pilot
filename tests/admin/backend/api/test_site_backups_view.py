@@ -159,6 +159,28 @@ def test_download_backup_file_serves_the_file(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.data == b"data"
+    assert (response.headers["Cache-Control"], response.headers["Accept-Ranges"]) == ("no-cache", "bytes")
+
+
+def test_download_backup_file_resumes_and_revalidates(tmp_path: Path) -> None:
+    bench_root = tmp_path / "benches" / "current"
+    _make_site(bench_root, "site.localhost")
+    _make_backup_file(bench_root, "site.localhost", "20240101_000000", "database.sql.gz")
+    client = _client(bench_root)
+    url = (
+        "/api/v1/sites/site.localhost/backups/20240101_000000/files/"
+        "20240101_000000-site.localhost-database.sql.gz/content"
+    )
+
+    resumed = client.get(url, headers={"Range": "bytes=2-"})
+    unchanged = client.get(url, headers={"If-None-Match": client.get(url).headers["ETag"]})
+
+    assert (resumed.status_code, resumed.data, resumed.headers["Content-Range"]) == (
+        206,
+        b"ta",
+        "bytes 2-3/4",
+    )
+    assert unchanged.status_code == 304
 
 
 def test_download_backup_file_is_audited(tmp_path: Path) -> None:
