@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from flask import Flask
+from quart import Quart
 
 from pilot.managers.task import TaskActivityReader
 
@@ -46,7 +46,7 @@ class AdminIdleWatchdog:
         self._active_requests = 0
         self._last_request = time.monotonic()
 
-    def install(self, app: Flask) -> None:
+    def install(self, app: Quart) -> None:
         """Track requests and start the watch thread."""
         app.before_request(self.request_started)
         app.teardown_request(self.request_finished)
@@ -107,7 +107,7 @@ class AdminIdleWatchdog:
 
 
 def install_idle_watchdog(
-    app: Flask,
+    app: Quart,
     bench_root: Path,
     timeout: float,
     owner: AdminProcessOwner,

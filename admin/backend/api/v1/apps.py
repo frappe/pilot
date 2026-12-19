@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from quart import Blueprint, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response
@@ -52,7 +52,7 @@ def marketplace():
 def install():
     """Queue getting an app, and installing it on sites when asked."""
     bench_root = ApiRequest.get_bench_root()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
 
     task_args, sites, response = _install_request(data, bench_root)
     if response is not None:
@@ -188,7 +188,7 @@ def switch_branch(name: str):
     bench_root = ApiRequest.get_bench_root()
     if validate_app_name(name) or not (bench_root / "apps" / name).is_dir():
         return error_response("app_not_found", f"App '{name}' not found in bench.", 404)
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     branch = data.get("branch") if isinstance(data, dict) else None
     if not isinstance(branch, str) or not branch.strip():
         return error_response("invalid_branch", "Choose a branch.", 422)

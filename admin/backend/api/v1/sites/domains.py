@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from flask import jsonify, request
+from quart import jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response
@@ -58,7 +58,7 @@ def _tls_email_request(bench_root: Path):
     """The Let's Encrypt email, or an error response."""
     from pilot.config import BenchConfig
 
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if data is None:
         data = {}
     elif not isinstance(data, dict):
@@ -177,7 +177,7 @@ def add_domain(name: str):
 
 def _add_domain_request():
     """The domain fields, or an error response."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return None, malformed_body()
     fields = text_fields(data, "domain", "email")
@@ -223,7 +223,7 @@ def update_domain(name: str, domain: str):
         return site_not_found()
     if err := validate_site_name(domain):
         return error_response("invalid_domain", err, 422)
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict) or data.get("primary") is not True:
         return error_response("invalid_fields", 'Only setting {"primary": true} is supported.', 422)
     try:

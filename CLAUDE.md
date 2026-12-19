@@ -1,6 +1,6 @@
 # Agent Guide
 
-This repo is a Python CLI plus Flask Admin backend for managing Frappe benches. Prefer small, direct changes that keep the object model easy to use.
+This repo is a Python CLI plus Quart Admin backend for managing Frappe benches. Prefer small, direct changes that keep the object model easy to use.
 
 ## Main Rules
 

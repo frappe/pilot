@@ -1,15 +1,36 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from flask import current_app, request
+from quart import current_app, g, request
 
 from admin.backend.api.errors import ApiProblem
 from admin.backend.api.responses import accepted_task_response
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
+
+
+class BodyReader:
+    """The current request's raw body as a blocking file, for a sync view on a thread. Each read
+    waits for the event loop to receive the next part."""
+
+    def __init__(self) -> None:
+        self.body = request.body
+        self.loop: asyncio.AbstractEventLoop = g.loop
+        self.rest = b""
+
+    def read(self, size: int) -> bytes:
+        """Up to `size` bytes; empty at the end of the body."""
+        if not self.rest:
+            try:
+                self.rest = asyncio.run_coroutine_threadsafe(self.body.__anext__(), self.loop).result()
+            except StopAsyncIteration:
+                return b""
+        data, self.rest = self.rest[:size], self.rest[size:]
+        return data
 
 
 class ApiRequest:
@@ -28,9 +49,14 @@ class ApiRequest:
         return Bench(cls.get_bench_root())
 
     @staticmethod
+    def read_json() -> Any:
+        """The JSON body, read before the view, or None."""
+        return g.json_body
+
+    @staticmethod
     def get_json_body() -> dict:
         """The JSON object body; raise a 400 malformed_request problem for anything else."""
-        data = request.get_json(silent=True)
+        data = g.json_body
         if not isinstance(data, dict):
             raise ApiProblem("malformed_request", "Expected a JSON object.", 400)
         return data

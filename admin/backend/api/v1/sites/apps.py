@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from flask import current_app, jsonify, request, url_for
+from quart import current_app, jsonify, request, url_for
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_response, accepted_task_response, error_response
@@ -158,7 +158,7 @@ def install_site_app(name: str):
 
 def _requested_install():
     """Return ((app, repo, branch), None), or (None, error_response)."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return None, malformed_body()
     fields = text_fields(data, "app", "repo", "branch")
@@ -267,7 +267,7 @@ def update_site_apps(name: str):
 
 def _requested_update_apps():
     """The apps to update, or None when the body is invalid."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if data is None:
         data = {}
     if not isinstance(data, dict):

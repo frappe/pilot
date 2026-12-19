@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from flask import make_response
-
+from admin.backend.api.responses import to_response
 from pilot.core.site.login import is_host_resolvable, origin, primary_host
 
 __all__ = ["no_store", "origin", "primary_host", "unreachable_host_hint"]
@@ -11,7 +10,7 @@ __all__ = ["no_store", "origin", "primary_host", "unreachable_host_hint"]
 
 def no_store(response):
     """The response with caching turned off."""
-    response = make_response(response)
+    response = to_response(response)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     response.headers["Referrer-Policy"] = "no-referrer"

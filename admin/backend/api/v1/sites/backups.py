@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import jsonify, request, send_file
+from quart import jsonify, request, send_file
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response, no_content_response
@@ -119,7 +119,7 @@ def _backup_set_resource(s) -> dict:
 
 @sites_bp.get("/<name>/backups/<timestamp>/files/<file_id>/content")
 @require_scope(site_name)
-def download_backup_file(name: str, timestamp: str, file_id: str):
+async def download_backup_file(name: str, timestamp: str, file_id: str):
     """Download a backup file."""
     # A backup restores elsewhere, so a free trial cannot take its data out.
     if refused := server_access_locked_response():
@@ -134,7 +134,7 @@ def download_backup_file(name: str, timestamp: str, file_id: str):
         return error_response("backup_not_found", "Backup file not found.", 404)
 
     bench.audit_action("backup", {"site": name, "event": "download", "timestamp": timestamp, "file": file_id})
-    return send_file(target, as_attachment=True, download_name=file_id)
+    return await send_file(target, as_attachment=True, attachment_filename=file_id)
 
 
 def _site_backups_dir(bench_root: Path, name: str) -> Path:
@@ -193,7 +193,7 @@ def get_backup_schedule(name: str):
 def set_backup_schedule(name: str):
     """Save the backup schedule."""
     bench_root = ApiRequest.get_bench_root()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     fields = text_fields(data, "schedule")

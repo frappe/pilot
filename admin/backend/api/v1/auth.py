@@ -3,7 +3,7 @@ from __future__ import annotations
 import shutil
 import time
 
-from flask import Blueprint, current_app, g, jsonify, request, url_for
+from quart import Blueprint, current_app, g, jsonify, request, url_for
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import created_response, error_response, no_content_response

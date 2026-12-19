@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import Flask, make_response, render_template, send_from_directory
+from quart import Quart, Response, render_template, send_from_directory
 from werkzeug.exceptions import NotFound
 
 from admin.backend.api.errors import install_api_error_handlers
@@ -34,14 +34,17 @@ def _serve_index(index: Path, assets: str):
     """A frontend's index.html with its relative asset links under the request's mount, so a site's
     nginx can serve it below `/_pilot`."""
     mount = "/_pilot" if is_site_mount() else ""
-    return _revalidate(make_response(index.read_text().replace('="./', f'="{mount}{assets}')))
+    return _revalidate(Response(index.read_text().replace('="./', f'="{mount}{assets}')))
 
 
-def create_app(bench_root: Path) -> Flask:
-    """The Admin Flask app for the bench."""
-    app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
+def create_app(bench_root: Path) -> Quart:
+    """The Admin Quart app for the bench."""
+    app = Quart(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config["BENCH_ROOT"] = bench_root
     app.config["TEMPLATES_AUTO_RELOAD"] = False
+    app.config["MAX_CONTENT_LENGTH"] = None
+    app.config["BODY_TIMEOUT"] = None
+    app.config["RESPONSE_TIMEOUT"] = None
     app.config["TRUSTED_PROXY_PEERS"] = trusted_proxy_peers(bench_root)
     app.config["SESSION_COOKIE_SECURE"] = is_secure_cookie(bench_root)
 
@@ -62,7 +65,7 @@ def create_app(bench_root: Path) -> Flask:
     return app
 
 
-def register_blueprints(app: Flask) -> None:
+def register_blueprints(app: Quart) -> None:
     """Register the API blueprints."""
     from admin.backend.api.v1.apps import apps_bp, marketplace_bp
     from admin.backend.api.v1.auth import auth_bp
@@ -111,14 +114,14 @@ def register_blueprints(app: Flask) -> None:
     app.register_blueprint(notifications_bp, url_prefix=API_V1_PREFIX)
 
 
-def register_editor_frontend(app: Flask) -> None:
+def register_editor_frontend(app: Quart) -> None:
     """Serve the isolated full-page code editor, scoped by /editor/<app_name> or /editor/site/<site_name>."""
     editor_dist = STATIC_DIR / "editor"
 
     @app.route("/editor/<name>")
     @app.route("/editor/site/<name>")
     @allow_unauthenticated
-    def serve_editor(name):
+    async def serve_editor(name):
         """Serve the code editor when it is on."""
         from admin.backend.api.v1.editor import is_code_editor_enabled
 
@@ -131,15 +134,15 @@ def register_editor_frontend(app: Flask) -> None:
 
     @app.route("/editor-assets/<path:path>")
     @allow_unauthenticated
-    def serve_editor_assets(path):
+    async def serve_editor_assets(path):
         """Serve a code editor asset."""
         try:
-            return _immutable(send_from_directory(editor_dist, path))
+            return _immutable(await send_from_directory(editor_dist, path))
         except NotFound:
             return error_response("not_found", "Asset not found.", 404)
 
 
-def register_in_app_embed_frontend(app: Flask) -> None:
+def register_in_app_embed_frontend(app: Quart) -> None:
     """Serve the Cloud Settings UI: Desk's IIFE and the SDK's ES runtime under `esm/`.
 
     Development and legacy sites load these across origins, so they need CORS.
@@ -150,7 +153,7 @@ def register_in_app_embed_frontend(app: Flask) -> None:
 
     @app.route("/embed/cloud-settings/<path:path>")
     @allow_unauthenticated
-    def serve_cloud_settings_in_app_embed(path):
+    async def serve_cloud_settings_in_app_embed(path):
         """Serve the Cloud Settings in-app embed."""
         if not in_app_embed_dist.exists():
             return (
@@ -159,7 +162,7 @@ def register_in_app_embed_frontend(app: Flask) -> None:
                 503,
             )
         try:
-            response = send_from_directory(in_app_embed_dist, path)
+            response = await send_from_directory(in_app_embed_dist, path)
         except NotFound:
             return error_response("not_found", "In-app embed asset not found.", 404)
         # A browser module import from another origin needs CORS; the files are public.
@@ -169,13 +172,13 @@ def register_in_app_embed_frontend(app: Flask) -> None:
         return _immutable(response) if path.startswith("esm/chunks/") else _revalidate(response)
 
 
-def register_frontend(app: Flask) -> None:
+def register_frontend(app: Quart) -> None:
     """Serve the built single-page app for every path the API doesn't own."""
 
     @app.route("/", defaults={"path": ""})
     @app.route("/<path:path>")
     @allow_unauthenticated
-    def serve_frontend(path):
+    async def serve_frontend(path):
         """Serve the dashboard frontend."""
         if path == "api" or path.startswith("api/"):
             return error_response("not_found", "API route not found.", 404)
@@ -184,7 +187,7 @@ def register_frontend(app: Flask) -> None:
             try:
                 # send_from_directory, never `dir / path`: it is what keeps a traversing
                 # path inside the build instead of reaching bench.toml.
-                response = send_from_directory(dashboard_dir, path)
+                response = await send_from_directory(dashboard_dir, path)
             except NotFound:
                 # A rebuild deletes old hashed chunks; index.html in their place fails as a script.
                 if path.startswith("assets/"):
@@ -194,7 +197,7 @@ def register_frontend(app: Flask) -> None:
         try:
             return _serve_index(dashboard_dir / "index.html", "/")
         except FileNotFoundError:
-            return render_template("startup.html")
+            return await render_template("startup.html")
 
 
 def trusted_proxy_peers(bench_root: Path) -> tuple[str, ...]:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import TypedDict
 
-from flask import Blueprint, jsonify, request
+from quart import Blueprint, jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import (

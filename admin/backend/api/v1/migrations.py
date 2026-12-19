@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from flask import Blueprint, jsonify, request, url_for
+from quart import Blueprint, jsonify, request, url_for
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import (
@@ -155,7 +155,7 @@ def _accepted(operation: MigrationOperation, task_id: str):
 def create_update():
     """Start an update migration."""
     bench = ApiRequest.get_bench()
-    body = request.get_json(silent=True) or {}
+    body = ApiRequest.read_json() or {}
     apps = body.get("apps") or None
     operation = bench.migrations.create_update(set(apps) if apps else None)
     if bool(body.get("disable_safeguards")):
@@ -275,7 +275,7 @@ def bypass_patch_action(operation_id: str):
         return _not_found()
     if operation.state != "needs_attention":
         return _invalid_state(operation)
-    patch = (request.get_json(silent=True) or {}).get("patch")
+    patch = (ApiRequest.read_json() or {}).get("patch")
     if not isinstance(patch, str) or not patch.strip():
         return error_response("invalid_fields", "A patch identifier is required.", 422)
     patch = patch.strip()

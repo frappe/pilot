@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 
-from flask import current_app, jsonify, request, url_for
+from quart import Response, current_app, jsonify, request, url_for
 
 from pilot.managers.task import TaskReader
 
@@ -26,6 +26,15 @@ class PageMeta(TypedDict):
 
 
 _MAX_PAGE_OFFSET = 10_000
+
+
+def to_response(value: Response | tuple[Response, int]) -> Response:
+    """A view's `(response, status)` return value as one response."""
+    if not isinstance(value, tuple):
+        return value
+    response, status = value
+    response.status_code = status
+    return response
 
 
 def error_response(

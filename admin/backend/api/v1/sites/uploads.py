@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import jsonify, request
+from quart import jsonify, request
 
-from admin.backend.api.requests import ApiRequest
+from admin.backend.api.requests import ApiRequest, BodyReader
 from admin.backend.api.responses import error_response
 from admin.backend.api.v1.sites import sites_bp
 from admin.backend.api.v1.sites.shared import malformed_body, site_name, site_not_found
@@ -24,12 +24,14 @@ def start_backup_upload(name: str):
     bench_root = ApiRequest.get_bench_root()
     if not site_exists(bench_root, name):
         return site_not_found()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     files = _files(data.get("files"))
     if files is None:
-        return _invalid(f"Describe each file by part ({', '.join(RESTORE_PARTS)}) with its filename and size.")
+        return _invalid(
+            f"Describe each file by part ({', '.join(RESTORE_PARTS)}) with its filename and size."
+        )
     try:
         upload = BackupUpload.start(Bench(bench_root), name, files)
     except BenchError as error:
@@ -44,16 +46,26 @@ def write_backup_upload_chunk(name: str, upload_id: str, part: str):
     offset = request.args.get("offset", type=int)
     if offset is None or request.content_length is None:
         return _invalid("Send the chunk with its offset and Content-Length.")
-    return _with_upload(name, upload_id, lambda upload: {"received": upload.write_chunk(part, offset, request.stream, request.content_length)})
+    return _with_upload(
+        name,
+        upload_id,
+        lambda upload: {"received": upload.write_chunk(part, offset, BodyReader(), request.content_length)},
+    )
 
 
 @sites_bp.get("/<name>/uploads/<upload_id>")
 @require_scope(site_name)
 def get_backup_upload(name: str, upload_id: str):
     """Show a backup upload's progress."""
+
     def status(upload: BackupUpload) -> BackupUploadStatus:
         """The upload progress."""
-        return BackupUploadStatus(files={part: BackupUploadFile(size=file["size"], received=file["received"]) for part, file in upload.files.items()})
+        return BackupUploadStatus(
+            files={
+                part: BackupUploadFile(size=file["size"], received=file["received"])
+                for part, file in upload.files.items()
+            }
+        )
 
     return _with_upload(name, upload_id, status)
 

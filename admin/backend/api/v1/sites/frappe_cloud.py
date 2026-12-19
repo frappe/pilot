@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import jsonify, request
+from quart import jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
@@ -21,7 +21,7 @@ from pilot.internal.site_paths import site_exists
 @require_scope(site_name)
 def connect_frappe_cloud(name: str):
     """Ask Frappe Cloud for access to the backups of the site at `remote_site`."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     remote_site = data.get("remote_site")
@@ -49,15 +49,18 @@ def disconnect_frappe_cloud(name: str):
 def list_frappe_cloud_backups(name: str):
     """List the Frappe Cloud backups."""
     start = request.args.get("start", 0, type=int)
+
     def backups(frappe_cloud) -> FrappeCloudBackupList:
         """`running_backup` lets a reloaded page follow a backup it started before."""
         client = frappe_cloud.client
         return FrappeCloudBackupList(
             running_backup=client.get_running_backup(),
             backups=[
-                FrappeCloudBackup(name=backup["name"], created_at=backup["created_at"], size_bytes=backup["size"])
+                FrappeCloudBackup(
+                    name=backup["name"], created_at=backup["created_at"], size_bytes=backup["size"]
+                )
                 for backup in client.get_backups(max(start, 0))
-            ]
+            ],
         )
 
     return _call(name, backups)
@@ -74,6 +77,7 @@ def take_frappe_cloud_backup(name: str):
 @require_scope(site_name)
 def get_frappe_cloud_backup(name: str, backup: str):
     """Show one Frappe Cloud backup."""
+
     def status(frappe_cloud) -> dict:
         """The backup status."""
         values = frappe_cloud.client.get_backup_status(backup)

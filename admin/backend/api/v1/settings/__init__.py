@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import Blueprint, Response, jsonify, request
+from quart import Blueprint, Response, jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
@@ -181,7 +181,9 @@ def frappe_storage_regions():
         return jsonify(list(CentralClient().storage_regions()))
     except CentralClientError as exc:
         return error_response(
-            "frappe_storage_unavailable", f"Could not read Frappe storage regions from the dashboard: {exc}", 502
+            "frappe_storage_unavailable",
+            f"Could not read Frappe storage regions from the dashboard: {exc}",
+            502,
         )
 
 
@@ -191,7 +193,7 @@ def llm_models():
     API key stays out of the URL; providers with a static litellm catalog ignore it."""
     from pilot.integrations.llm.registry import models_for, models_need_api_key
 
-    payload = request.get_json(silent=True) or {}
+    payload = ApiRequest.read_json() or {}
     provider = str(payload.get("provider", "")).strip()
     if not provider:
         return jsonify([])

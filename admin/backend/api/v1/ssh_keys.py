@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from flask import Blueprint, jsonify
+from quart import Blueprint, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import created_response, error_response, no_content_response
