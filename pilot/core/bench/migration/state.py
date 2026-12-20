@@ -12,6 +12,14 @@ class MigrationStateError(Exception):
     pass
 
 
+class RestoreUnavailableError(MigrationStateError):
+    pass
+
+
+class PatchMismatchError(MigrationStateError):
+    pass
+
+
 class MigrationState:
     """A GoF state object owning its allowed transitions and next chain task; compares and serializes by `name`."""
 
