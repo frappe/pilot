@@ -155,3 +155,22 @@ def test_interactive_update_quit_ends_the_whole_run(worker, answer: dict) -> Non
         UpdateCommand(bench=bench, interactive=True).run()
 
     paused.queue_retry.assert_not_called()
+
+
+def test_interactive_update_checks_the_worker_before_an_action(worker) -> None:
+    paused = _operation("needs_attention", ("retry",))
+    bench = _bench(paused)
+    bench.migrations.get.return_value = paused
+
+    def stop_worker(prompt: str) -> str:
+        worker.is_stopped = True
+        return "1"
+
+    with (
+        patch("sys.stdin.isatty", return_value=True),
+        patch("builtins.input", side_effect=stop_worker),
+        pytest.raises(BenchError, match="pilot tasks start"),
+    ):
+        UpdateCommand(bench=bench, interactive=True).run()
+
+    paused.queue_retry.assert_not_called()
