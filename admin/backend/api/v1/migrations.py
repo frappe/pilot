@@ -241,13 +241,14 @@ class _PatchRequiredError(ValueError):
 
 
 def _queue_bypass_patch(operation: MigrationOperation) -> str:
-    """Queue the skip; the state is checked before the requested patch."""
+    """Queue the skip for the patch and site the user saw; the state is checked first."""
     operation.ensure_state("needs_attention")
     body = request.get_json(silent=True)
-    patch = body.get("patch") if isinstance(body, dict) else None
+    body = body if isinstance(body, dict) else {}
+    patch, site = body.get("patch"), body.get("site")
     if not isinstance(patch, str) or not patch.strip():
         raise _PatchRequiredError("A patch identifier is required.")
-    return operation.queue_bypass_patch(patch.strip(), operation.failed_site)
+    return operation.queue_bypass_patch(patch.strip(), site if isinstance(site, str) else operation.failed_site)
 
 
 def _queue_action(operation_id: str, queue):

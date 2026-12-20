@@ -201,10 +201,11 @@ const doSkip = () => {
   confirmSkip.value = false
 
   const patch = op.value?.diagnosis?.patch
+  const site = op.value?.failed_site
 
-  if (!patch) return
+  if (!patch || !site) return
 
-  return runAction(() => updatesApi.bypassPatch(props.operationId, patch))
+  return runAction(() => updatesApi.bypassPatch(props.operationId, patch, site))
 }
 
 onMounted(async () => {
