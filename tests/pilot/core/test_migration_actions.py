@@ -83,13 +83,15 @@ def test_queue_bypass_patch_refuses_another_patch(store: MigrationStore) -> None
 
 
 def _snapshots(store: MigrationStore, *steps: tuple[str, bool]) -> None:
-    """Make store.get return one snapshot per (state, is_paused) step."""
-    store.get = MagicMock(
-        side_effect=[
-            MagicMock(state=get_state(state), is_resolved=get_state(state).is_terminal, is_paused=paused)
-            for state, paused in steps
-        ]
-    )
+    """Make store.get return one snapshot per (state, is_paused) step; a paused one is read twice."""
+    snapshots = []
+    for state, paused in steps:
+        snapshot = MagicMock(
+            state=get_state(state), is_resolved=get_state(state).is_terminal, is_paused=paused
+        )
+        snapshot.to_dict.return_value = {"state": state}
+        snapshots += [snapshot, snapshot] if paused else [snapshot]
+    store.get = MagicMock(side_effect=snapshots)
 
 
 def test_follow_reports_each_state_until_the_migration_ends(store: MigrationStore) -> None:
@@ -119,7 +121,21 @@ def test_follow_returns_the_snapshot_that_waits_for_a_decision(store: MigrationS
         operation = store.follow("op-1", lambda label: None)
 
     assert operation.state == "needs_attention"
-    assert store.get.call_count == 2
+    assert store.get.call_count == 3
+
+
+def test_follow_ignores_a_paused_snapshot_that_has_since_moved_on(store: MigrationStore) -> None:
+    stale = MagicMock(state=get_state("needs_attention"), is_resolved=False, is_paused=True)
+    stale.to_dict.return_value = {"state": "needs_attention"}
+    moved = MagicMock(state=get_state("migrating"), is_resolved=False, is_paused=False)
+    moved.to_dict.return_value = {"state": "migrating"}
+    done = MagicMock(state=get_state("completed"), is_resolved=True)
+    store.get = MagicMock(side_effect=[stale, moved, moved, done])
+
+    with patch("pilot.core.bench.migration.store.time.sleep"):
+        operation = store.follow("op-1", lambda label: None)
+
+    assert operation.state == "completed"
 
 
 def _with_task_status(status: TaskStatus):
@@ -141,3 +157,20 @@ def test_failure_is_paused_once_its_task_has_ended(store: MigrationStore) -> Non
 
     with _with_task_status(TaskStatus.FAILED):
         assert operation.is_paused is True
+
+
+def test_queue_bypass_patch_refuses_another_site(store: MigrationStore) -> None:
+    operation = _paused(store, patch_name="frappe.patches.p1")
+
+    with pytest.raises(PatchMismatchError, match=r"site1\.localhost"):
+        operation.queue_bypass_patch("frappe.patches.p1", "site2.localhost")
+
+
+def test_task_without_a_status_file_is_not_active(store: MigrationStore) -> None:
+    operation = _paused(store)
+    task_dir = store.bench.path / "tasks" / "20260101-000000-task"
+    task_dir.mkdir(parents=True)
+    operation.chain = [{"command": "migrate", "task_id": task_dir.name}]
+
+    assert operation.get_task_status(task_dir.name) is None
+    assert operation.is_chain_task_active is False
