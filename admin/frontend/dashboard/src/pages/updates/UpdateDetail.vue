@@ -31,6 +31,7 @@ const refreshing = ref(false)
 const acting = ref(false)
 const error = ref('')
 const confirmSkip = ref(false)
+const skipTarget = ref<{ patch: string; site: string } | null>(null)
 const confirmRestore = ref(false)
 const confirmDismiss = ref(false)
 const confirmStop = ref(false)
@@ -197,15 +198,24 @@ const doStop = () => {
   return runAction(() => updatesApi.stop(props.operationId))
 }
 
-const doSkip = () => {
-  confirmSkip.value = false
-
+const openSkip = () => {
   const patch = op.value?.diagnosis?.patch
   const site = op.value?.failed_site
 
   if (!patch || !site) return
 
-  return runAction(() => updatesApi.bypassPatch(props.operationId, patch, site))
+  skipTarget.value = { patch, site }
+  confirmSkip.value = true
+}
+
+const doSkip = () => {
+  confirmSkip.value = false
+
+  const target = skipTarget.value
+
+  if (!target) return
+
+  return runAction(() => updatesApi.bypassPatch(props.operationId, target.patch, target.site))
 }
 
 onMounted(async () => {
@@ -377,7 +387,7 @@ onUnmounted(() => clearTimeout(timer))
                       variant="subtle"
                       icon-left="lucide-skip-forward"
                       :loading="acting"
-                      @click="confirmSkip = true"
+                      @click="openSkip"
                     >
                       Skip patch
                     </Button>
@@ -434,7 +444,7 @@ onUnmounted(() => clearTimeout(timer))
       <Dialog
         v-model="confirmSkip"
         title="Skip this patch?"
-        :message="`${op.diagnosis?.patch} is marked as done on ${op.failed_site} without running. This can't be undone.`"
+        :message="`${skipTarget?.patch} is marked as done on ${skipTarget?.site} without running. This can't be undone.`"
         :actions="[{ label: 'Skip patch', variant: 'solid', theme: 'red', onClick: doSkip }]"
       />
 
