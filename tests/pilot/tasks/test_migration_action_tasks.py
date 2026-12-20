@@ -46,3 +46,12 @@ def test_a_bypass_without_a_site_cannot_be_queued() -> None:
     """Bypass tasks recorded before the site was carried cannot be retried with the site check off."""
     with pytest.raises(ValueError, match="site"):
         BypassPatchTask.get_queued_task(MagicMock(), {"operation_id": "op1", "patch": "app.patches.one"})
+
+
+def test_a_bypass_passes_its_site_as_a_flag() -> None:
+    """Tasks queued before the site was required pass it as --site."""
+    from pilot.internal.tasks.authoring import task_argv_suffix
+
+    args = {"operation_id": "op1", "patch": "app.patches.one", "site": "site1.localhost"}
+
+    assert task_argv_suffix(BypassPatchTask, args)[-2:] == ["--site", "site1.localhost"]
