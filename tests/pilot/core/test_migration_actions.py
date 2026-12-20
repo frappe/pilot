@@ -1,0 +1,132 @@
+from pathlib import Path
+from unittest.mock import MagicMock, PropertyMock, patch
+
+import pytest
+
+from pilot.core.bench.migration.operation import MigrationOperation
+from pilot.core.bench.migration.state import (
+    MigrationStateError,
+    PatchMismatchError,
+    RestoreUnavailableError,
+    get_state,
+)
+from pilot.core.bench.migration.store import MigrationStore
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> MigrationStore:
+    bench = MagicMock()
+    bench.path = tmp_path
+    return MigrationStore(bench)
+
+
+def _paused(store: MigrationStore, state: str = "needs_attention", patch_name: str | None = None):
+    operation = store.create_site_migrate("site1.localhost")
+    operation.state = get_state(state)
+    operation.failed_site = "site1.localhost"
+    operation.diagnosis = {"message": "boom", "patch": patch_name}
+    store.save(operation)
+    return operation
+
+
+def _with_can_revert(value: bool):
+    return patch.object(MigrationOperation, "can_revert", new_callable=PropertyMock, return_value=value)
+
+
+def test_available_actions_match_the_paused_state(store: MigrationStore) -> None:
+    with _with_can_revert(True):
+        assert _paused(store, patch_name="frappe.patches.p1").available_actions == [
+            "retry",
+            "skip-patch",
+            "restore",
+            "dismiss",
+        ]
+
+
+def test_available_actions_after_a_failed_restore(store: MigrationStore) -> None:
+    with _with_can_revert(False):
+        assert _paused(store, "revert_failed").available_actions == ["dismiss"]
+
+
+def test_queue_retry_queues_the_task_and_records_it(store: MigrationStore) -> None:
+    operation = _paused(store)
+
+    with patch("pilot.tasks.retry_update.RetryUpdateTask.queue", return_value="task-1") as queue:
+        assert operation.queue_retry() == "task-1"
+
+    queue.assert_called_once_with(
+        operation.bench, operation_id=operation.id, resource_key=operation.resource_keys
+    )
+    assert store.get(operation.id).task_ids == {"retry": "task-1"}
+
+
+def test_queue_retry_refuses_outside_needs_attention(store: MigrationStore) -> None:
+    operation = _paused(store, "revert_failed")
+
+    with pytest.raises(MigrationStateError, match="not allowed"):
+        operation.queue_retry()
+
+
+def test_queue_restore_refuses_when_nothing_can_be_reverted(store: MigrationStore) -> None:
+    operation = _paused(store)
+
+    with _with_can_revert(False), pytest.raises(RestoreUnavailableError):
+        operation.queue_restore()
+
+
+def test_queue_bypass_patch_refuses_another_patch(store: MigrationStore) -> None:
+    operation = _paused(store, patch_name="frappe.patches.p1")
+
+    with pytest.raises(PatchMismatchError):
+        operation.queue_bypass_patch("frappe.patches.p2")
+
+
+def _states(store: MigrationStore, *states: str) -> None:
+    store.get = MagicMock(
+        side_effect=[
+            MagicMock(
+                state=get_state(state),
+                is_resolved=get_state(state).is_terminal,
+                is_paused=get_state(state).is_failure,
+            )
+            for state in states
+        ]
+    )
+
+
+def test_follow_reports_each_state_until_the_migration_ends(store: MigrationStore) -> None:
+    _states(store, "migrating", "migrating", "completed", "completed")
+    labels = []
+
+    with patch("pilot.core.bench.migration.store.time.sleep"):
+        operation = store.follow("op-1", labels.append)
+
+    assert operation.state == "completed"
+    assert labels == ["Migrating", "Completed"]
+
+
+def test_follow_passes_a_failure_on_its_way_to_an_automatic_revert(store: MigrationStore) -> None:
+    _states(
+        store,
+        "needs_attention",
+        "needs_attention",
+        "reverting_apps",
+        "reverting_apps",
+        "reverting_apps",
+        "reverted",
+        "reverted",
+    )
+
+    with patch("pilot.core.bench.migration.store.time.sleep"):
+        operation = store.follow("op-1", lambda label: None)
+
+    assert operation.state == "reverted"
+
+
+def test_follow_stops_when_the_migration_waits_for_a_decision(store: MigrationStore) -> None:
+    _states(store, "needs_attention", "needs_attention", "needs_attention", "needs_attention")
+
+    with patch("pilot.core.bench.migration.store.time.sleep"):
+        operation = store.follow("op-1", lambda label: None)
+
+    assert operation.state == "needs_attention"
