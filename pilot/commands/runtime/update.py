@@ -1,18 +1,28 @@
 from __future__ import annotations
 
-import time
+import sys
 from dataclasses import dataclass
-from typing import Annotated, ClassVar
+from typing import TYPE_CHECKING, Annotated, ClassVar
 
-from pilot.commands import Arg, Command
+from pilot.commands import Arg
+from pilot.commands.migration.base import MigrationCommand
 from pilot.exceptions import BenchError
 
-POLL_INTERVAL_SECONDS = 2
+if TYPE_CHECKING:
+    from pilot.core.bench.migration.operation import MigrationOperation
+
+QUEUE_ACTIONS = {
+    "retry": lambda operation: operation.queue_retry(),
+    "skip-patch": lambda operation: operation.queue_bypass_patch(operation.diagnosis["patch"]),
+    "restore": lambda operation: operation.queue_restore(),
+    "dismiss": lambda operation: operation.queue_dismiss(),
+}
 
 
 @dataclass(kw_only=True)
-class UpdateCommand(Command):
+class UpdateCommand(MigrationCommand):
     name: ClassVar[str] = "update"
+    group: ClassVar[str | None] = None
     help: ClassVar[str] = "Update apps and migrate sites, the same way as the Admin's update."
     supports_all_benches: ClassVar[bool] = True
 
@@ -22,9 +32,14 @@ class UpdateCommand(Command):
     disable_safeguards: Annotated[
         bool, Arg(help="Skip the backup taken first, so a failed update cannot be reverted.")
     ] = False
+    interactive: Annotated[
+        bool, Arg(help="When the update stops for a decision, ask what to do instead of exiting.")
+    ] = False
 
     def run(self) -> None:
         """Start an update migration and follow it to the end."""
+        if self.interactive and not sys.stdin.isatty():
+            raise BenchError("--interactive needs a terminal.")
         self.ensure_no_unresolved_migration()
         self.ensure_task_worker_can_run()
         apps = self.get_apps_to_update()
@@ -35,14 +50,15 @@ class UpdateCommand(Command):
         operation.begin()
         self.report(f"Started update {operation.id} for {', '.join(sorted(apps))}.")
         self.report("Press Ctrl+C to stop following. The update keeps running.")
-        self.follow(operation.id)
+        if self.interactive:
+            self.follow_and_ask(operation.id)
+        else:
+            self.follow(operation.id, expected_state="completed")
 
     def ensure_no_unresolved_migration(self) -> None:
         """Refuse to start while an earlier migration is unresolved."""
         if current := self.bench.migrations.current():
-            raise BenchError(
-                f"Migration {current.id} is '{current.state.label}'. Resolve it in the Admin first."
-            )
+            raise BenchError("\n".join(self.describe(current)))
 
     def ensure_task_worker_can_run(self) -> None:
         """Refuse to start when nothing would run the queued update."""
@@ -70,21 +86,24 @@ class UpdateCommand(Command):
             raise BenchError(f"No pending update for: {', '.join(sorted(not_pending))}.")
         return set(self.apps)
 
-    def follow(self, operation_id: str) -> None:
-        """Print each state change until the update finishes or needs attention."""
-        label = ""
-        while True:
-            operation = self.bench.migrations.get(operation_id)
-            if operation.state.label != label:
-                label = operation.state.label
-                self.report(label)
-            if operation.is_resolved or (operation.state.is_failure and self.is_still_failed(operation_id)):
-                break
-            time.sleep(POLL_INTERVAL_SECONDS)
+    def follow_and_ask(self, operation_id: str) -> None:
+        """Follow the update, and ask for a recovery action each time it stops for a decision."""
+        while not (
+            operation := self.bench.migrations.follow(operation_id, on_progress=self.report)
+        ).is_resolved:
+            QUEUE_ACTIONS[self.ask_action(operation)](operation)
         if operation.state != "completed":
-            raise BenchError(f"Update {operation_id} ended as '{label}'. Open the Admin to review it.")
+            raise BenchError(f"Update {operation_id} ended as '{operation.state.label}'.")
 
-    def is_still_failed(self, operation_id: str) -> bool:
-        """A failed app update passes through a failure state on its way to an automatic revert."""
-        time.sleep(POLL_INTERVAL_SECONDS)
-        return self.bench.migrations.get(operation_id).state.is_failure
+    def ask_action(self, operation: MigrationOperation) -> str:
+        """Show the failure and return the action the user picks; raise when they quit."""
+        for line in self.describe(operation):
+            self.report(line)
+        actions = operation.available_actions
+        prompt = " / ".join(f"[{index}] {action}" for index, action in enumerate(actions, 1))
+        while True:
+            answer = input(f"What next? {prompt} / [q] quit: ").strip().lower()
+            if answer == "q":
+                raise BenchError(f"Left update {operation.id} paused.")
+            if answer.isdigit() and 1 <= int(answer) <= len(actions):
+                return actions[int(answer) - 1]
