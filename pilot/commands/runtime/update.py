@@ -82,6 +82,7 @@ class UpdateCommand(MigrationCommand):
             if self.bench.migrations.get(operation_id).to_dict() != operation.to_dict():
                 self.report("The migration changed while you decided. Checking it again.")
                 continue
+            self.ensure_task_worker_can_run()
             task_id = QUEUE_ACTIONS[action](operation)
         if operation.state != "completed":
             raise BenchError(f"Update {operation_id} ended as '{operation.state.label}'.")
