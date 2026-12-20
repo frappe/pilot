@@ -239,6 +239,29 @@ def test_bypass_patch_rejects_a_stale_patch_identifier(tmp_path: Path) -> None:
     queue.assert_not_called()
 
 
+
+def test_bypass_patch_rejects_the_site_the_user_saw_once_another_site_failed(tmp_path: Path) -> None:
+    bench_root = tmp_path / "benches" / "current"
+    site_dir = bench_root / "sites" / "site1.localhost"
+    site_dir.mkdir(parents=True)
+    (site_dir / "site_config.json").write_text("{}")
+    client = _client(bench_root)
+    operation = Bench(bench_root).migrations.create_site_migrate("site1.localhost")
+    operation.state = get_state("needs_attention")
+    operation.failed_site = "site2.localhost"
+    operation.diagnosis = {"patch": "frappe.patches.expected"}
+    operation.store.save(operation)
+
+    with patch("pilot.tasks.bypass_patch.BypassPatchTask.queue") as queue:
+        response = client.post(
+            f"/api/v1/migrations/{operation.id}/actions/bypass-patch",
+            json={"patch": "frappe.patches.expected", "site": "site1.localhost"},
+        )
+
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "patch_mismatch"
+    queue.assert_not_called()
+
 def test_migration_detail_includes_retained_task_logs(tmp_path: Path) -> None:
     bench_root = tmp_path / "benches" / "current"
     site_dir = bench_root / "sites" / "site1.localhost"
