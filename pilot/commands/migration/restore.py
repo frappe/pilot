@@ -13,6 +13,4 @@ class RestoreMigrationCommand(MigrationCommand):
 
     def run(self) -> None:
         """Queue the restore and follow it."""
-        operation = self.current_operation
-        operation.queue_restore()
-        self.follow(operation.id, expected_state="reverted")
+        self.run_action(lambda operation: operation.queue_restore(), expected_state="reverted")

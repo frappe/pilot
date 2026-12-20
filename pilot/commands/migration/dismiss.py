@@ -16,6 +16,4 @@ class DismissMigrationCommand(MigrationCommand):
 
     def run(self) -> None:
         """Queue the dismiss and follow it."""
-        operation = self.current_operation
-        operation.queue_dismiss()
-        self.follow(operation.id, expected_state="dismissed")
+        self.run_action(lambda operation: operation.queue_dismiss(), expected_state="dismissed")

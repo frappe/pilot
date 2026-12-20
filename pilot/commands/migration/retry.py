@@ -13,6 +13,4 @@ class RetryMigrationCommand(MigrationCommand):
 
     def run(self) -> None:
         """Queue the retry and follow the migration."""
-        operation = self.current_operation
-        operation.queue_retry()
-        self.follow(operation.id, expected_state="completed")
+        self.run_action(lambda operation: operation.queue_retry(), expected_state="completed")
