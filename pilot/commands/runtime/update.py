@@ -60,20 +60,6 @@ class UpdateCommand(MigrationCommand):
         if current := self.bench.migrations.current():
             raise BenchError("\n".join(self.describe(current)))
 
-    def ensure_task_worker_can_run(self) -> None:
-        """Refuse to start when nothing would run the queued update."""
-        from pilot.managers.processes.local import ProcessManager
-        from pilot.managers.task import TaskWorkerControl
-
-        if TaskWorkerControl(self.bench.path).is_stopped:
-            raise BenchError("The task worker is stopped. Run 'pilot tasks start' first.")
-        # A production Admin starts when a task is queued; a development one must already run.
-        if (
-            not self.bench.config.production.enabled
-            and not ProcessManager.detect_running(self.bench).is_admin_running()
-        ):
-            raise BenchError("The Admin is not running. Run 'pilot start' first.")
-
     def get_apps_to_update(self) -> set[str]:
         """The selected apps, or every app with a pending update. Like the Admin, only those can be selected."""
         self.report("Checking for app updates...")
@@ -88,22 +74,31 @@ class UpdateCommand(MigrationCommand):
 
     def follow_and_ask(self, operation_id: str) -> None:
         """Follow the update, and ask for a recovery action each time it stops for a decision."""
+        task_id = None
         while not (
             operation := self.bench.migrations.follow(operation_id, on_progress=self.report)
         ).is_resolved:
-            QUEUE_ACTIONS[self.ask_action(operation)](operation)
+            action = self.ask_action(operation, task_id)
+            if self.bench.migrations.get(operation_id).to_dict() != operation.to_dict():
+                self.report("The migration changed while you decided. Checking it again.")
+                continue
+            task_id = QUEUE_ACTIONS[action](operation)
         if operation.state != "completed":
             raise BenchError(f"Update {operation_id} ended as '{operation.state.label}'.")
 
-    def ask_action(self, operation: MigrationOperation) -> str:
-        """Show the failure and return the action the user picks; raise when they quit."""
-        for line in self.describe(operation):
+    def ask_action(self, operation: MigrationOperation, task_id: str | None) -> str:
+        """Show the failure and return the action the user picks. Quitting ends the whole run,
+        so `-b all` does not go on to update the next bench."""
+        for line in self.describe(operation, task_id):
             self.report(line)
         actions = operation.available_actions
         prompt = " / ".join(f"[{index}] {action}" for index, action in enumerate(actions, 1))
         while True:
-            answer = input(f"What next? {prompt} / [q] quit: ").strip().lower()
+            try:
+                answer = input(f"What next? {prompt} / [q] quit: ").strip().lower()
+            except EOFError:
+                answer = "q"
             if answer == "q":
-                raise BenchError(f"Left update {operation.id} paused.")
+                raise SystemExit(f"Left update {operation.id} paused.")
             if answer.isdigit() and 1 <= int(answer) <= len(actions):
                 return actions[int(answer) - 1]
