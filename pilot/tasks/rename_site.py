@@ -35,13 +35,17 @@ class RenameSiteTask(Task):
 
     @step("rename", lambda self: f"Rename {self.site} to {self.new_name}")
     def rename_site(self) -> None:
-        """Rename the site."""
-        self.bench.site(self.site).rename_to(
-            self.new_name,
-            on_progress=self.report,
-            keep_old_hostname=self.keep_old_hostname,
-            make_primary=self.make_primary,
-            resource_handoff_from=self.running_task_id or None,
+        """Rename the site, again while the domain provider gives no answer."""
+        from pilot.core.adapters.provider_retry import ProviderRetry
+
+        ProviderRetry(self.bench, self.report).run(
+            lambda: self.bench.site(self.site).rename_to(
+                self.new_name,
+                on_progress=self.report,
+                keep_old_hostname=self.keep_old_hostname,
+                make_primary=self.make_primary,
+                resource_handoff_from=self.running_task_id or None,
+            )
         )
 
 

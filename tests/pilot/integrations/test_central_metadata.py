@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 
@@ -23,6 +23,20 @@ _ATTRIBUTE = {
 _KEY_SET = {"keys": [{"kid": "atlas-key"}]}
 _S3 = {"bucket": "team-42-backups", "endpoint_url": "https://s3.example.test"}
 _TELEMETRY = {"endpoint": "https://datum.example.test", "token": "datum-token"}
+
+
+@pytest.fixture(autouse=True)
+def mariadb_manager():
+    """Keep bootstrap from changing a real MariaDB or site on the machine running the tests."""
+    with (
+        patch("pilot.managers.database.mariadb.MariaDBManager") as manager_class,
+        patch("pilot.core.site.commands.SiteCommands.set_admin_password", autospec=True),
+        patch(
+            "pilot.integrations.central.metadata.retire_image_database_users_later",
+            autospec=True,
+        ),
+    ):
+        yield manager_class
 
 
 class _FakeMetadata(InstanceMetadata):
@@ -176,6 +190,155 @@ def test_apply_merges_the_config_patches(tmp_path: Path) -> None:
     assert saved.telemetry.token == "datum-token"
     assert saved.s3.bucket == "team-42-backups"
     assert json.loads((bench.sites_path / "common_site_config.json").read_text())["max_file_size"] == 1024
+
+
+def _site_config(bench, name: str, config: dict) -> Path:
+    path = bench.sites_path / name / "site_config.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"db_name": f"_{name.split('.')[0]}", "db_password": "image", **config}))
+    return path
+
+
+def test_apply_mints_the_admin_tokens_an_image_left_out(tmp_path: Path) -> None:
+    from admin.backend.internal.session import Session
+    from pilot.core.bench import Bench
+
+    bench = _awaiting_bench(tmp_path)
+    site_config = _site_config(bench, "site.local", {"db_name": "site"})
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    saved = Bench(bench.path)
+    assert saved.config.admin.jwt_secret
+    token = json.loads(site_config.read_text())["pilot_auth_token"]
+    assert Session(saved).verify_token(token)["site"] == "site.local"
+
+
+def test_apply_keeps_the_admin_tokens_a_host_already_has(tmp_path: Path) -> None:
+    from admin.backend.internal.session import Session
+    from pilot.core.bench import Bench
+
+    bench = _awaiting_bench(tmp_path)
+    secret = Session(bench).ensure_jwt_secret()
+    site_config = _site_config(bench, "site.local", {"pilot_auth_token": "kept"})
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    assert Bench(bench.path).config.admin.jwt_secret == secret
+    assert json.loads(site_config.read_text())["pilot_auth_token"] == "kept"
+
+
+def test_apply_gives_the_host_its_own_database_root_password(tmp_path: Path, mariadb_manager) -> None:
+    bench = _awaiting_bench(tmp_path)
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    mariadb_manager.return_value.rotate_root_password.assert_called_once_with(bench.path.parent)
+
+
+def test_apply_leaves_an_existing_database_server_alone(tmp_path: Path, mariadb_manager) -> None:
+    from pilot.config.common import CommonConfig
+
+    bench = _awaiting_bench(tmp_path)
+    with CommonConfig.open(bench.path.parent) as common:
+        common.mariadb.existing = True
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    mariadb_manager.assert_not_called()
+    assert CommonConfig.read(bench.path.parent).mariadb.root_password == "root"
+
+
+def test_apply_gives_the_host_its_own_pilot_admin_password(tmp_path: Path) -> None:
+    bench = _awaiting_bench(tmp_path)
+    with BenchConfig.open(bench.path) as config:
+        config.admin.set_password("image-password")
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    saved = BenchConfig.read(bench.path).admin
+    assert saved.password
+    assert not saved.verify_password("image-password")
+
+
+def test_an_update_after_bootstrap_does_not_rotate_the_secrets_again(tmp_path: Path) -> None:
+    from pilot.patches.rotate_image_secrets import run
+
+    bench = _awaiting_bench(tmp_path)
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+    bootstrapped = BenchConfig.read(bench.path).admin
+
+    run(bench.path.parent)
+
+    saved = BenchConfig.read(bench.path).admin
+    assert saved.jwt_secret == bootstrapped.jwt_secret
+    assert saved.password == bootstrapped.password
+
+
+def test_apply_gives_each_site_its_own_administrator_and_database_passwords(
+    tmp_path: Path, mariadb_manager
+) -> None:
+    from pilot.core.site.commands import SiteCommands
+    from pilot.integrations.central import metadata
+
+    bench = _awaiting_bench(tmp_path)
+    configs = {
+        name: _site_config(bench, name, {"pilot_auth_token": "kept", "db_password": "image"})
+        for name in ("a.local", "b.local")
+    }
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    calls = SiteCommands.set_admin_password.call_args_list
+    assert sorted(call.args[0].site.config.name for call in calls) == ["a.local", "b.local"]
+    assert len({call.args[1] for call in calls}) == 2
+    saved = {name: json.loads(path.read_text()) for name, path in configs.items()}
+    assert mariadb_manager.return_value.create_site_user.call_args_list == [
+        call(saved[name]["db_user"], saved[name]["db_password"], f"_{name[0]}", like=f"_{name[0]}")
+        for name in ("a.local", "b.local")
+    ]
+    assert all(config["retiring_db_user"] == config["db_name"] for config in saved.values())
+    mariadb_manager.return_value.drop_user.assert_not_called()
+    metadata.retire_image_database_users_later.assert_called_once_with(ANY)
+    assert "image" not in {config["db_password"] for config in saved.values()}
+
+
+def test_apply_gives_each_site_its_own_link_signing_secret(tmp_path: Path) -> None:
+    bench = _awaiting_bench(tmp_path)
+    configs = [_site_config(bench, name, {"pilot_auth_token": "kept"}) for name in ("a.local", "b.local")]
+
+    assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
+
+    secrets_set = [json.loads(path.read_text())["secret"] for path in configs]
+    assert all(secrets_set) and len(set(secrets_set)) == 2
+
+
+def test_only_the_first_of_racing_bootstraps_changes_credentials(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from pilot.core.bench import Bench
+    from pilot.core.site.commands import SiteCommands
+
+    bench = _awaiting_bench(tmp_path)
+    _site_config(bench, "site.local", {"pilot_auth_token": "kept"})
+    SiteCommands.set_admin_password.side_effect = lambda *args: time.sleep(0.2)
+    start = threading.Barrier(2)
+    results: list[bool] = []
+
+    def bootstrap() -> None:
+        racer = Bench(bench.path)  # each racer checks its own read, as a watcher does
+        start.wait()
+        results.append(apply_central_config(racer, _FakeMetadata(json.dumps(_ATTRIBUTE))))
+
+    racers = [threading.Thread(target=bootstrap) for _ in range(2)]
+    for racer in racers:
+        racer.start()
+    for racer in racers:
+        racer.join()
+
+    assert sorted(results) == [False, True]
+    SiteCommands.set_admin_password.assert_called_once()
 
 
 def test_a_bad_config_patch_leaves_the_host_awaiting(tmp_path: Path) -> None:

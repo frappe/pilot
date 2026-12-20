@@ -129,8 +129,8 @@ class _JtiStore:
 
 
 class ActiveTokens(_JtiStore):
-    """Live sessions this bench has issued or verified, each with its most recent IP and
-    last-seen time - refreshed on every request."""
+    """Live sessions this bench has issued, and Central's once verified, each with its most
+    recent IP and last-seen time - refreshed on every request."""
 
     FILENAME = ".active-jtis.json"
 
@@ -156,6 +156,9 @@ class Session:
     SETUP_SESSION_TTL = 3 * 3600
     # A sign-in on a site's own domain, for its embedded code editor.
     SITE_EDITOR_TTL = 3 * 3600
+    # Central sets iat to its current second, so a host clock a few milliseconds behind would
+    # refuse a fresh token. A woken VM can lag by up to 2 s before time sync catches up.
+    JWKS_CLOCK_LEEWAY_SECONDS = 5
 
     # Asymmetric only: a published JWKS public key must never be accepted as an HMAC secret.
     _JWKS_ALGORITHMS: ClassVar[list[str]] = [
@@ -190,10 +193,18 @@ class Session:
                 self.admin_config.jwt_secret = config.admin.jwt_secret
         return self.admin_config.jwt_secret
 
+    def rotate_jwt_secret(self) -> None:
+        """Replace this bench's JWT secret, which ends every token signed with the old one."""
+        secret = secrets.token_urlsafe(32)
+        # Raw, so the shared config read with bench.toml is not written back.
+        with BenchConfig.open(self.bench.path, mode="raw") as data:
+            data.setdefault("admin", {})["jwt_secret"] = secret
+        self.admin_config.jwt_secret = secret
+
     def issue_session_token(
         self, scope: str = "bench", site: str | None = None, ttl: int = DEFAULT_TTL, ip: str = "unknown"
     ) -> tuple[str, str]:
-        """Mint an admin session token (with a jti) and register it as active."""
+        """Mint a token and register its jti: a local token is accepted only once registered."""
         jti = secrets.token_urlsafe(16)
         token = self._encode(ttl=ttl, scope=scope, jti=jti, site=site)
         ActiveTokens(self.bench).add(jti, int(time.time()) + ttl, ip=ip, last_seen=int(time.time()))
@@ -201,34 +212,38 @@ class Session:
 
     def issue_login_token(self) -> str:
         """A short-lived, single-use token for the ?sid= sign-in link."""
-        return self._encode(ttl=self.LOGIN_TTL, scope="bench", jti=secrets.token_urlsafe(8))
+        return self.issue_session_token(ttl=self.LOGIN_TTL)[0]
 
     def issue_setup_link_token(self) -> str:
         """The ?sid= link that opens the setup wizard on a bench nobody has signed in to.
         Its exp is the session's lifetime: redeeming it inherits the link's remaining life."""
-        return self._encode(ttl=self.SETUP_SESSION_TTL, scope="bench", jti=secrets.token_urlsafe(8))
+        return self.issue_session_token(ttl=self.SETUP_SESSION_TTL)[0]
 
     def issue_site_token(self, site: str, ttl: int = DEFAULT_TTL) -> str:
         """A token scoped to a single site for site-to-bench API calls."""
         if not site:
             raise ValueError("Site name is required.")
-        return self._encode(ttl=ttl, scope="site", site=site)
+        return self.issue_session_token(scope="site", site=site, ttl=ttl)[0]
 
     def issue_pilot_token(self, site: str) -> str:
-        """Mint the long-lived site token stored in site_config.json."""
-        return self.issue_site_token(site, ttl=self.PILOT_TOKEN_TTL)
+        """Mint the long-lived site token stored in site_config.json. It has no jti: it is
+        accepted while it matches that file, so revoking sessions does not cut the site off."""
+        if not site:
+            raise ValueError("Site name is required.")
+        return self._encode(ttl=self.PILOT_TOKEN_TTL, scope="site", site=site)
 
     def verify_token(self, token: str, ip: str = "unknown") -> dict | None:
         """Verify a token: local HS256 first, then the bench's JWKS keys if configured.
 
-        A token whose jti has been revoked is rejected. Otherwise its entry in the active
-        tracker is refreshed with this request's IP and time.
+        A local token must also be one this bench issued. A token whose jti has been revoked
+        is rejected. Otherwise its entry in the active tracker is refreshed with this
+        request's IP and time.
         """
         claims = self._decode_local(token)
         is_local = claims is not None
         if claims is None:
             claims = self._decode_jwks(token)
-        if claims is None:
+        if claims is None or (is_local and not self.is_issued_here(claims, token)):
             logging.warning("Rejected unknown or invalid session token from %s", ip)
             return None
         if (
@@ -244,6 +259,18 @@ class Session:
             if exp:
                 ActiveTokens(self.bench).add(jti, exp, ip=ip, last_seen=int(time.time()))
         return claims
+
+    def is_issued_here(self, claims: dict, token: str) -> bool:
+        """Whether this bench issued the local token: its jti is registered, or it is a
+        site's current Pilot token. The signature alone does not prove it."""
+        if jti := claims.get("jti"):
+            return jti in ActiveTokens(self.bench)
+        site = claims.get("site")
+        return (
+            claims.get("scope") == "site"
+            and isinstance(site, str)
+            and self._is_current_site_token(site, token)
+        )
 
     def revoke_token(self, token: str) -> bool:
         """Revoke one encoded token until its signed expiry."""
@@ -385,6 +412,7 @@ class Session:
                 signing_key.key,
                 algorithms=self._JWKS_ALGORITHMS,
                 audience=audience,
+                leeway=self.JWKS_CLOCK_LEEWAY_SECONDS,
                 options={"require": ["exp", "aud"], "verify_aud": True},
             )
         except jwt.PyJWTError:

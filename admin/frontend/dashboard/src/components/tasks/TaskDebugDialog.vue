@@ -4,6 +4,8 @@ import { Alert, Button, Dialog, LoadingText } from 'frappe-ui'
 import { markdownToHTML } from 'frappe-ui/markdown'
 import DOMPurify from 'dompurify'
 
+import CodeBlock from '@/components/common/CodeBlock.vue'
+
 import { tasksApi } from '@/api/tasks'
 import type { DebugDeltaEvent, DebugDoneEvent, DebugErrorEvent } from '@/types/tasks'
 
@@ -16,7 +18,19 @@ const show = defineModel({ type: Boolean, default: false })
 
 const text = ref('')
 // frappe-ui renders the markdown; sanitize because LLM output is model-generated.
-const html = computed(() => DOMPurify.sanitize(markdownToHTML(text.value || '')))
+const renderMarkdown = (markdown: string) => DOMPurify.sanitize(markdownToHTML(markdown))
+
+const parts = computed(() =>
+  text.value
+    .split(/(```[^\n]*\n[\s\S]*?(?:```|$))/)
+    .flatMap((part): { code?: string; html?: string }[] => {
+      const code = part.match(/^```[^\n]*\n([\s\S]*?)(?:\n?```)?$/)
+
+      if (code) return [{ code: code[1] }]
+
+      return part.trim() ? [{ html: renderMarkdown(part) }] : []
+    }),
+)
 const streaming = ref(false)
 const error = ref('')
 let source: EventSource | null = null
@@ -85,9 +99,13 @@ onBeforeUnmount(close)
 
       <div
         v-if="text"
-        class="bg-surface-gray-2 p-4 rounded-6 max-h-[60vh] overflow-y-auto prose prose-sm dark:prose-invert max-w-none"
+        class="max-h-[60vh] overflow-y-auto prose prose-sm dark:prose-invert max-w-none"
       >
-        <span v-html="html" />
+        <template v-for="(part, index) in parts" :key="index">
+          <CodeBlock v-if="part.code !== undefined" :code="part.code" class="not-prose my-3" />
+          <div v-else v-html="part.html" />
+        </template>
+
         <span
           v-if="streaming"
           class="inline-block bg-ink-gray-6 ml-0.5 w-2 h-4 align-text-bottom animate-pulse"

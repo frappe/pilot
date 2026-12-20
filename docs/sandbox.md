@@ -35,10 +35,10 @@ Pilot adds the sandbox to every workload unit that it writes for a systemd bench
 
 | In the sandbox | Not in the sandbox |
 |---|---|
-| web | The Admin and its task worker |
+| web | The bench's Pilot daemon: the Admin, its task worker and the host monitor |
 | socketio | The central bootstrap unit |
 | Worker pools | The database units, `pilot-mariadb` and `pilot-postgres` |
-| redis cache and redis queue | Pilot's host units, such as the monitor and the certificate renewal timer |
+| redis cache and redis queue | Pilot's host units, such as the certificate renewal timer |
 | App processes, with their `pre_run` and `post_run` hooks | Anything that you run with the `pilot` CLI |
 | | A Supervisor bench and the dev runner |
 

@@ -15,24 +15,15 @@ from pilot.managers.task import TaskActivityReader
 @dataclass(frozen=True)
 class AdminProcessOwner:
     pid: int
-    parent_owned: bool
-
-    @classmethod
-    def parent(cls) -> AdminProcessOwner:
-        """The parent process as the owner."""
-        return cls(os.getppid(), True)
 
     @classmethod
     def current(cls) -> AdminProcessOwner:
         """This process as the owner."""
-        return cls(os.getpid(), False)
+        return cls(os.getpid())
 
     def terminate(self) -> bool:
         """Stop the owner; return False when it is no longer the same process."""
-        if self.parent_owned:
-            if os.getppid() != self.pid:
-                return False
-        elif os.getpid() != self.pid:
+        if os.getpid() != self.pid:
             return False
         try:
             os.kill(self.pid, signal.SIGTERM)

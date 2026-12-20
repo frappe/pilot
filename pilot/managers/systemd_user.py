@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -89,8 +90,8 @@ def user_unit_dir() -> Path:
 
 class SystemdUserMixin:
     """Shared `systemctl --user` plumbing for anything that installs or
-    controls per-user systemd units (databases, bench process units, the
-    shared monitor/uptime timers)."""
+    controls per-user systemd units (databases, bench process units, host
+    timers)."""
 
     def _systemctl(self, *args: str) -> list[str]:
         """The systemctl --user command."""
@@ -141,32 +142,23 @@ def user_timer_installed(timer_unit_name: str) -> bool:
     return (user_unit_dir() / timer_unit_name).exists()
 
 
-def install_user_service(
-    *,
-    unit_dir: Path,
-    unit_name: str,
-    unit_text: str,
-) -> None:
-    """Write a long-running service unit into unit_dir, symlink it into
-    ~/.config/systemd/user, then reload and enable --now. Sibling of
-    `install_user_timer` for services that run continuously (the monitor),
-    not on a timer."""
-    unit_dir.mkdir(parents=True, exist_ok=True)
-    service_path = unit_dir / unit_name
-    service_path.write_text(unit_text)
-
-    dest_dir = user_unit_dir()
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    link = dest_dir / unit_name
-    if link.is_symlink() or link.exists():
-        link.unlink()
-    link.symlink_to(service_path.resolve())
-
-    env = systemctl_env()
-    run_command(systemctl("daemon-reload"), env=env)
-    run_command(systemctl("enable", "--now", unit_name), env=env)
+def remove_user_units(unit_files: list[Path]) -> bool:
+    """Stop, disable and delete these units and their links in the user unit directory. Best effort:
+    a host without systemd is not an error. False when none of the files was there."""
+    names = [path.name for path in unit_files]
+    paths = [*unit_files, *(user_unit_dir() / name for name in names)]
+    if not any(path.exists() or path.is_symlink() for path in paths):
+        return False
+    _run_systemctl_quietly("disable", "--now", *names)
+    for path in paths:
+        path.unlink(missing_ok=True)
+    _run_systemctl_quietly("daemon-reload")
+    # systemd keeps removed units in memory as failed until reset.
+    _run_systemctl_quietly("reset-failed", *names)
+    return True
 
 
-def user_service_installed(unit_name: str) -> bool:
-    """True if the service is already symlinked into ~/.config/systemd/user."""
-    return (user_unit_dir() / unit_name).exists()
+def _run_systemctl_quietly(*args: str) -> None:
+    """Run systemctl --user and ignore its failure."""
+    with contextlib.suppress(OSError):
+        subprocess.run(systemctl(*args), env=systemctl_env(), capture_output=True, check=False)

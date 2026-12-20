@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import Mock, patch
 
 import pilot.internal.tasks.worker as worker_module
@@ -57,8 +58,10 @@ def test_worker_control_wake_uses_the_local_worker_when_there_is_one(tmp_path: P
     for_bench.assert_not_called()
 
 
-def test_worker_control_wake_starts_the_admin_without_a_local_worker(tmp_path: Path, monkeypatch) -> None:
-    """A CLI or task process has no worker. The Admin runs it, and it can be stopped on idle."""
+def test_worker_control_wake_asks_the_process_manager_without_a_local_worker(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A CLI or task process has no worker. The process manager runs the process that does."""
     monkeypatch.setattr(worker_module, "task_workers", Mock(**{"wake.return_value": False}))
 
     with (
@@ -106,3 +109,47 @@ def test_a_drain_ends_the_database_wait(tmp_path: Path, monkeypatch) -> None:
 
     assert not worker.is_alive()
     assert events == ["check", "work"]
+
+
+class StubWorker:
+    """A worker thread that never runs: it records its starts, and its thread is alive only once started."""
+
+    starts: ClassVar[list[Path]] = []
+
+    def __init__(self, bench_root: Path) -> None:
+        self.bench_root = bench_root
+        self.alive = False
+
+    def start(self) -> None:
+        self.alive = True
+        self.starts.append(self.bench_root)
+
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def request_drain(self) -> None:
+        pass
+
+
+def _registry_with_a_dead_worker(tmp_path: Path, monkeypatch) -> worker_module.WorkerRegistry:
+    monkeypatch.setattr(worker_module, "TaskWorker", StubWorker)
+    monkeypatch.setattr(StubWorker, "starts", [])
+    registry = worker_module.WorkerRegistry()
+    registry.start(tmp_path).alive = False
+    return registry
+
+
+def test_a_wake_starts_a_dead_worker_again(tmp_path: Path, monkeypatch) -> None:
+    registry = _registry_with_a_dead_worker(tmp_path, monkeypatch)
+
+    assert registry.wake(tmp_path)
+    assert StubWorker.starts == [tmp_path.resolve()] * 2
+
+
+def test_a_draining_registry_starts_no_worker_again(tmp_path: Path, monkeypatch) -> None:
+    registry = _registry_with_a_dead_worker(tmp_path, monkeypatch)
+    registry.request_drain()
+
+    assert not registry.wake(tmp_path)
+    assert not registry.start(tmp_path).is_alive()
+    assert StubWorker.starts == [tmp_path.resolve()]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -14,7 +15,7 @@ from jwt import PyJWKClient
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from admin.backend.internal.jwks_cache import JwksCache
-from admin.backend.internal.session import Session
+from admin.backend.internal.session import ActiveTokens, Session
 from admin.backend.middleware import decode_session_token
 
 JWKS_URL = "https://issuer.example.com/.well-known/jwks.json"
@@ -54,8 +55,11 @@ def _verify(token, jwks_url=JWKS_URL, audience=AUDIENCE):
 
 
 def _local(secret: str, **claims) -> str:
-    """A locally-signed HS256 token, for exercising the local branch of verification."""
-    payload = {"sub": "admin", "scope": "bench", "exp": int(time.time()) + 300, **claims}
+    """A locally-signed HS256 token registered with the bench, as Pilot issues them."""
+    jti = secrets.token_urlsafe(8)
+    payload = {"sub": "admin", "scope": "bench", "jti": jti, "exp": int(time.time()) + 300, **claims}
+    _Bench.path.mkdir(exist_ok=True)
+    ActiveTokens(_Bench).add(payload["jti"], payload["exp"])
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
@@ -82,6 +86,14 @@ def test_ec_token_verifies() -> None:
 
 def test_expired_token_rejected() -> None:
     assert _verify(_mint(exp=int(time.time()) - 10), JWKS_URL, AUDIENCE) is None
+
+
+def test_token_from_a_central_clock_a_little_ahead_verifies() -> None:
+    assert _verify(_mint(iat=int(time.time()) + 3), JWKS_URL, AUDIENCE) is not None
+
+
+def test_token_issued_far_in_the_future_rejected() -> None:
+    assert _verify(_mint(iat=int(time.time()) + 30), JWKS_URL, AUDIENCE) is None
 
 
 def test_token_without_exp_rejected() -> None:

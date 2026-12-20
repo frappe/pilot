@@ -91,7 +91,14 @@ def test_the_site_answers(sandboxed: Path) -> None:
 def test_every_workload_unit_runs_sandboxed(sandboxed: Path) -> None:
     units = _workload_units(sandboxed)
     assert any(unit.endswith("-web.service") for unit in units), units
+    services = sandboxed / "config" / "services"
+    started_on_connect = {path.stem for path in services.glob("*.socket")}
+
     for unit in units:
+        name = unit.removesuffix(".service")
+        if name in started_on_connect and _systemctl_value(unit, "ActiveState") != "active":
+            assert _systemctl_value(f"{name}.socket", "ActiveState") == "active", unit
+            continue
         assert _systemctl_value(unit, "ActiveState") == "active", unit
         status = Path(f"/proc/{_systemctl_value(unit, 'MainPID')}/status").read_text()
         assert "NoNewPrivs:\t1" in status, unit
@@ -159,7 +166,7 @@ def run_sandboxed(sandboxed: Path):
         "systemd-run --user --pipe true",
         "touch {bench}/config/services/escape.service",
         "echo x >> {bench}/config/services/*-web.service",
-        "echo x >> {bench}/config/admin-gunicorn.conf.py",
+        "echo x >> {bench}/config/gunicorn.conf.py",
         "mkdir {bench}/config/nginx/planted",
         "mkdir {bench}/config/letsencrypt/planted",
         "cat {bench}/bench.toml",

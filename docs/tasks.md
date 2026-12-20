@@ -140,6 +140,8 @@ Core code that a task calls takes an optional `on_step` callback for its own pha
 
 `GET /sites/<name>/tasks/<task_id>` adds `steps`, `activity`, `percent`, and `error` to an app task. `activity` is the latest output line of the running step, and `percent` is the value of a progress bar in that line, such as Frappe's `Updating DocTypes` bar. `error` is the last output line of a failed task. Cloud Settings shows these on its progress card.
 
+For an update that `POST /sites/<name>/actions/update-apps` started, the task is the first task of a migration, so the same route reports the whole migration instead. `status` is `running` while the migration moves forward. It is `success` when the migration completes, and `failed` when it stops on a failure, restores the site after one, or ends in another way. `steps` lists the migration phases in order: back up site, update apps, migrate site, and restart services. Each step is `pending`, `running`, `done`, or `failed`. `activity` and `percent` come from the migration task that runs now, and `error` is the failure message of the migration. `MigrationProgress` in `pilot/core/bench/migration/progress.py` builds this response.
+
 Call `self.step_failed()` only when a task handles an error internally and still needs to mark the active step as failed.
 
 ## Callbacks

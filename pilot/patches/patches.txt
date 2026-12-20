@@ -25,3 +25,6 @@ update_auto_update_schedule
 use_notify_for_database_units
 write_mariadb_log_files
 size_gunicorn_workers_by_cpu
+rotate_image_secrets
+run_admin_as_pilot_daemon
+size_postgres_memory

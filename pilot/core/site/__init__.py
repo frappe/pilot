@@ -236,6 +236,40 @@ class Site:
         if "database" in parts:
             self.bench.processes.apply()
 
+    def rotate_database_user(self) -> None:
+        """Move the site to a new MariaDB user with a random password. The old user keeps working,
+        named in retiring_db_user, so web workers that cached the old config still connect, until
+        retire_database_user drops it. A site still retiring a user already has one of its own."""
+        from pilot.managers.database.mariadb import MariaDBManager
+
+        config = self.config_file.read()
+        if config.get("retiring_db_user"):
+            return
+        manager = MariaDBManager(self.bench.config.mariadb)
+        old_user = config.get("db_user") or config["db_name"]
+        user, password = f"{config['db_name']}_{secrets.token_hex(4)}", secrets.token_hex(16)
+        manager.create_site_user(user, password, config["db_name"], like=old_user)
+        try:
+            self.config_file.set_values(
+                {"db_user": user, "db_password": password, "retiring_db_user": old_user}
+            )
+        except BaseException:
+            manager.drop_user(user)
+            raise
+
+    def retire_database_user(self) -> None:
+        """Drop the user rotate_database_user replaced. Call it once no worker can still be using it."""
+        from pilot.managers.database.mariadb import MariaDBManager
+
+        config = self.config_file.read()
+        user = config.get("retiring_db_user")
+        if not user:
+            return
+        if user != (config.get("db_user") or config["db_name"]):
+            MariaDBManager(self.bench.config.mariadb).drop_user(user)
+        with self.config_file.updating() as current:
+            current.pop("retiring_db_user", None)
+
     def reinstall(self, admin_password: str) -> None:
         """Reinstall the site with a new admin password."""
         from pilot.core.site.commands import SiteCommands
@@ -456,13 +490,22 @@ class Site:
         *,
         schedule_backups: bool = True,
         skip_assets: bool = False,
+        disable_scheduler: bool = False,
+        site_config: dict | None = None,
     ) -> "Site":
         """Create a site, install apps, reload nginx, and issue TLS if needed."""
         from pilot.core.site.provisioning import SiteProvisioner
 
-        return SiteProvisioner(bench, name, apps, admin_password, db_type, skip_assets).provision(
-            on_progress, schedule_backups=schedule_backups
-        )
+        return SiteProvisioner(
+            bench,
+            name,
+            apps,
+            admin_password,
+            db_type,
+            skip_assets,
+            disable_scheduler=disable_scheduler,
+            site_config=site_config,
+        ).provision(on_progress, schedule_backups=schedule_backups)
 
     def finish_provisioning(
         self, apps: list[str], on_progress: Callable[[str], None] = lambda message: None

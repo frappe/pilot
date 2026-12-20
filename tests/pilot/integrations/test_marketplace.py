@@ -323,7 +323,9 @@ SAMPLE_REGISTRY = [
 ]
 
 
-def make_marketplace(frappe_version: str, registry: list | None = None) -> Marketplace:
+def make_marketplace(
+    frappe_version: str, registry: list | None = None, frappe_branch: str = ""
+) -> Marketplace:
     """A Marketplace over `registry`. The stub stays in place after this returns,
     so releases are still readable when a test asks for them."""
     from copy import deepcopy
@@ -338,7 +340,9 @@ def make_marketplace(frappe_version: str, registry: list | None = None) -> Marke
         "pilot.integrations.marketplace.Marketplace.get_current_frappe_version",
         return_value=frappe_version,
     ):
-        return Marketplace(bench)
+        marketplace = Marketplace(bench)
+    marketplace.frappe_branch = frappe_branch
+    return marketplace
 
 
 def test_read_all_apps_tolerates_bad_frappe_core():
@@ -554,6 +558,48 @@ def test_read_all_apps_keeps_nightly_out_of_dependency_lookup_when_stable_fits()
     assert [r.channel for r in apps[0]._registry["helpdesk"]] == ["stable"]
 
 
+HOTFIX_REGISTRY = [
+    {
+        "name": "hrms",
+        "repo": "https://github.com/frappe/hrms",
+        "title": "Frappe HR",
+        "releases": [
+            {
+                "branch": "version-16",
+                "commit": "a" * 40,
+                "version": "16.60.3",
+                "frappe_core": ">=16.60.0,<17.0.0",
+                "channel": "stable",
+                "dependencies": {},
+            },
+            {
+                "branch": "version-16-hotfix",
+                "commit": "b" * 40,
+                "version": "16.60.1",
+                "frappe_core": ">=16.60.0,<17.0.0",
+                "channel": "nightly",
+                "dependencies": {},
+            },
+        ],
+    }
+]
+
+
+def test_hotfix_bench_prefers_release_of_its_own_branch():
+    hrms = make_marketplace("16.65.0", HOTFIX_REGISTRY, "version-16-hotfix").find_app("hrms")
+    assert (hrms.branch, hrms.commit) == ("version-16-hotfix", "b" * 40)
+
+
+def test_hotfix_bench_falls_back_to_stable_when_app_has_no_hotfix_release():
+    hrms = make_marketplace("16.65.0", HOTFIX_REGISTRY, "version-15-hotfix").find_app("hrms")
+    assert (hrms.branch, hrms.channel) == ("version-16", "stable")
+
+
+def test_release_bench_keeps_stable_over_hotfix_release():
+    hrms = make_marketplace("16.65.0", HOTFIX_REGISTRY, "version-16").find_app("hrms")
+    assert hrms.branch == "version-16"
+
+
 def test_releases_are_served_newest_first():
     registry = [
         {
@@ -600,7 +646,9 @@ def test_find_app_raises_for_unknown_app():
         mp.find_app("unknown_app")
 
 
-def test_releases_are_reread_after_a_registry_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_releases_are_reread_after_a_registry_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The Admin process outlives many registry refreshes."""
     import json
     import os

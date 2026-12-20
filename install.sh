@@ -31,7 +31,8 @@ CI_MODE="${PILOT_CI:-}"
 # A release tag such as v0.0.87 installs that release instead of the latest.
 PILOT_VERSION="${PILOT_VERSION:-}"
 
-MARIADB_REPO_SETUP_URL="https://r.mariadb.com/downloads/mariadb_repo_setup"
+MARIADB_MIRROR_URL="https://deb.mariadb.org"
+MARIADB_KEYRING_URL="https://supplychain.mariadb.com/mariadb-keyring-2025.gpg"
 # Match the runtime's own defaults (MariaDBManager/PostgresManager).
 MARIADB_VERSION="11.8"
 POSTGRES_VERSION="16"
@@ -149,6 +150,28 @@ pkg_install() {
     esac
 }
 
+disable_man_db_auto_update() {
+    [ -n "$CI_MODE" ] || return 0
+    case "$DISTRO" in
+        debian|ubuntu) ;;
+        *) return 0 ;;
+    esac
+    # Debian/Ubuntu's man-db dpkg trigger checks this sentinel file; removing it
+    # skips manual-page indexing on every subsequent apt-get install. It only
+    # saves time, so a failure warns and the install goes on.
+    run_sudo rm -f /var/lib/man-db/auto-update || warn_man_db_skipped
+    if command -v debconf-set-selections >/dev/null 2>&1; then
+        tmp="$(mktemp)"
+        printf '%s\n' 'man-db man-db/auto-update boolean false' > "$tmp"
+        run_sudo debconf-set-selections "$tmp" || warn_man_db_skipped
+        rm -f "$tmp"
+    fi
+}
+
+warn_man_db_skipped() {
+    echo "Warning: could not turn off man-db indexing; apt installs may be slower." >&2
+}
+
 pkg_installed() {
     case "$DISTRO" in
         macos)  brew list --versions "$1" >/dev/null 2>&1 ;;
@@ -174,7 +197,7 @@ missing_packages() {
     done
 }
 
-# Vendors (MariaDB, NodeSource, Homebrew) only publish `curl | bash` installers
+# Vendors (NodeSource, Homebrew) only publish `curl | bash` installers
 # with nothing to pin against, so the content is trusted the way their docs
 # instruct. A truncated transfer or non-HTTPS redirect is still caught here.
 download_installer() {
@@ -229,6 +252,7 @@ ensure_homebrew() {
 # Bare images ship almost nothing: the tools this script and Pilot both need
 # before first use, plus the build deps for the admin venv and frappe wheels,
 # and shared libraries for Frappe v16+ headless Chromium PDF generator.
+# Fonts give PDFs metric-compatible Arial and Times and most non-Latin scripts.
 # cron runs scheduled backups; Frappe's restore runs `file` to tell a gzipped dump apart.
 bootstrap_packages() {
     case "$DISTRO" in
@@ -240,28 +264,30 @@ bootstrap_packages() {
             else
                 # Headless browsers for E2E; backend CI jobs bring their own or none.
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep \
-                    libnss3 libatk1.0-0 libatk-bridge2.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
+                    libnss3 libatk1.0-0 libatk-bridge2.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libxkbcommon0 \
+                    fontconfig fonts-liberation fonts-noto-core
             fi ;;
         ubuntu)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep
             else
                 printf '%s\n' git curl bash sudo ca-certificates python3 python3-dev build-essential tzdata cron file ripgrep \
-                    libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64
+                    libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libxkbcommon0 \
+                    fontconfig fonts-liberation fonts-noto-core
             fi ;;
         fedora)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo shadow-utils python3 python3-devel gcc gcc-c++ make tzdata cronie file ripgrep
             else
                 printf '%s\n' git curl bash sudo shadow-utils python3 python3-devel gcc gcc-c++ make tzdata cronie file ripgrep \
-                    nss atk at-spi2-atk libXcomposite libXdamage libXfixes libXrandr mesa-libgbm alsa-lib
+                    nss atk at-spi2-atk libXcomposite libXdamage libXfixes libXrandr mesa-libgbm alsa-lib libxkbcommon
             fi ;;
         arch)
             if [ -n "$CI_MODE" ]; then
                 printf '%s\n' git curl bash sudo python base-devel tzdata cronie file ripgrep
             else
                 printf '%s\n' git curl bash sudo python base-devel tzdata cronie file ripgrep \
-                    nss atk at-spi2-atk libxcomposite libxdamage libxfixes libxrandr mesa alsa-lib
+                    nss atk at-spi2-atk libxcomposite libxdamage libxfixes libxrandr mesa alsa-lib libxkbcommon
             fi ;;
     esac
 }
@@ -281,10 +307,31 @@ add_distro_repos() {
     [ -z "$CI_MODE" ] || return 0
     case "$DISTRO" in
         debian|ubuntu)
-            fetch_and_run_as_root "$MARIADB_REPO_SETUP_URL" \
-                --mariadb-server-version="mariadb-$MARIADB_VERSION" \
-                --skip-maxscale ;;
+            add_mariadb_repo ;;
     esac
+}
+
+# The community mirror. MariaDB's own setup script uses dlm.mariadb.com, which can
+# redirect to expired download links, and then apt fails.
+add_mariadb_repo() {
+    keyring=/etc/apt/keyrings/mariadb-keyring.gpg
+    sources=/etc/apt/sources.list.d/mariadb
+    # shellcheck disable=SC1091
+    codename=$(. /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+    tmp="$(mktemp -d)"
+    curl -fsSL --proto '=https' --tlsv1.2 "$MARIADB_KEYRING_URL" -o "$tmp/keyring"
+    cat > "$tmp/sources" <<EOF
+Types: deb
+URIs: $MARIADB_MIRROR_URL/$MARIADB_VERSION/$DISTRO
+Suites: $codename
+Components: main
+Signed-By: $keyring
+EOF
+    run_sudo install -D -m 0644 "$tmp/keyring" "$keyring"
+    run_sudo install -D -m 0644 "$tmp/sources" "$sources.sources"
+    # Older releases of the setup script wrote this file for dlm.mariadb.com.
+    [ ! -e "$sources.list" ] || run_sudo mv "$sources.list" "$sources.list.disabled"
+    rm -rf "$tmp"
 }
 
 # One MariaDB, PostgreSQL and Redis per bench user (rootless, systemctl --user),
@@ -420,6 +467,7 @@ install_system_packages() {
         fi
     fi
     echo "$DISTRO detected — installing base dependencies..."
+    disable_man_db_auto_update
     new_services=$(services_to_disable)
     ensure_curl
     add_distro_repos

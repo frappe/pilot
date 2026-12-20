@@ -15,7 +15,7 @@ import Sidebar from '@/components/navigation/Sidebar.vue'
 import PilotLogo from '@/components/icons/Pilot.vue'
 import UpdateStatusButton from '@/components/common/UpdateStatusButton.vue'
 import SettingsDialog from '@/components/settings/SettingsDialog.vue'
-import BenchSwitcherDialog from '@/components/benches/BenchSwitcherDialog.vue'
+import BenchesDialog from '@/components/benches/BenchesDialog.vue'
 import NewBenchDialog from '@/components/benches/NewBenchDialog.vue'
 import CloneDialog from '@/components/common/CloneDialog.vue'
 import SearchDialog from '@/components/search/SearchDialog.vue'
@@ -24,7 +24,7 @@ import NotificationsPanel from '@/components/notifications/NotificationsPanel.vu
 import { useBreadcrumbs } from '@/composables/common/useBreadcrumbs'
 import { useIsMobile } from '@/composables/common/useIsMobile'
 import { useSession } from '@/composables/auth/useSession'
-import { useAppMenu } from '@/components/navigation/useAppMenu'
+import { loadSwitchBenches, useAppMenu } from '@/components/navigation/useAppMenu'
 import { openSearch, searchOpen, useSearchShortcut } from '@/composables/common/useSearch'
 import { openTaskDetailPage } from '@/utils/taskRoute'
 
@@ -33,13 +33,13 @@ const router = useRouter()
 const isMobile = useIsMobile()
 
 const { session } = useSession()
-const { showBenches, showNewBench } = useAppMenu()
-const cloneBenchSource = ref('')
-const showCloneBench = ref(false)
-const cloneBench = (name: string) => {
-  cloneBenchSource.value = name
-  showCloneBench.value = true
-}
+const { showBenches, showNewBench, cloneBenchSource, showCloneBench } = useAppMenu()
+
+watch(
+  () => session.allowBenchManagement,
+  (allowed) => allowed && loadSwitchBenches(),
+  { immediate: true },
+)
 
 const { items, resetBreadcrumbs } = useBreadcrumbs()
 
@@ -170,11 +170,7 @@ const breadcrumbsFromRouteMeta = ({ title = '' }) => {
   <SettingsDialog v-model="showSettings" />
 
   <template v-if="session.allowBenchManagement">
-    <BenchSwitcherDialog
-      v-model="showBenches"
-      @new-bench="showNewBench = true"
-      @clone-bench="cloneBench"
-    />
+    <BenchesDialog v-model="showBenches" />
 
     <NewBenchDialog v-model="showNewBench" />
 

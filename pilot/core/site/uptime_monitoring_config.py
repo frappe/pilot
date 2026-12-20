@@ -11,8 +11,8 @@ if typing.TYPE_CHECKING:
 
 
 class UptimeMonitorConfigurator:
-    """Owns a bench's uptime log. The shared pilot-monitor service runs the pings
-    (pilot.core.site.uptime_monitoring) for every bench."""
+    """Owns a bench's uptime log. The host monitor, which a bench's Pilot daemon runs,
+    runs the pings (pilot.core.site.uptime_monitoring) for every bench."""
 
     def __init__(self, bench: "Bench | None" = None):
         self.bench = bench

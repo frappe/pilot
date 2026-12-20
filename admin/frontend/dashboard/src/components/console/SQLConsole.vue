@@ -5,7 +5,9 @@ import { Alert, Button, Checkbox, Dialog, KeyboardShortcut, Select, TabButtons }
 import ResizableEditor from '@/components/console/ResizableEditor.vue'
 import SQLCodeEditor from '@/components/database/SQLCodeEditor.vue'
 import SQLSchemaDialog from '@/components/database/SQLSchemaDialog.vue'
+import SqlCodeBlock from '@/components/common/SqlCodeBlock.vue'
 import Table from '@/components/common/Table.vue'
+import { useLastBackup } from '@/composables/console/useLastBackup'
 
 import { apiErrorMessage, hasApiError } from '@/api/client'
 import { databaseApi } from '@/api/database'
@@ -87,6 +89,7 @@ const rowRange = computed(() => {
 
 const showConfirm = ref(false)
 const pendingQuery = ref('')
+const lastBackup = useLastBackup(() => props.site, showConfirm)
 
 const runQuery = () => {
   const raw = editorRef.value?.getQueryToRun() ?? query.value
@@ -360,9 +363,7 @@ watch(perPage, () => {
             View SQL Query
           </summary>
 
-          <pre
-            class="bg-surface-gray-1 mt-3 p-3 border rounded-4 border-outline-gray-2 overflow-auto font-mono text-ink-gray-8 text-sm leading-relaxed whitespace-pre-wrap break-words"
-          >{{ currentResult.query }}</pre>
+          <SqlCodeBlock class="mt-3" :code="currentResult.query" />
         </details>
       </template>
     </section>
@@ -370,15 +371,29 @@ watch(perPage, () => {
 
   <SQLSchemaDialog v-model="showSchema" :schema="schema" @preview="previewTable" />
 
-  <Dialog v-model="showConfirm" title="Run in Read/Write mode">
-    <p class="text-ink-gray-7 text-p-base">Changes this query makes will be saved to the database.</p>
+  <Dialog v-model="showConfirm" title="Run in Read/Write mode" size="lg">
+    <div class="flex flex-col gap-3">
+      <div class="flex items-center gap-3">
+        <span class="grid size-8 shrink-0 place-items-center rounded-4 bg-surface-gray-2">
+          <span class="lucide-globe size-4 text-ink-gray-5" aria-hidden="true" />
+        </span>
 
-    <pre
-      class="bg-surface-gray-1 mt-3 p-3 border rounded-4 border-outline-gray-2 max-h-40 overflow-auto font-mono text-ink-gray-8 text-sm leading-relaxed whitespace-pre-wrap break-words"
-    >{{ pendingQuery }}</pre>
+        <div class="flex min-w-0 flex-col">
+          <span class="truncate text-base-medium text-ink-gray-8">{{ site }}</span>
+          <span v-if="lastBackup" class="truncate text-sm text-ink-gray-5">{{ lastBackup }}</span>
+        </div>
+      </div>
+
+      <p class="text-p-sm text-ink-gray-6">
+        Changes this query makes will be saved to the database.
+      </p>
+
+      <SqlCodeBlock :code="pendingQuery" :copyable="false" />
+    </div>
+
     <template #actions>
       <div class="flex justify-end gap-2">
-        <Button variant="outline" @click="showConfirm = false">Cancel</Button>
+        <Button variant="subtle" @click="showConfirm = false">Cancel</Button>
         <Button variant="solid" @click="confirmRunQuery">Execute</Button>
       </div>
     </template>

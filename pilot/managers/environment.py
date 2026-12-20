@@ -64,11 +64,6 @@ class AdminEnvManager:
         return self.venv_path / "bin" / "python"
 
     @property
-    def gunicorn(self) -> Path:
-        """The Admin gunicorn."""
-        return self.venv_path / "bin" / "gunicorn"
-
-    @property
     def uv(self) -> str:
         """The uv binary; raise when it is missing."""
         uv = find_uv()
@@ -133,7 +128,8 @@ class AdminEnvManager:
                 "flask>=3.0",
                 "psutil>=5.9",
                 "pymysql>=1.1",
-                "gunicorn>=21.2",
+                "a2wsgi>=1.10",
+                "uvicorn>=0.30",
                 "pyjwt[crypto]>=2.8",
             ]
         with open(pyproject, "rb") as f:

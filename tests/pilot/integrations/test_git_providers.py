@@ -304,3 +304,9 @@ def test_a_git_failure_names_what_git_said() -> None:
         pytest.raises(GitProviderError, match="fatal: unable to access 'x': 403"),
     ):
         GitHubProvider(token="").list_branches("acme/gone")
+
+
+def test_list_repos_passes_the_owner_avatar_through() -> None:
+    repository = {"owner": {"avatar_url": "avatar.png"}}
+    with patch.object(GitHubProvider, "_get_json", return_value=([repository], None)):
+        assert GitHubProvider(token="").list_repos()[0]["owner_avatar_url"] == "avatar.png"

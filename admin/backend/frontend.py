@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -61,8 +62,9 @@ def _build_frontend(
     """Build a frontend unless it is built."""
     from pilot.internal.command import run_command
 
-    if not force and _is_built(dist):
-        on_progress(f"{label} frontend is already built, skipping.")
+    # The frontends share sources, such as cloud-sdk, so any change under admin/frontend rebuilds each.
+    if not force and _is_built(dist) and not _has_newer_source(frontend.parent, dist):
+        on_progress(f"{label} frontend is up to date, skipping.")
         return
     on_progress(f"Building {label} frontend at {frontend}...")
     if _is_npm_install_stale(frontend):
@@ -91,6 +93,26 @@ def _is_built(dist: Path) -> bool:
     is_app = (dist / "index.html").is_file() and (dist / "assets").is_dir()
     is_embed = (dist / "cloud-settings.js").is_file() and (dist / "esm" / "cloud-settings.js").is_file()
     return is_app or is_embed
+
+
+def _has_newer_source(sources: Path, dist: Path) -> bool:
+    """Whether a source file changed after the build in dist."""
+    built_at = _built_at(dist)
+    for directory, subdirectories, files in os.walk(sources):
+        subdirectories[:] = [
+            name for name in subdirectories if name != "node_modules" and not name.startswith(".")
+        ]
+        if any((Path(directory) / name).lstat().st_mtime > built_at for name in files):
+            return True
+    return False
+
+
+def _built_at(dist: Path) -> float:
+    """When the build in dist was written."""
+    marker = dist / "index.html"
+    if not marker.is_file():
+        marker = dist / "cloud-settings.js"
+    return marker.stat().st_mtime
 
 
 def _has_frontend_source(root: Path) -> bool:

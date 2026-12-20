@@ -24,13 +24,13 @@ CONTROL_DIRECTORIES = (
     "frappe_cloud",
     "site-renames",
     "site-creations",
+    "redis-modules",
 )
 CONTROL_FILES = (
     "site-aliases.json",
     "site-templates.json",
     "realtime-folders.txt",
     "gunicorn.conf.py",
-    "admin-gunicorn.conf.py",
     "Procfile",
     "redis_cache.conf",
     "redis_queue.conf",
