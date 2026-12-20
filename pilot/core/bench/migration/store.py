@@ -170,12 +170,25 @@ class MigrationStore:
         apps_filter: list[str] | None,
         sites: list[str],
     ) -> MigrationOperation:
-        """Create and save a new operation; raise when another one is unresolved."""
+        """Create and save a new operation; raise when another one is unresolved. The check and
+        the save hold one lock, so two starts at once cannot both pass the check."""
+        PrivateDirectory(self.root).create(parents=True)
+        with exclusive_file_lock(self.root / "create"):
+            self._ensure_none_unresolved()
+            return self._save_new(kind, apps=apps, apps_filter=apps_filter, sites=sites)
+
+    def _ensure_none_unresolved(self) -> None:
+        """Raise when an operation is unresolved."""
         current = self.current()
         if current is not None:
             raise MigrationConflictError(
                 f"Migration {current.id} is still {current.state} - resolve it before starting another."
             )
+
+    def _save_new(
+        self, kind: str, *, apps: list[AppRevision], apps_filter: list[str] | None, sites: list[str]
+    ) -> MigrationOperation:
+        """Save a new operation in its first state."""
         operation = MigrationOperation(
             id=self._new_id(),
             kind=kind,
