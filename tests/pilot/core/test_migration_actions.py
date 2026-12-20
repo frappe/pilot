@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -168,9 +169,34 @@ def test_queue_bypass_patch_refuses_another_site(store: MigrationStore) -> None:
 
 def test_task_without_a_status_file_is_not_active(store: MigrationStore) -> None:
     operation = _paused(store)
-    task_dir = store.bench.path / "tasks" / "20260101-000000-task"
+    task_id = "20260101-000000-abcdef"
+    task_dir = store.bench.path / "tasks" / task_id
     task_dir.mkdir(parents=True)
-    operation.chain = [{"command": "migrate", "task_id": task_dir.name}]
+    (task_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "task_id": task_id,
+                "command": "migrate",
+                "queued_at": "2026-01-01T00:00:00+00:00",
+                "finished_at": "2026-01-01T00:01:00+00:00",
+                "exit_code": 1,
+            }
+        )
+    )
+    operation.chain = [{"command": "migrate", "task_id": task_id}]
 
-    assert operation.get_task_status(task_dir.name) is None
+    assert operation.get_task_status(task_id) is None
     assert operation.is_chain_task_active is False
+
+
+def test_bypass_patch_refuses_when_another_site_failed_since_it_was_queued(store: MigrationStore) -> None:
+    operation = _paused(store, patch_name="frappe.patches.p1")
+    operation.failed_site = "site2.localhost"
+
+    with (
+        patch("pilot.internal.command.run_command") as run_command,
+        pytest.raises(MigrationStateError, match=r"now site2\.localhost"),
+    ):
+        operation.bypass_patch("frappe.patches.p1", site="site1.localhost")
+
+    run_command.assert_not_called()

@@ -64,7 +64,7 @@ def test_skip_patch_passes_the_named_patch() -> None:
 
     SkipPatchMigrationCommand(bench=_bench(operation), patch="frappe.patches.p1").run()
 
-    operation.queue_bypass_patch.assert_called_once_with("frappe.patches.p1", None)
+    operation.queue_bypass_patch.assert_called_once_with("frappe.patches.p1", "site1.local")
 
 
 def test_action_fails_when_the_migration_pauses_again() -> None:
