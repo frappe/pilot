@@ -6,9 +6,10 @@ import pytest
 
 from pilot.core.app import RevisionPin
 from pilot.core.bench.migration.store import MigrationStore
-from pilot.exceptions import MigrationConflictError
+from pilot.exceptions import MigrationConflictError, TaskConflictError
 from pilot.integrations.marketplace import Marketplace
 from pilot.internal.atomic_file import exclusive_file_lock
+from pilot.internal.tasks.store import TaskStore
 
 
 @pytest.fixture
@@ -79,3 +80,22 @@ def test_create_update_refuses_before_it_captures_revisions(store: MigrationStor
         store.create_update({"hrms"})
 
     app.update_target.assert_not_called()
+
+
+def test_create_update_refuses_while_a_task_holds_bench_update(store: MigrationStore) -> None:
+    TaskStore(store.bench.path).create_queued(
+        {
+            "task_id": "20260101-000000-abcdef",
+            "command": "switch-branch",
+            "args": {},
+            "queued_at": "2026-01-01T00:00:00+00:00",
+            "started_at": None,
+            "finished_at": None,
+            "exit_code": None,
+        },
+        resource_key="bench:update",
+    )
+
+    with pytest.raises(TaskConflictError):
+        store.create_update()
+    store.bench.apps.assert_not_called()
