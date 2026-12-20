@@ -13,7 +13,9 @@ if TYPE_CHECKING:
 
 QUEUE_ACTIONS = {
     "retry": lambda operation: operation.queue_retry(),
-    "skip-patch": lambda operation: operation.queue_bypass_patch(operation.diagnosis["patch"]),
+    "skip-patch": lambda operation: operation.queue_bypass_patch(
+        operation.diagnosis["patch"], operation.failed_site
+    ),
     "restore": lambda operation: operation.queue_restore(),
     "dismiss": lambda operation: operation.queue_dismiss(),
 }

@@ -158,7 +158,7 @@ class MigrationRecovery:
             raise PatchMismatchError("The patch no longer matches the diagnosed migration failure.")
         if site is not None and site != self.failed_site:
             raise PatchMismatchError(f"The failed site is now {self.failed_site}, not {site}.")
-        return self._queue_action(BypassPatchTask, "bypass_patch", patch=patch)
+        return self._queue_action(BypassPatchTask, "bypass_patch", patch=patch, site=site)
 
     def ensure_state(self, *states: str) -> None:
         """Raise unless the operation is in one of the states."""
@@ -235,8 +235,11 @@ class MigrationRecovery:
         self.failed_site = None
         self._transition(phase)
 
-    def bypass_patch(self, patch: str, on_progress: "OnProgress" = _no_progress) -> None:
-        """Permanently mark one patch as completed for the failed site via Frappe.
+    def bypass_patch(
+        self, patch: str, on_progress: "OnProgress" = _no_progress, site: str | None = None
+    ) -> None:
+        """Permanently mark one patch as completed for the failed site via Frappe. With `site`,
+        refuse when another site has failed since the skip was queued.
 
         Re-arms the chain so the caller can resume migration immediately: the
         failed site goes back to pending and the operation returns to migrating.
@@ -248,6 +251,8 @@ class MigrationRecovery:
         diagnosed_patch = (self.diagnosis or {}).get("patch")
         if not diagnosed_patch or patch != diagnosed_patch:
             raise MigrationStateError("Skip patch must match the diagnosed failing patch.")
+        if site is not None and site != self.failed_site:
+            raise MigrationStateError(f"The failed site is now {self.failed_site}, not {site}.")
         on_progress(f"Skipping patch {patch} on {self.failed_site}...")
         command = [
             *self.bench.frappe_call,

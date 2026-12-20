@@ -247,7 +247,7 @@ def _queue_bypass_patch(operation: MigrationOperation) -> str:
     patch = body.get("patch") if isinstance(body, dict) else None
     if not isinstance(patch, str) or not patch.strip():
         raise _PatchRequiredError("A patch identifier is required.")
-    return operation.queue_bypass_patch(patch.strip())
+    return operation.queue_bypass_patch(patch.strip(), operation.failed_site)
 
 
 def _queue_action(operation_id: str, queue):

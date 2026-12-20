@@ -18,5 +18,5 @@ class SkipPatchMigrationCommand(MigrationActionCommand):
     def run(self) -> None:
         """Queue the skip and follow the migration."""
         self.run_action(
-            lambda operation: operation.queue_bypass_patch(self.patch, self.site), expected_state="completed"
+            lambda operation: operation.queue_bypass_patch(self.patch, self.site or operation.failed_site), expected_state="completed"
         )
