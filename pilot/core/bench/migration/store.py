@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,9 @@ from pilot.internal.private_files import PrivateDirectory
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
+
+
+FOLLOW_INTERVAL_SECONDS = 2
 
 
 class MigrationStore:
@@ -156,6 +160,26 @@ class MigrationStore:
         operations = [self.get(path.stem) for path in self.root.glob("*.json")]
         operations.sort(key=lambda operation: operation.id, reverse=True)
         return operations
+
+    def follow(self, operation_id: str, on_progress: Callable[[str], None]) -> MigrationOperation:
+        """Report each state change until the operation ends or waits for a decision."""
+        label = ""
+        while True:
+            operation = self.get(operation_id)
+            if operation.state.label != label:
+                label = operation.state.label
+                on_progress(label)
+            if operation.is_resolved or self.is_waiting_for_decision(operation_id):
+                return self.get(operation_id)
+            time.sleep(FOLLOW_INTERVAL_SECONDS)
+
+    def is_waiting_for_decision(self, operation_id: str) -> bool:
+        """A failed app update passes through a failure state on its way to an automatic revert,
+        so a pause counts only when it is still there one interval later."""
+        if not self.get(operation_id).is_paused:
+            return False
+        time.sleep(FOLLOW_INTERVAL_SECONDS)
+        return self.get(operation_id).is_paused
 
     def current(self) -> MigrationOperation | None:
         """The unresolved operation to surface globally; failures outrank active runs."""
