@@ -18,6 +18,7 @@ from pilot.internal.atomic_file import (
 )
 from pilot.internal.jsonl_log import utc_now
 from pilot.internal.private_files import PrivateDirectory
+from pilot.internal.tasks.store import TaskStore
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
@@ -30,8 +31,9 @@ class MigrationStore:
 
     def create_update(self, apps_filter: set[str] | None = None) -> MigrationOperation:
         """Sites are backed up and migrated only when some app's change needs a migrate. Linked
-        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone."""
-        with self._creating():
+        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone.
+        Reserves bench:update so a branch switch cannot move code while revisions are read."""
+        with self._creating(), TaskStore(self.bench.path).reserve("bench:update"):
             selected = [
                 app for app in self.bench.apps() if apps_filter is None or app.config.name in apps_filter
             ]
