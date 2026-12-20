@@ -29,6 +29,7 @@ def _operation(state: str, actions: tuple[str, ...] = ()) -> MagicMock:
         diagnosis={"message": "boom", "patch": None},
         failed_site=None,
         pending_action=None,
+        **{"get_task_status.return_value": None},
     )
 
 
@@ -121,6 +122,7 @@ def test_interactive_update_needs_a_terminal(worker) -> None:
 def test_interactive_update_runs_the_picked_action(worker) -> None:
     paused = _operation("needs_attention", ("retry", "dismiss"))
     bench = _bench(paused, _operation("completed"))
+    bench.migrations.get.return_value = paused
 
     with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="1"):
         UpdateCommand(bench=bench, interactive=True).run()
@@ -128,14 +130,27 @@ def test_interactive_update_runs_the_picked_action(worker) -> None:
     paused.queue_retry.assert_called_once_with()
 
 
-def test_interactive_update_leaves_the_migration_paused_on_quit(worker) -> None:
+def test_interactive_update_asks_again_when_the_migration_changed(worker) -> None:
+    paused = _operation("needs_attention", ("retry",))
+    bench = _bench(paused, _operation("completed"))
+    bench.migrations.get.return_value = _operation("needs_attention", ("retry",))
+
+    with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="1"):
+        UpdateCommand(bench=bench, interactive=True).run()
+
+    paused.queue_retry.assert_not_called()
+    assert bench.migrations.follow.call_count == 2
+
+
+@pytest.mark.parametrize("answer", [{"return_value": "q"}, {"side_effect": EOFError}])
+def test_interactive_update_quit_ends_the_whole_run(worker, answer: dict) -> None:
     paused = _operation("needs_attention", ("retry",))
     bench = _bench(paused)
 
     with (
         patch("sys.stdin.isatty", return_value=True),
-        patch("builtins.input", return_value="q"),
-        pytest.raises(BenchError, match="paused"),
+        patch("builtins.input", **answer),
+        pytest.raises(SystemExit, match="paused"),
     ):
         UpdateCommand(bench=bench, interactive=True).run()
 
