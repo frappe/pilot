@@ -444,3 +444,24 @@ def test_detail_reads_pruned_chain_times_from_task_ids(tmp_path: Path) -> None:
     assert [entry["started_at"] for entry in chain] == queued
     assert chain[0]["finished_at"] == queued[1]
     assert chain[1]["finished_at"] == "2026-08-05T11:26:37+00:00"
+
+
+@pytest.mark.parametrize(
+    ("operation_id", "state", "status", "code"),
+    [
+        ("missing", None, 404, "migration_not_found"),
+        (None, "completed", 409, "invalid_operation_state"),
+        (None, "needs_attention", 422, "invalid_fields"),
+    ],
+)
+def test_bypass_patch_checks_the_operation_before_the_patch(
+    tmp_path: Path, operation_id: str | None, state: str | None, status: int, code: str
+) -> None:
+    client, operation = _paused_operation(tmp_path / "benches" / "current", state or "needs_attention")
+
+    response = client.post(
+        f"/api/v1/migrations/{operation_id or operation.id}/actions/bypass-patch", json=["not", "a", "dict"]
+    )
+
+    assert response.status_code == status
+    assert response.get_json()["error"]["code"] == code
