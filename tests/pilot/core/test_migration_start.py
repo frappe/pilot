@@ -6,6 +6,7 @@ import pytest
 
 from pilot.core.app import RevisionPin
 from pilot.core.bench.migration.store import MigrationStore
+from pilot.exceptions import MigrationConflictError
 from pilot.integrations.marketplace import Marketplace
 from pilot.internal.atomic_file import exclusive_file_lock
 
@@ -66,3 +67,15 @@ def test_begin_keeps_progress_the_first_task_saved(store: MigrationStore) -> Non
     saved = store.get(operation.id)
     assert saved.diagnosis == {"message": "saved by the task"}
     assert saved.root_task_id == "task-1"
+
+
+def test_create_update_refuses_before_it_captures_revisions(store: MigrationStore) -> None:
+    store.create_site_migrate("site1.localhost")
+    app = MagicMock(is_linked=False)
+    app.config.name = "hrms"
+    store.bench.apps.return_value = [app]
+
+    with pytest.raises(MigrationConflictError):
+        store.create_update({"hrms"})
+
+    app.update_target.assert_not_called()
