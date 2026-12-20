@@ -11,6 +11,7 @@ from pilot.core.bench.migration.state import (
     get_state,
 )
 from pilot.core.bench.migration.store import MigrationStore
+from pilot.internal.tasks.models import TaskStatus
 
 
 @pytest.fixture
@@ -81,21 +82,18 @@ def test_queue_bypass_patch_refuses_another_patch(store: MigrationStore) -> None
         operation.queue_bypass_patch("frappe.patches.p2")
 
 
-def _states(store: MigrationStore, *states: str) -> None:
+def _snapshots(store: MigrationStore, *steps: tuple[str, bool]) -> None:
+    """Make store.get return one snapshot per (state, is_paused) step."""
     store.get = MagicMock(
         side_effect=[
-            MagicMock(
-                state=get_state(state),
-                is_resolved=get_state(state).is_terminal,
-                is_paused=get_state(state).is_failure,
-            )
-            for state in states
+            MagicMock(state=get_state(state), is_resolved=get_state(state).is_terminal, is_paused=paused)
+            for state, paused in steps
         ]
     )
 
 
 def test_follow_reports_each_state_until_the_migration_ends(store: MigrationStore) -> None:
-    _states(store, "migrating", "migrating", "completed", "completed")
+    _snapshots(store, ("migrating", False), ("migrating", False), ("completed", False))
     labels = []
 
     with patch("pilot.core.bench.migration.store.time.sleep"):
@@ -105,17 +103,8 @@ def test_follow_reports_each_state_until_the_migration_ends(store: MigrationStor
     assert labels == ["Migrating", "Completed"]
 
 
-def test_follow_passes_a_failure_on_its_way_to_an_automatic_revert(store: MigrationStore) -> None:
-    _states(
-        store,
-        "needs_attention",
-        "needs_attention",
-        "reverting_apps",
-        "reverting_apps",
-        "reverting_apps",
-        "reverted",
-        "reverted",
-    )
+def test_follow_waits_while_a_failure_is_still_at_work(store: MigrationStore) -> None:
+    _snapshots(store, ("needs_attention", False), ("reverting_apps", False), ("reverted", False))
 
     with patch("pilot.core.bench.migration.store.time.sleep"):
         operation = store.follow("op-1", lambda label: None)
@@ -123,10 +112,32 @@ def test_follow_passes_a_failure_on_its_way_to_an_automatic_revert(store: Migrat
     assert operation.state == "reverted"
 
 
-def test_follow_stops_when_the_migration_waits_for_a_decision(store: MigrationStore) -> None:
-    _states(store, "needs_attention", "needs_attention", "needs_attention", "needs_attention")
+def test_follow_returns_the_snapshot_that_waits_for_a_decision(store: MigrationStore) -> None:
+    _snapshots(store, ("migrating", False), ("needs_attention", True))
 
     with patch("pilot.core.bench.migration.store.time.sleep"):
         operation = store.follow("op-1", lambda label: None)
 
     assert operation.state == "needs_attention"
+    assert store.get.call_count == 2
+
+
+def _with_task_status(status: TaskStatus):
+    return patch.object(MigrationOperation, "get_task_status", return_value=status)
+
+
+def test_failure_is_not_paused_while_its_chain_task_still_runs(store: MigrationStore) -> None:
+    operation = _paused(store)
+    operation.chain = [{"command": "migrate", "task_id": "task-1"}]
+
+    with _with_task_status(TaskStatus.RUNNING):
+        assert operation.is_paused is False
+
+
+def test_failure_is_paused_once_its_task_has_ended(store: MigrationStore) -> None:
+    operation = _paused(store)
+    operation.chain = [{"command": "migrate", "task_id": "task-1"}]
+    operation.task_ids = {"retry": "task-2"}
+
+    with _with_task_status(TaskStatus.FAILED):
+        assert operation.is_paused is True
