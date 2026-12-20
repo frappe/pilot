@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
+
+from pilot.exceptions import CommandError
 from pilot.internal.git import GitRepo
 
 
@@ -137,3 +141,20 @@ def test_prune_stale_temp_packs_spares_recent_files_and_real_packs(tmp_path: Pat
 
 def test_prune_stale_temp_packs_is_quiet_on_a_missing_repo(tmp_path: Path) -> None:
     GitRepo(tmp_path / "nope").prune_stale_temp_packs()
+
+
+def _ls_remote(returncode: int, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def test_remote_branch_sha_raises_when_origin_cannot_be_read(tmp_path: Path) -> None:
+    with (
+        patch.object(GitRepo, "_run", return_value=_ls_remote(128, stderr="fatal: unable to access")),
+        pytest.raises(CommandError, match="unable to access"),
+    ):
+        GitRepo(tmp_path).remote_branch_sha("main")
+
+
+def test_remote_branch_sha_is_empty_when_origin_has_no_such_branch(tmp_path: Path) -> None:
+    with patch.object(GitRepo, "_run", return_value=_ls_remote(0)):
+        assert GitRepo(tmp_path).remote_branch_sha("gone") == ""

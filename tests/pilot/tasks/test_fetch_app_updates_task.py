@@ -38,7 +38,9 @@ def test_run_reports_current_and_target_for_pending_update(tmp_path: Path, capsy
 
     app.update_target.assert_called_once_with()
     result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert result == {"helpdesk": {"current": "1111111111", "target": "2222222222", "has_migrate_changes": False}}
+    assert result == {
+        "helpdesk": {"current": "1111111111", "target": "2222222222", "has_migrate_changes": False}
+    }
 
 
 def test_run_omits_apps_that_are_up_to_date(tmp_path: Path, capsys) -> None:
@@ -113,9 +115,7 @@ def test_run_uses_marketplace_versions_for_marketplace_apps(tmp_path: Path, caps
 
 def test_run_keeps_commit_labels_without_a_matching_marketplace_line(tmp_path: Path, capsys) -> None:
     _make_git_apps(tmp_path, ["erpnext"])
-    app = _marketplace_app(
-        "erpnext", "https://github.com/frappe/erpnext", "develop", "17.0.0-dev"
-    )
+    app = _marketplace_app("erpnext", "https://github.com/frappe/erpnext", "develop", "17.0.0-dev")
     bench = MagicMock()
     bench.app.side_effect = lambda n: app
 
@@ -124,7 +124,9 @@ def test_run_keeps_commit_labels_without_a_matching_marketplace_line(tmp_path: P
     FetchAppUpdatesTask(bench=bench, bench_root=tmp_path).run()
 
     result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert result == {"erpnext": {"current": "1111111111", "target": "2222222222", "has_migrate_changes": False}}
+    assert result == {
+        "erpnext": {"current": "1111111111", "target": "2222222222", "has_migrate_changes": False}
+    }
 
 
 def test_run_keeps_commit_labels_when_the_target_is_not_the_release(tmp_path: Path, capsys) -> None:
@@ -138,7 +140,9 @@ def test_run_keeps_commit_labels_when_the_target_is_not_the_release(tmp_path: Pa
     FetchAppUpdatesTask(bench=bench, bench_root=tmp_path).run()
 
     result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert result == {"erpnext": {"current": "1111111111", "target": "2222222222", "has_migrate_changes": False}}
+    assert result == {
+        "erpnext": {"current": "1111111111", "target": "2222222222", "has_migrate_changes": False}
+    }
 
 
 def test_run_ignores_non_git_dirs(tmp_path: Path) -> None:
@@ -170,3 +174,22 @@ def test_run_mixed_apps_combine_results(tmp_path: Path, capsys) -> None:
 
     result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert result == {"hrms": {"current": "1111111111", "target": "2222222222", "has_migrate_changes": False}}
+
+
+def test_run_skips_an_app_whose_remote_cannot_be_read(tmp_path: Path, capsys) -> None:
+    from pilot.exceptions import CommandError
+
+    _make_git_apps(tmp_path, ["crm", "helpdesk"])
+    unreachable = _app(None)
+    unreachable.update_target.side_effect = CommandError("Could not read branch main from origin")
+    apps = {"crm": unreachable, "helpdesk": _app(RevisionPin(kind="commit", ref="2222222222bbbb"))}
+    bench = MagicMock()
+    bench.app.side_effect = lambda n: apps[n]
+
+    publish(REGISTRY)
+
+    FetchAppUpdatesTask(bench=bench, bench_root=tmp_path).run()
+
+    output = capsys.readouterr().out.strip().splitlines()
+    assert "Skipped crm: Could not read branch main from origin" in output
+    assert list(json.loads(output[-1])) == ["helpdesk"]
