@@ -169,9 +169,14 @@ class MigrationStore:
             if operation.state.label != label:
                 label = operation.state.label
                 on_progress(label)
-            if operation.is_resolved or operation.is_paused:
+            if operation.is_resolved or self.is_still_paused(operation):
                 return operation
             time.sleep(FOLLOW_INTERVAL_SECONDS)
+
+    def is_still_paused(self, operation: MigrationOperation) -> bool:
+        """Whether the operation is paused and unchanged since it was read: an action that ended
+        in between makes the older snapshot look paused."""
+        return operation.is_paused and self.get(operation.id).to_dict() == operation.to_dict()
 
     def current(self) -> MigrationOperation | None:
         """The unresolved operation to surface globally; failures outrank active runs."""

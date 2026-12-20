@@ -115,12 +115,13 @@ class MigrationRecovery:
         return None
 
     def get_task_status(self, task_id: str) -> TaskStatus | None:
-        """The task's status, or None once it can no longer be read."""
-        from pilot.managers.task import TaskReader
+        """The task's saved status, or None when it cannot be read."""
+        from pilot.exceptions import TaskNotFoundError
+        from pilot.internal.tasks.store import TaskStore
 
         try:
-            return TaskReader(self.bench.path).read_task(task_id).status
-        except Exception:
+            return TaskStore(self.bench.path).read_status(task_id)
+        except (TaskNotFoundError, OSError, ValueError):
             return None
 
     def queue_retry(self) -> str:
@@ -148,13 +149,15 @@ class MigrationRecovery:
         self.ensure_state("needs_attention", "revert_failed")
         return self._queue_action(DismissMigrationTask, "dismiss")
 
-    def queue_bypass_patch(self, patch: str) -> str:
-        """Queue skipping the diagnosed failing patch. Returns the task id."""
+    def queue_bypass_patch(self, patch: str, site: str | None = None) -> str:
+        """Queue skipping the diagnosed failing patch, on `site` when given. Returns the task id."""
         from pilot.tasks.bypass_patch import BypassPatchTask
 
         self.ensure_state("needs_attention")
         if patch != (self.diagnosis or {}).get("patch"):
             raise PatchMismatchError("The patch no longer matches the diagnosed migration failure.")
+        if site is not None and site != self.failed_site:
+            raise PatchMismatchError(f"The failed site is now {self.failed_site}, not {site}.")
         return self._queue_action(BypassPatchTask, "bypass_patch", patch=patch)
 
     def ensure_state(self, *states: str) -> None:
