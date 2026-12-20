@@ -3,11 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pilot.commands.migration.base import MigrationCommand
+from pilot.commands.migration.base import MigrationActionCommand
 
 
 @dataclass(kw_only=True)
-class RetryMigrationCommand(MigrationCommand):
+class RetryMigrationCommand(MigrationActionCommand):
     name: ClassVar[str] = "retry"
     help: ClassVar[str] = "Run the failed step of the paused migration again."
 

@@ -3,11 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pilot.commands.migration.base import MigrationCommand
+from pilot.commands.migration.base import MigrationActionCommand
 
 
 @dataclass(kw_only=True)
-class StopMigrationCommand(MigrationCommand):
+class StopMigrationCommand(MigrationActionCommand):
     name: ClassVar[str] = "stop"
     help: ClassVar[str] = "Stop the migration while it takes backups, before it changes any code or site."
 

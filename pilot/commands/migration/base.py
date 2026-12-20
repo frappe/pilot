@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Annotated, ClassVar
 
-from pilot.commands import Command
+from pilot.commands import Arg, Command
 from pilot.exceptions import BenchError
 
 if TYPE_CHECKING:
@@ -16,14 +16,6 @@ class MigrationCommand(Command):
     """A command that acts on the bench's update or site migration."""
 
     group: ClassVar[str | None] = "migration"
-
-    @property
-    def current_operation(self) -> MigrationOperation:
-        """The unresolved migration; raise when there is none."""
-        operation = self.bench.migrations.current()
-        if operation is None:
-            raise BenchError("No migration is in progress.")
-        return operation
 
     def ensure_task_worker_can_run(self) -> None:
         """Refuse to queue work that nothing would run."""
@@ -38,13 +30,6 @@ class MigrationCommand(Command):
             and not ProcessManager.detect_running(self.bench).is_admin_running()
         ):
             raise BenchError("The Admin is not running. Run 'pilot start' first.")
-
-    def run_action(self, queue: Callable[[MigrationOperation], str], expected_state: str) -> None:
-        """Queue a recovery action on the unresolved migration and follow it."""
-        self.ensure_task_worker_can_run()
-        operation = self.current_operation
-        task_id = queue(operation)
-        self.follow(operation.id, expected_state, task_id)
 
     def follow(self, operation_id: str, expected_state: str, task_id: str | None = None) -> None:
         """Print each state change; raise unless the migration ends in `expected_state`."""
@@ -81,6 +66,39 @@ class MigrationCommand(Command):
         return [f"Action task {task_id} {status.value}:", *(f"  {line}" for line in output)]
 
     def get_action_command(self, operation: MigrationOperation, action: str) -> str:
-        """The CLI command that runs a recovery action on this bench."""
-        patch = f" {operation.diagnosis['patch']}" if action == "skip-patch" else ""
-        return f"pilot -b {self.bench.config.name} migration {action}{patch}"
+        """The CLI command that runs a recovery action on this migration, and only on it."""
+        target = (
+            f" {operation.diagnosis['patch']} --site {operation.failed_site}"
+            if action == "skip-patch"
+            else ""
+        )
+        return f"pilot -b {self.bench.config.name} migration {action}{target} --operation-id {operation.id}"
+
+
+@dataclass(kw_only=True)
+class MigrationActionCommand(MigrationCommand):
+    """A recovery action on the bench's unresolved migration."""
+
+    operation_id: Annotated[
+        str | None, Arg(help="Act only while this is the unresolved migration, as printed when it paused.")
+    ] = None
+
+    @property
+    def current_operation(self) -> MigrationOperation:
+        """The unresolved migration; raise when there is none or it is not `operation_id`."""
+        operation = self.bench.migrations.current()
+        if operation is None:
+            raise BenchError("No migration is in progress.")
+        if self.operation_id and operation.id != self.operation_id:
+            raise BenchError(
+                f"Migration {self.operation_id} is no longer the one to resolve; {operation.id} is. "
+                "Run 'pilot migration status'."
+            )
+        return operation
+
+    def run_action(self, queue: Callable[[MigrationOperation], str], expected_state: str) -> None:
+        """Queue a recovery action on the unresolved migration and follow it."""
+        self.ensure_task_worker_can_run()
+        operation = self.current_operation
+        task_id = queue(operation)
+        self.follow(operation.id, expected_state, task_id)

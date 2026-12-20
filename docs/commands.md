@@ -126,11 +126,11 @@ Production setup uses the bench config and system managers. The command should n
 
 ## Migration Commands
 
-These match the recovery actions on the Admin's update page and act on the bench's unresolved update or site migration. Each queues the same task as the Admin, then follows the migration until it ends or pauses again. A pause prints the commands that apply next. See [Recovery Actions](migration.md#recovery-actions).
+These match the recovery actions on the Admin's update page and act on the bench's unresolved update or site migration. Each queues the same task as the Admin, then follows the migration until it ends or pauses again. A pause prints the commands that apply next. Each action takes `--operation-id ID` and acts only while that migration is the unresolved one; the printed commands include it, and the failed site for `skip-patch`, so a stale command cannot act on a later failure. See [Recovery Actions](migration.md#recovery-actions).
 
 - `pilot migration status`: show the unresolved migration, its failed site, failing patch and error, and the commands that apply.
 - `pilot migration retry`: run the failed step again.
-- `pilot migration skip-patch PATCH`: mark the failing patch as done on the failed site, then continue. `PATCH` must match the diagnosed patch.
+- `pilot migration skip-patch PATCH [--site SITE]`: mark the failing patch as done on the failed site, then continue. `PATCH` must match the diagnosed patch, and `SITE` the failed site.
 - `pilot migration restore`: return the apps and sites to their state before the migration.
 - `pilot migration dismiss`: close the migration without recovering it. Code and data stay as they are, and sites leave maintenance.
 - `pilot migration stop`: stop the migration while it takes backups, before it changes any code or site.
