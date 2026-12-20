@@ -666,7 +666,7 @@ def test_bypass_patch_rejects_patch_other_than_diagnosed_patch(tmp_path: Path) -
         patch("pilot.internal.command.run_command") as run_command,
         pytest.raises(MigrationStateError, match="diagnosed failing patch"),
     ):
-        operation.bypass_patch("frappe.patches.other")
+        operation.bypass_patch("frappe.patches.other", "site1.localhost")
 
     run_command.assert_not_called()
 
@@ -822,7 +822,7 @@ def test_bypass_patch_records_audit(tmp_path: Path) -> None:
 
     mock_bench.audit_action.reset_mock()
     with patch("pilot.internal.command.run_command", return_value=MagicMock(returncode=0)):
-        operation.bypass_patch("frappe.patches.expected")
+        operation.bypass_patch("frappe.patches.expected", "site1.localhost")
 
     mock_bench.audit_action.assert_called_once()
     category, fields = mock_bench.audit_action.call_args.args
@@ -850,7 +850,7 @@ def test_bypass_patch_auto_resumes_migration(tmp_path: Path) -> None:
     operation.diagnosis = {"patch": "frappe.patches.expected"}
 
     with patch("pilot.internal.command.run_command", return_value=MagicMock(returncode=0)):
-        operation.bypass_patch("frappe.patches.expected")
+        operation.bypass_patch("frappe.patches.expected", "site1.localhost")
 
     assert operation.state == "migrating"
     assert operation.failed_site is None

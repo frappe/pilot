@@ -80,7 +80,7 @@ def test_queue_bypass_patch_refuses_another_patch(store: MigrationStore) -> None
     operation = _paused(store, patch_name="frappe.patches.p1")
 
     with pytest.raises(PatchMismatchError):
-        operation.queue_bypass_patch("frappe.patches.p2")
+        operation.queue_bypass_patch("frappe.patches.p2", "site1.localhost")
 
 
 def _snapshots(store: MigrationStore, *steps: tuple[str, bool]) -> None:
@@ -197,6 +197,6 @@ def test_bypass_patch_refuses_when_another_site_failed_since_it_was_queued(store
         patch("pilot.internal.command.run_command") as run_command,
         pytest.raises(MigrationStateError, match=r"now site2\.localhost"),
     ):
-        operation.bypass_patch("frappe.patches.p1", site="site1.localhost")
+        operation.bypass_patch("frappe.patches.p1", "site1.localhost")
 
     run_command.assert_not_called()

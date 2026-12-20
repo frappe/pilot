@@ -14,7 +14,7 @@ class BypassPatchTask(Task):
 
     operation_id: str
     patch: str
-    site: str | None = None
+    site: str
 
     def run(self) -> None:
         """Skip the failed patch and resume the migration."""
@@ -27,7 +27,7 @@ class BypassPatchTask(Task):
         if self.running_task_id:
             operation.task_ids["bypass_patch"] = self.running_task_id
         try:
-            operation.bypass_patch(self.patch, on_progress=self.report, site=self.site)
+            operation.bypass_patch(self.patch, self.site, on_progress=self.report)
         except BenchError as error:
             self.report(str(error))
             sys.exit(1)
