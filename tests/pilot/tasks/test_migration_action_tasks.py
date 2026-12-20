@@ -13,7 +13,7 @@ from pilot.tasks.revert_migration import RevertMigrationTask
 
 @pytest.mark.parametrize(
     ("task_class", "extra"),
-    [(RetryUpdateTask, {}), (RevertMigrationTask, {}), (BypassPatchTask, {"patch": "app.patches.one"})],
+    [(RetryUpdateTask, {}), (RevertMigrationTask, {}), (BypassPatchTask, {"patch": "app.patches.one", "site": "site1.localhost"})],
 )
 def test_an_action_hands_its_locks_to_the_chain_from_its_own_id(
     tmp_path: Path, monkeypatch, task_class, extra
@@ -40,3 +40,9 @@ def test_dismiss_records_its_task_and_queues_nothing(tmp_path: Path, monkeypatch
     operation.dismiss.assert_called_once_with()
     operation.enqueue_next.assert_not_called()
     assert operation.task_ids["dismiss"] == "20261027-000000-aaaaaa"
+
+
+def test_a_bypass_without_a_site_cannot_be_queued() -> None:
+    """Bypass tasks recorded before the site was carried cannot be retried with the site check off."""
+    with pytest.raises(ValueError, match="site"):
+        BypassPatchTask.get_queued_task(MagicMock(), {"operation_id": "op1", "patch": "app.patches.one"})
