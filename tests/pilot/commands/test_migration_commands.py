@@ -64,7 +64,7 @@ def test_skip_patch_passes_the_named_patch() -> None:
 
     SkipPatchMigrationCommand(bench=_bench(operation), patch="frappe.patches.p1").run()
 
-    operation.queue_bypass_patch.assert_called_once_with("frappe.patches.p1")
+    operation.queue_bypass_patch.assert_called_once_with("frappe.patches.p1", None)
 
 
 def test_action_fails_when_the_migration_pauses_again() -> None:
@@ -114,3 +114,23 @@ def test_action_shows_why_its_task_failed() -> None:
         pytest.raises(BenchError, match=r"(?s)Action task task-9 failed:.*bypass-patch failed"),
     ):
         SkipPatchMigrationCommand(bench=bench, patch="frappe.patches.p1").run()
+
+
+def test_action_refuses_another_migration_than_the_one_named() -> None:
+    operation = _operation("needs_attention")
+
+    with pytest.raises(BenchError, match="op-0 is no longer"):
+        RetryMigrationCommand(bench=_bench(operation), operation_id="op-0").run()
+
+    operation.queue_retry.assert_not_called()
+
+
+def test_printed_commands_name_the_migration_and_site(capsys) -> None:
+    operation = _operation("needs_attention", ("skip-patch",), patch_name="frappe.patches.p1")
+
+    MigrationStatusCommand(bench=_bench(operation)).run()
+
+    assert (
+        "pilot -b main migration skip-patch frappe.patches.p1 --site site1.local --operation-id op-1"
+        in capsys.readouterr().out
+    )
