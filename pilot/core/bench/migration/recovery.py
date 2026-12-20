@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from pilot.core.bench import Bench
     from pilot.core.bench.migration.operation import AppRevision, OnProgress, OnStep, SiteProgress
     from pilot.core.bench.migration.store import MigrationStore
+    from pilot.internal.tasks.models import TaskStatus
 
 
 def _no_step(key: str, label: str) -> None:
@@ -92,38 +93,48 @@ class MigrationRecovery:
 
     @property
     def is_paused(self) -> bool:
-        """Whether the operation waits for a decision: paused on a failure with no action queued."""
-        return self.state.is_failure and self.pending_action is None
+        """Whether the operation waits for a decision: paused on a failure with no task still at work.
+        A failed app update passes through a failure state while its task moves on to a revert."""
+        return self.state.is_failure and self.pending_action is None and not self.is_chain_task_active
+
+    @property
+    def is_chain_task_active(self) -> bool:
+        """Whether the latest chain task is still queued or running."""
+        status = self.get_task_status(self.chain[-1]["task_id"]) if self.chain else None
+        return bool(status and status.is_active)
 
     @property
     def pending_action(self) -> dict | None:
         """The queued or running action task on an operation still paused on a failure."""
-        from pilot.managers.task import TaskReader
-
         if not self.state.is_failure or not self.task_ids:
             return None
-        reader = TaskReader(self.bench.path)
         for role, task_id in reversed(list(self.task_ids.items())):
-            try:
-                task = reader.read_task(task_id)
-            except Exception:
-                continue
-            if task.status.is_active:
-                return {"role": role, "task_id": task_id, "status": task.status.value}
+            status = self.get_task_status(task_id)
+            if status and status.is_active:
+                return {"role": role, "task_id": task_id, "status": status.value}
         return None
+
+    def get_task_status(self, task_id: str) -> TaskStatus | None:
+        """The task's status, or None once it can no longer be read."""
+        from pilot.managers.task import TaskReader
+
+        try:
+            return TaskReader(self.bench.path).read_task(task_id).status
+        except Exception:
+            return None
 
     def queue_retry(self) -> str:
         """Queue a retry of the failed step. Returns the task id."""
         from pilot.tasks.retry_update import RetryUpdateTask
 
-        self._ensure_state("needs_attention")
+        self.ensure_state("needs_attention")
         return self._queue_action(RetryUpdateTask, "retry")
 
     def queue_restore(self) -> str:
         """Queue a restore of the apps and sites to before the migration. Returns the task id."""
         from pilot.tasks.revert_migration import RevertMigrationTask
 
-        self._ensure_state("needs_attention", "revert_failed")
+        self.ensure_state("needs_attention", "revert_failed")
         if not self.can_revert:
             raise RestoreUnavailableError(
                 "Restore is unavailable: nothing changed, or a migrated site has no backup."
@@ -134,19 +145,19 @@ class MigrationRecovery:
         """Queue closing the paused migration without recovering it. Returns the task id."""
         from pilot.tasks.dismiss_migration import DismissMigrationTask
 
-        self._ensure_state("needs_attention", "revert_failed")
+        self.ensure_state("needs_attention", "revert_failed")
         return self._queue_action(DismissMigrationTask, "dismiss")
 
     def queue_bypass_patch(self, patch: str) -> str:
         """Queue skipping the diagnosed failing patch. Returns the task id."""
         from pilot.tasks.bypass_patch import BypassPatchTask
 
-        self._ensure_state("needs_attention")
+        self.ensure_state("needs_attention")
         if patch != (self.diagnosis or {}).get("patch"):
             raise PatchMismatchError("The patch no longer matches the diagnosed migration failure.")
         return self._queue_action(BypassPatchTask, "bypass_patch", patch=patch)
 
-    def _ensure_state(self, *states: str) -> None:
+    def ensure_state(self, *states: str) -> None:
         """Raise unless the operation is in one of the states."""
         if self.state not in states:
             raise MigrationStateError(f"Action is not allowed while the operation is {self.state}.")
