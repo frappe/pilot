@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -9,6 +9,14 @@ from pilot.commands.migration.skip_patch import SkipPatchMigrationCommand
 from pilot.commands.migration.status import MigrationStatusCommand
 from pilot.core.bench.migration.state import get_state
 from pilot.exceptions import BenchError
+from pilot.internal.tasks.models import TaskStatus
+
+
+@pytest.fixture(autouse=True)
+def worker():
+    with patch("pilot.managers.task.TaskWorkerControl") as control:
+        control.return_value.is_stopped = False
+        yield control.return_value
 
 
 def _operation(state: str, actions: tuple[str, ...] = (), patch_name: str | None = None) -> MagicMock:
@@ -20,12 +28,14 @@ def _operation(state: str, actions: tuple[str, ...] = (), patch_name: str | None
         diagnosis={"message": "Column missing", "patch": patch_name},
         failed_site="site1.local",
         pending_action=None,
+        **{"get_task_status.return_value": None},
     )
 
 
 def _bench(current: MagicMock | None, final_state: str = "completed") -> MagicMock:
     bench = MagicMock()
     bench.config.name = "main"
+    bench.config.production.enabled = True
     bench.migrations.current.return_value = current
     bench.migrations.follow.return_value = _operation(final_state)
     return bench
@@ -79,3 +89,28 @@ def test_status_shows_failure_and_next_commands(capsys) -> None:
     assert "Failed site: site1.local" in output
     assert "Error: Column missing" in output
     assert "Next: pilot -b main migration skip-patch frappe.patches.p1" in output
+
+
+def test_action_refuses_when_task_worker_is_stopped(worker) -> None:
+    operation = _operation("needs_attention")
+    worker.is_stopped = True
+
+    with pytest.raises(BenchError, match="pilot tasks start"):
+        RetryMigrationCommand(bench=_bench(operation)).run()
+
+    operation.queue_retry.assert_not_called()
+
+
+def test_action_shows_why_its_task_failed() -> None:
+    operation = _operation("needs_attention")
+    operation.queue_bypass_patch.return_value = "task-9"
+    bench = _bench(operation)
+    paused = _operation("needs_attention", ("dismiss",))
+    paused.get_task_status.return_value = TaskStatus.FAILED
+    bench.migrations.follow.return_value = paused
+
+    with (
+        patch("pilot.managers.task.TaskReader.read_output", return_value=["bypass-patch failed"]),
+        pytest.raises(BenchError, match=r"(?s)Action task task-9 failed:.*bypass-patch failed"),
+    ):
+        SkipPatchMigrationCommand(bench=bench, patch="frappe.patches.p1").run()
