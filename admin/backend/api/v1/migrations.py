@@ -233,10 +233,21 @@ def stop_action(operation_id: str):
 @migrations_bp.post("/migrations/<operation_id>/actions/bypass-patch")
 def bypass_patch_action(operation_id: str):
     """Skip the failed patch."""
-    patch = (request.get_json(silent=True) or {}).get("patch")
+    return _queue_action(operation_id, _queue_bypass_patch)
+
+
+class _PatchRequiredError(ValueError):
+    pass
+
+
+def _queue_bypass_patch(operation: MigrationOperation) -> str:
+    """Queue the skip; the state is checked before the requested patch."""
+    operation.ensure_state("needs_attention")
+    body = request.get_json(silent=True)
+    patch = body.get("patch") if isinstance(body, dict) else None
     if not isinstance(patch, str) or not patch.strip():
-        return error_response("invalid_fields", "A patch identifier is required.", 422)
-    return _queue_action(operation_id, lambda operation: operation.queue_bypass_patch(patch.strip()))
+        raise _PatchRequiredError("A patch identifier is required.")
+    return operation.queue_bypass_patch(patch.strip())
 
 
 def _queue_action(operation_id: str, queue):
@@ -246,6 +257,8 @@ def _queue_action(operation_id: str, queue):
         return _not_found()
     try:
         task_id = queue(operation)
+    except _PatchRequiredError as error:
+        return error_response("invalid_fields", str(error), 422)
     except RestoreUnavailableError as error:
         return error_response("restore_unavailable", str(error), 409)
     except PatchMismatchError as error:
