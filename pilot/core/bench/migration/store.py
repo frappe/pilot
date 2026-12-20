@@ -91,12 +91,16 @@ class MigrationStore:
         captured while another migration was still changing the apps."""
         PrivateDirectory(self.root).create(parents=True)
         with exclusive_file_lock(self.root / "create"):
-            current = self.current()
-            if current is not None:
-                raise MigrationConflictError(
-                    f"Migration {current.id} is still {current.state} - resolve it before starting another."
-                )
+            self.ensure_none_unresolved()
             yield
+
+    def ensure_none_unresolved(self) -> None:
+        """Raise when an operation is unresolved."""
+        current = self.current()
+        if current is not None:
+            raise MigrationConflictError(
+                f"Migration {current.id} is still {current.state} - resolve it before starting another."
+            )
 
     def save(self, operation: MigrationOperation) -> None:
         """Save the operation as private JSON."""
