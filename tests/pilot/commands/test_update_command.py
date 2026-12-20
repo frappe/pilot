@@ -7,12 +7,6 @@ from pilot.core.bench.migration.state import get_state
 from pilot.exceptions import BenchError
 
 
-@pytest.fixture(autouse=True)
-def no_sleep():
-    with patch("pilot.commands.runtime.update.time.sleep"):
-        yield
-
-
 @pytest.fixture
 def worker():
     with patch("pilot.managers.task.TaskWorkerControl") as control:
@@ -26,20 +20,31 @@ def _app(name: str, has_update: bool) -> MagicMock:
     return app
 
 
-def _bench(*states: str) -> MagicMock:
+def _operation(state: str, actions: tuple[str, ...] = ()) -> MagicMock:
+    return MagicMock(
+        id="op-1",
+        state=get_state(state),
+        is_resolved=get_state(state).is_terminal,
+        available_actions=list(actions),
+        diagnosis={"message": "boom", "patch": None},
+        failed_site=None,
+        pending_action=None,
+    )
+
+
+def _bench(*final_operations: MagicMock) -> MagicMock:
     bench = MagicMock()
+    bench.config.name = "main"
     bench.config.production.enabled = True
     bench.migrations.current.return_value = None
     bench.apps.return_value = [_app("frappe", True), _app("hrms", False), _app("crm", True)]
     bench.migrations.create_update.return_value.id = "op-1"
-    bench.migrations.get.side_effect = [
-        MagicMock(state=get_state(state), is_resolved=get_state(state).is_terminal) for state in states
-    ]
+    bench.migrations.follow.side_effect = list(final_operations)
     return bench
 
 
 def test_update_starts_migration_for_apps_with_updates(worker) -> None:
-    bench = _bench("updating", "completed")
+    bench = _bench(_operation("completed"))
 
     UpdateCommand(bench=bench).run()
 
@@ -48,7 +53,7 @@ def test_update_starts_migration_for_apps_with_updates(worker) -> None:
 
 
 def test_update_passes_selected_apps_and_safeguards(worker) -> None:
-    bench = _bench("completed")
+    bench = _bench(_operation("completed"))
 
     UpdateCommand(bench=bench, apps=["crm"], disable_safeguards=True).run()
 
@@ -76,9 +81,9 @@ def test_update_does_nothing_when_bench_is_up_to_date(worker) -> None:
 
 def test_update_refuses_while_a_migration_is_unresolved(worker) -> None:
     bench = _bench()
-    bench.migrations.current.return_value = MagicMock(id="op-0", state=get_state("needs_attention"))
+    bench.migrations.current.return_value = _operation("needs_attention", ("retry",))
 
-    with pytest.raises(BenchError, match="op-0"):
+    with pytest.raises(BenchError, match="pilot -b main migration retry"):
         UpdateCommand(bench=bench).run()
 
 
@@ -101,15 +106,37 @@ def test_update_refuses_on_a_development_bench_without_admin(worker) -> None:
         UpdateCommand(bench=bench).run()
 
 
-def test_update_fails_when_migration_needs_attention(worker) -> None:
-    bench = _bench("migrating", "needs_attention", "needs_attention")
+def test_update_prints_recovery_commands_when_it_needs_attention(worker) -> None:
+    bench = _bench(_operation("needs_attention", ("retry", "dismiss")))
 
-    with pytest.raises(BenchError, match="Needs attention"):
+    with pytest.raises(BenchError, match="pilot -b main migration dismiss"):
         UpdateCommand(bench=bench).run()
 
 
-def test_update_keeps_following_through_an_automatic_revert(worker) -> None:
-    bench = _bench("updating", "needs_attention", "reverting_apps", "reverting_apps", "reverted")
+def test_interactive_update_needs_a_terminal(worker) -> None:
+    with patch("sys.stdin.isatty", return_value=False), pytest.raises(BenchError, match="terminal"):
+        UpdateCommand(bench=_bench(), interactive=True).run()
 
-    with pytest.raises(BenchError, match="Reverted"):
-        UpdateCommand(bench=bench).run()
+
+def test_interactive_update_runs_the_picked_action(worker) -> None:
+    paused = _operation("needs_attention", ("retry", "dismiss"))
+    bench = _bench(paused, _operation("completed"))
+
+    with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="1"):
+        UpdateCommand(bench=bench, interactive=True).run()
+
+    paused.queue_retry.assert_called_once_with()
+
+
+def test_interactive_update_leaves_the_migration_paused_on_quit(worker) -> None:
+    paused = _operation("needs_attention", ("retry",))
+    bench = _bench(paused)
+
+    with (
+        patch("sys.stdin.isatty", return_value=True),
+        patch("builtins.input", return_value="q"),
+        pytest.raises(BenchError, match="paused"),
+    ):
+        UpdateCommand(bench=bench, interactive=True).run()
+
+    paused.queue_retry.assert_not_called()
