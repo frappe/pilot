@@ -38,16 +38,22 @@ test('Opens site actions', async ({ page }) => {
 test('Checks for app updates from site actions', async ({ page }) => {
   let checks = 0
   let results = 0
+
   await page.route('**/api/v1/apps/fetch', (route) =>
     route.fulfill({ status: 202, json: { task_id: `e2e-check-${++checks}` } }),
   )
   await page.route(/\/api\/v1\/tasks\/e2e-check-/, (route) => {
     const path = new URL(route.request().url()).pathname
+
     if (!path.endsWith('/output/content')) return route.fulfill({ json: { status: 'success' } })
+
     const updates = path.includes('e2e-check-1') ? {} : { frappe: { current: 'abc', target: 'def' } }
+
     results++
+
     return route.fulfill({ body: JSON.stringify(updates) })
   })
+
   await page.reload()
   await expect.poll(() => results).toBe(1)
   await expect(page.getByRole('button', { name: 'Update available' })).toBeHidden()

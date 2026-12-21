@@ -180,14 +180,15 @@ const openInEditor = () =>
 const appUpdates = useAppUpdates()
 
 const checkForUpdates = () => {
-  const checked = appUpdates.check().then((isChecked) => {
-    if (!isChecked) throw new Error('Could not check for updates')
+  const checked = appUpdates.recheck().then((isChecked) => {
+    if (!isChecked) throw new Error()
   })
+
   toast.promise(checked, {
     loading: 'Checking for updates',
     success: () =>
       appUpdates.updatesAvailable.value ? 'Updates are available' : 'All apps are up to date',
-    error: (caught: unknown) => errorMessage(caught, 'Could not check for updates'),
+    error: 'Could not check for updates',
   })
 }
 
