@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pilot.config import BenchConfig
+    from pilot.managers.database import MariaDBManager
 
 PATCH_NAME = Path(__file__).stem
 
@@ -11,7 +16,6 @@ def run(benches_root: Path) -> None:
     from pilot.config import BenchConfig
     from pilot.internal.patch_state import is_applied, mark_applied
     from pilot.managers.database import MariaDBManager
-    from pilot.managers.platform import HostPlatform
 
     for bench_dir in sorted(benches_root.glob("*")):
         if not bench_dir.is_dir() or not (bench_dir / "bench.toml").exists():
@@ -20,14 +24,20 @@ def run(benches_root: Path) -> None:
             continue
         config = BenchConfig.read(bench_dir)
         manager = MariaDBManager(config.mariadb)
-        is_managed = (
-            not HostPlatform().is_macos and not config.mariadb.existing and manager.my_cnf_path.exists()
-        )
-        if config.db_type == "mariadb" and is_managed:
+        if _is_sized_by_pilot(config, manager):
             if not manager.is_healthy():
                 continue
             manager.tune_to_host()
         mark_applied(bench_dir, PATCH_NAME)
+
+
+def _is_sized_by_pilot(config: BenchConfig, manager: MariaDBManager) -> bool:
+    """Whether Pilot writes this MariaDB server's my.cnf and unit limits."""
+    from pilot.managers.platform import HostPlatform
+
+    if config.db_type != "mariadb" or config.mariadb.existing or HostPlatform().is_macos:
+        return False
+    return manager.my_cnf_path.exists()
 
 
 if __name__ == "__main__":
