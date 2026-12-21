@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 _MEMORY_PER_CONNECTION_MB = 35
+# One Frappe site has about 900 tables. Its open table cache uses about 160 MiB.
+_TABLE_CACHE_MB = 160
 _MIN_BUFFER_POOL_MB = 128
 _BUFFER_POOL_MAX_BLOCK_MB = 8
 _MEBIBYTE = 1024 * 1024
@@ -42,7 +44,7 @@ def calculate_mariadb_memory(total_memory_mb: int, memory_share: float = 0.5) ->
         raise ValueError("total_memory_mb must be greater than zero")
 
     real_memory_mb = 0.972 * total_memory_mb - 218
-    mariadb_memory_mb = real_memory_mb * memory_share - 700
+    mariadb_memory_mb = real_memory_mb * memory_share
 
     is_small_host = total_memory_mb < 1024
     recommended_connections = 5 * round(total_memory_mb / 1024)
@@ -52,7 +54,7 @@ def calculate_mariadb_memory(total_memory_mb: int, memory_share: float = 0.5) ->
         key_buffer_mb = 8
     # Aria holds MariaDB's on-disk temporary tables; its default page cache is 128M.
     aria_pagecache_mb = key_buffer_mb
-    base_memory_mb = key_buffer_mb + aria_pagecache_mb + 32 + 16
+    base_memory_mb = key_buffer_mb + aria_pagecache_mb + _TABLE_CACHE_MB + 32 + 16
 
     connection_aware_pool_mb = int(
         mariadb_memory_mb - base_memory_mb - recommended_connections * _MEMORY_PER_CONNECTION_MB

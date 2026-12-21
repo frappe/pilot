@@ -51,25 +51,33 @@ def test_default_port_avoids_standard_mysql_port() -> None:
 def test_press_unified_memory_sizing_is_adapted_for_pilot() -> None:
     sizing = calculate_mariadb_memory(8192)
 
-    assert sizing.mariadb_memory_mb == 3172
-    assert sizing.innodb_buffer_pool_mb == 1660
+    assert sizing.mariadb_memory_mb == 3872
+    assert sizing.innodb_buffer_pool_mb == 2200
     assert sizing.max_connections == 50
     assert sizing.key_buffer_mb == 32
     assert sizing.aria_pagecache_mb == 32
     assert sizing.innodb_log_file_mb == 512
-    assert sizing.memory_high_mb == 2855
-    assert sizing.memory_max_mb == 3172
+    assert sizing.memory_high_mb == 3485
+    assert sizing.memory_max_mb == 3872
 
 
 def test_small_vm_limits_leave_memory_for_other_pilot_processes() -> None:
     sizing = calculate_mariadb_memory(2048)
 
-    assert sizing.innodb_buffer_pool_mb == 128
+    assert sizing.innodb_buffer_pool_mb == 264
     assert sizing.max_connections == 50
     assert sizing.innodb_log_file_mb == 48
-    assert sizing.memory_high_mb == 384
-    assert sizing.memory_max_mb == 512
+    assert sizing.memory_high_mb == 758
+    assert sizing.memory_max_mb == 886
     assert sizing.memory_max_mb < sizing.total_memory_mb
+
+
+def test_one_site_working_set_fits_under_memory_high_on_a_2_gb_host() -> None:
+    sizing = calculate_mariadb_memory(1963)
+
+    # A 2 GiB host with one Frappe site held 460 MiB at a 128 MiB pool; the table cache took most of the rest.
+    working_set_mb = 460 - 128 + sizing.innodb_buffer_pool_mb
+    assert working_set_mb < sizing.memory_high_mb
 
 
 @pytest.mark.parametrize(
@@ -92,9 +100,9 @@ def test_a_512_mb_host_gets_a_smaller_mariadb() -> None:
 def test_small_vm_variable_limits_use_mariadb_ceiling_not_full_host() -> None:
     limits = calculate_mariadb_variable_limits(2048)
 
-    assert limits.innodb_buffer_pool_min_mb == 128
-    assert limits.innodb_buffer_pool_max_mb == 352
-    assert limits.innodb_buffer_pool_recommended_mb == 128
+    assert limits.innodb_buffer_pool_min_mb == 184
+    assert limits.innodb_buffer_pool_max_mb == 616
+    assert limits.innodb_buffer_pool_recommended_mb == 264
     assert limits.max_connections_min == 10
     assert limits.max_connections_max == 50
     assert limits.max_connections_recommended == 50
@@ -103,11 +111,11 @@ def test_small_vm_variable_limits_use_mariadb_ceiling_not_full_host() -> None:
 def test_larger_vm_variable_limits_preserve_press_memory_guards() -> None:
     limits = calculate_mariadb_variable_limits(8192)
 
-    assert limits.innodb_buffer_pool_min_mb == 640
-    assert limits.innodb_buffer_pool_max_mb == 2216
-    assert limits.innodb_buffer_pool_recommended_mb == 1660
+    assert limits.innodb_buffer_pool_min_mb == 776
+    assert limits.innodb_buffer_pool_max_mb == 2704
+    assert limits.innodb_buffer_pool_recommended_mb == 2200
     assert limits.max_connections_min == 10
-    assert limits.max_connections_max == 90
+    assert limits.max_connections_max == 110
     assert limits.max_connections_recommended == 50
 
 
@@ -248,8 +256,8 @@ def test_write_config_contains_all_server_settings(tmp_path) -> None:
     assert "innodb-snapshot-isolation = OFF" in content
     assert "slave-connections-needed-for-purge = 0" in content
     assert f"innodb-buffer-pool-size = {sizing.innodb_buffer_pool_mb}M" in content
-    assert "innodb-buffer-pool-size-max = 2216M" in content
-    assert "innodb-buffer-pool-size-auto-min = 640M" in content
+    assert "innodb-buffer-pool-size-max = 2704M" in content
+    assert "innodb-buffer-pool-size-auto-min = 776M" in content
     assert f"innodb-log-file-size = {sizing.innodb_log_file_mb}M" in content
     assert f"key-buffer-size = {sizing.key_buffer_mb}M" in content
     assert f"max-connections = {sizing.max_connections}" in content
@@ -468,8 +476,8 @@ def test_innodb_buffer_pool_change_applies_live_and_persists_limits(tmp_path) ->
     update.assert_called_once_with("innodb_buffer_pool_size", 256 * mib)
     restart.assert_not_called()
     assert "innodb-buffer-pool-size = 256M" in managed_file.read_text()
-    assert "innodb-buffer-pool-size-max = 352M" in managed_file.read_text()
-    assert "innodb-buffer-pool-size-auto-min = 128M" in managed_file.read_text()
+    assert "innodb-buffer-pool-size-max = 616M" in managed_file.read_text()
+    assert "innodb-buffer-pool-size-auto-min = 184M" in managed_file.read_text()
 
 
 def test_innodb_buffer_pool_increase_restarts_when_live_ceiling_is_too_low(tmp_path) -> None:

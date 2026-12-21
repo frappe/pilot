@@ -91,9 +91,9 @@ def test_managed_mariadb_exposes_all_applicable_actions() -> None:
         "available": True,
         "reason": "",
         "current_mb": 128,
-        "min_mb": 128,
-        "max_mb": 352,
-        "recommended_mb": 128,
+        "min_mb": 184,
+        "max_mb": 616,
+        "recommended_mb": 264,
         "dynamic_max_mb": 352,
         "unit": "MB",
         "requires_restart": False,
@@ -224,8 +224,8 @@ def test_sizing_actions_revalidate_ranges_and_call_manager() -> None:
 @pytest.mark.parametrize(
     ("method", "value", "message"),
     [
-        ("require_innodb_buffer_pool_size", 127, "between 128 and 352"),
-        ("require_innodb_buffer_pool_size", 353, "between 128 and 352"),
+        ("require_innodb_buffer_pool_size", 183, "between 184 and 616"),
+        ("require_innodb_buffer_pool_size", 617, "between 184 and 616"),
         ("require_max_connections", 9, "between 10 and 50"),
         ("require_max_connections", 51, "between 10 and 50"),
         ("require_max_connections", True, "whole number"),
