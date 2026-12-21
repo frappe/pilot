@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-_MEMORY_PER_CONNECTION_MB = 35
-# One Frappe site has about 900 tables. Its open table cache uses about 160 MiB.
-_TABLE_CACHE_MB = 160
+_MEMORY_PER_CONNECTION_MB = 5
+# One Frappe site has about 900 tables. Its table caches use about 220 MiB.
+_TABLE_CACHE_MB = 224
 _MIN_BUFFER_POOL_MB = 128
 _BUFFER_POOL_MAX_BLOCK_MB = 8
 _MEBIBYTE = 1024 * 1024
@@ -56,15 +56,6 @@ def calculate_mariadb_memory(total_memory_mb: int, memory_share: float = 0.5) ->
     aria_pagecache_mb = key_buffer_mb
     base_memory_mb = key_buffer_mb + aria_pagecache_mb + _TABLE_CACHE_MB + 32 + 16
 
-    connection_aware_pool_mb = int(
-        mariadb_memory_mb - base_memory_mb - recommended_connections * _MEMORY_PER_CONNECTION_MB
-    )
-    percentage_pool_mb = int(mariadb_memory_mb * 0.65)
-    innodb_buffer_pool_mb = max(
-        64 if is_small_host else _MIN_BUFFER_POOL_MB,
-        min(connection_aware_pool_mb, percentage_pool_mb),
-    )
-
     # Pilot shares the VM with web, worker, and Redis processes. Keep the
     # startup floor, but never let it claim more than its share of a small host.
     host_share_cap_mb = max(1, int(total_memory_mb * memory_share))
@@ -73,6 +64,15 @@ def calculate_mariadb_memory(total_memory_mb: int, memory_share: float = 0.5) ->
         max(512, round(mariadb_memory_mb)),
     )
     memory_high_mb = memory_high_for(memory_max_mb)
+
+    connection_aware_pool_mb = (
+        memory_high_mb - base_memory_mb - recommended_connections * _MEMORY_PER_CONNECTION_MB
+    )
+    percentage_pool_mb = int(mariadb_memory_mb * 0.65)
+    innodb_buffer_pool_mb = max(
+        64 if is_small_host else _MIN_BUFFER_POOL_MB,
+        min(connection_aware_pool_mb, percentage_pool_mb),
+    )
 
     return MariaDBMemorySizing(
         total_memory_mb=total_memory_mb,

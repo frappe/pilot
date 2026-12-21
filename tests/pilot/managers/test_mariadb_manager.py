@@ -52,7 +52,7 @@ def test_press_unified_memory_sizing_is_adapted_for_pilot() -> None:
     sizing = calculate_mariadb_memory(8192)
 
     assert sizing.mariadb_memory_mb == 3872
-    assert sizing.innodb_buffer_pool_mb == 2200
+    assert sizing.innodb_buffer_pool_mb == 2517
     assert sizing.max_connections == 50
     assert sizing.key_buffer_mb == 32
     assert sizing.aria_pagecache_mb == 32
@@ -64,7 +64,7 @@ def test_press_unified_memory_sizing_is_adapted_for_pilot() -> None:
 def test_small_vm_limits_leave_memory_for_other_pilot_processes() -> None:
     sizing = calculate_mariadb_memory(2048)
 
-    assert sizing.innodb_buffer_pool_mb == 264
+    assert sizing.innodb_buffer_pool_mb == 372
     assert sizing.max_connections == 50
     assert sizing.innodb_log_file_mb == 48
     assert sizing.memory_high_mb == 758
@@ -81,7 +81,7 @@ def test_one_site_working_set_fits_under_memory_high_on_a_2_gb_host() -> None:
 
 
 @pytest.mark.parametrize(
-    ("total_memory_mb", "buffer_pool_mb"), [(512, 64), (956, 64), (1023, 64), (1024, 128)]
+    ("total_memory_mb", "buffer_pool_mb"), [(512, 64), (956, 64), (1023, 71), (1024, 128)]
 )
 def test_a_host_under_1_gb_gets_the_small_buffer_pool(total_memory_mb: int, buffer_pool_mb: int) -> None:
     assert calculate_mariadb_memory(total_memory_mb).innodb_buffer_pool_mb == buffer_pool_mb
@@ -102,9 +102,9 @@ def test_small_vm_variable_limits_use_mariadb_ceiling_not_full_host() -> None:
 
     assert limits.innodb_buffer_pool_min_mb == 184
     assert limits.innodb_buffer_pool_max_mb == 616
-    assert limits.innodb_buffer_pool_recommended_mb == 264
+    assert limits.innodb_buffer_pool_recommended_mb == 372
     assert limits.max_connections_min == 10
-    assert limits.max_connections_max == 50
+    assert limits.max_connections_max == 177
     assert limits.max_connections_recommended == 50
 
 
@@ -113,9 +113,9 @@ def test_larger_vm_variable_limits_preserve_press_memory_guards() -> None:
 
     assert limits.innodb_buffer_pool_min_mb == 776
     assert limits.innodb_buffer_pool_max_mb == 2704
-    assert limits.innodb_buffer_pool_recommended_mb == 2200
+    assert limits.innodb_buffer_pool_recommended_mb == 2517
     assert limits.max_connections_min == 10
-    assert limits.max_connections_max == 110
+    assert limits.max_connections_max == 774
     assert limits.max_connections_recommended == 50
 
 
