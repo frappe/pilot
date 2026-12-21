@@ -157,7 +157,8 @@ class MigrationOperation(MigrationRecovery):
     def begin(self, handoff_from: str | None = None) -> str:
         """Enter the first phase and queue the first chain task. Returns its id.
         `handoff_from` is a running task that passes its resources to this chain. A failed start
-        deletes the record: left unresolved, it would own the sites and block their next backup."""
+        deletes the record: left unresolved, it would own the sites and block their next backup.
+        Ctrl+C is cleaned up too, since a CLI caller can interrupt it."""
         try:
             self.ensure_disk_space()
             self._prepare_sites()
@@ -165,7 +166,7 @@ class MigrationOperation(MigrationRecovery):
             task_id = self.enqueue_next(handoff_from=handoff_from)
             if task_id is None:
                 raise BenchError(f"Migration {self.id} has no work to do.")
-        except Exception:
+        except BaseException:
             self._restore_maintenance()
             self.store.delete(self.id)
             raise

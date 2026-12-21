@@ -14,14 +14,14 @@ from admin.backend.api.responses import (
 from admin.backend.api.v1.sites.shared import task_failure
 from pilot.core.bench import Bench
 from pilot.core.bench.migration.operation import MigrationOperation
-from pilot.core.bench.migration.state import MigrationStateError
+from pilot.core.bench.migration.state import (
+    MigrationStateError,
+    PatchMismatchError,
+    RestoreUnavailableError,
+)
 from pilot.exceptions import MigrationNotFoundError, TaskNotFoundError
 from pilot.internal.tasks.store import TaskStore
 from pilot.managers.task import TaskReader
-from pilot.tasks.bypass_patch import BypassPatchTask
-from pilot.tasks.dismiss_migration import DismissMigrationTask
-from pilot.tasks.retry_update import RetryUpdateTask
-from pilot.tasks.revert_migration import RevertMigrationTask
 
 migrations_bp = Blueprint("migrations", __name__)
 
@@ -35,23 +35,8 @@ def _summary(operation: MigrationOperation) -> dict:
     data["chain"] = _chain(operation)
     data["can_stop"] = operation.can_stop
     data["task_logs"] = _task_logs(operation)
-    data["pending_action"] = _pending_action(operation)
+    data["pending_action"] = operation.pending_action
     return data
-
-
-def _pending_action(operation: MigrationOperation) -> dict | None:
-    """The queued/running action task on an operation still paused on a failure."""
-    if not operation.state.is_failure or not operation.task_ids:
-        return None
-    reader = TaskReader(operation.bench.path)
-    for role, task_id in reversed(list(operation.task_ids.items())):
-        try:
-            task = reader.read_task(task_id)
-        except Exception:
-            continue
-        if task.status.is_active:
-            return {"role": role, "task_id": task_id, "status": task.status.value}
-    return None
 
 
 _CHAIN_LABELS = {
@@ -157,10 +142,9 @@ def create_update():
     bench = ApiRequest.get_bench()
     body = request.get_json(silent=True) or {}
     apps = body.get("apps") or None
-    operation = bench.migrations.create_update(set(apps) if apps else None)
-    if bool(body.get("disable_safeguards")):
-        operation.safeguards_disabled = True
-        operation.store.save(operation)
+    operation = bench.migrations.create_update(
+        set(apps) if apps else None, with_safeguards=not body.get("disable_safeguards")
+    )
     return _begin(bench, operation)
 
 
@@ -218,40 +202,19 @@ def get_migration(operation_id: str):
 @migrations_bp.post("/migrations/<operation_id>/actions/retry")
 def retry_action(operation_id: str):
     """Retry the failed step."""
-    operation = _load(operation_id)
-    if operation is None:
-        return _not_found()
-    if operation.state != "needs_attention":
-        return _invalid_state(operation)
-    return _queue_action(operation, RetryUpdateTask, "retry")
+    return _queue_action(operation_id, lambda operation: operation.queue_retry())
 
 
 @migrations_bp.post("/migrations/<operation_id>/actions/restore")
 def restore_action(operation_id: str):
     """Revert the migration."""
-    operation = _load(operation_id)
-    if operation is None:
-        return _not_found()
-    if operation.state not in ("needs_attention", "revert_failed"):
-        return _invalid_state(operation)
-    if not operation.can_revert:
-        return error_response(
-            "restore_unavailable",
-            "Restore is unavailable: nothing changed, or a migrated site has no backup.",
-            409,
-        )
-    return _queue_action(operation, RevertMigrationTask, "restore")
+    return _queue_action(operation_id, lambda operation: operation.queue_restore())
 
 
 @migrations_bp.post("/migrations/<operation_id>/actions/dismiss")
 def dismiss_action(operation_id: str):
     """Close a failed update without recovering it; sites leave maintenance and updates unblock."""
-    operation = _load(operation_id)
-    if operation is None:
-        return _not_found()
-    if not operation.state.is_failure:
-        return _invalid_state(operation)
-    return _queue_action(operation, DismissMigrationTask, "dismiss")
+    return _queue_action(operation_id, lambda operation: operation.queue_dismiss())
 
 
 @migrations_bp.post("/migrations/<operation_id>/actions/stop")
@@ -270,36 +233,41 @@ def stop_action(operation_id: str):
 @migrations_bp.post("/migrations/<operation_id>/actions/bypass-patch")
 def bypass_patch_action(operation_id: str):
     """Skip the failed patch."""
+    return _queue_action(operation_id, _queue_bypass_patch)
+
+
+class _PatchRequiredError(ValueError):
+    pass
+
+
+def _queue_bypass_patch(operation: MigrationOperation) -> str:
+    """Queue the skip for the patch and site the user saw; the state is checked first."""
+    operation.ensure_state("needs_attention")
+    body = request.get_json(silent=True)
+    body = body if isinstance(body, dict) else {}
+    patch, site = body.get("patch"), body.get("site")
+    if not isinstance(patch, str) or not patch.strip():
+        raise _PatchRequiredError("A patch identifier is required.")
+    return operation.queue_bypass_patch(patch.strip(), site if isinstance(site, str) else operation.failed_site)
+
+
+def _queue_action(operation_id: str, queue):
+    """Queue a migration action task through `queue(operation)`, which returns its task id."""
     operation = _load(operation_id)
     if operation is None:
         return _not_found()
-    if operation.state != "needs_attention":
-        return _invalid_state(operation)
-    patch = (request.get_json(silent=True) or {}).get("patch")
-    if not isinstance(patch, str) or not patch.strip():
-        return error_response("invalid_fields", "A patch identifier is required.", 422)
-    patch = patch.strip()
-    if patch != (operation.diagnosis or {}).get("patch"):
-        return error_response(
-            "patch_mismatch",
-            "The patch no longer matches the diagnosed migration failure.",
-            409,
-        )
-    return _queue_action(operation, BypassPatchTask, "bypass_patch", patch=patch)
-
-
-def _queue_action(operation: MigrationOperation, task_type, role: str, **task_args):
-    """Queue a migration action task."""
     try:
-        task_id = task_type.queue(
-            operation.bench,
-            operation_id=operation.id,
-            resource_key=operation.resource_keys,
-            **task_args,
-        )
+        task_id = queue(operation)
+    except _PatchRequiredError as error:
+        return error_response("invalid_fields", str(error), 422)
+    except RestoreUnavailableError as error:
+        return error_response("restore_unavailable", str(error), 409)
+    except PatchMismatchError as error:
+        return error_response("patch_mismatch", str(error), 409)
+    except MigrationStateError as error:
+        return error_response("invalid_operation_state", str(error), 409)
     except Exception as error:
         return task_failure(error)
-    operation.store.record_action(operation.id, role, task_id)
     return _accepted(operation.store.get(operation.id), task_id)
 
 
@@ -314,12 +282,3 @@ def _load(operation_id: str) -> MigrationOperation | None:
 def _not_found():
     """A 404 response for a missing migration."""
     return error_response("migration_not_found", "Migration operation not found.", 404)
-
-
-def _invalid_state(operation: MigrationOperation):
-    """A 409 response for an action the state does not allow."""
-    return error_response(
-        "invalid_operation_state",
-        f"Action is not allowed while the operation is {operation.state}.",
-        409,
-    )

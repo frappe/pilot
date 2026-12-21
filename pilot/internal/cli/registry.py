@@ -16,6 +16,7 @@ from pilot.internal.cli.dispatch import CliContext, load_bench
 GROUP_HELP = {
     "admin": "Admin control-plane commands.",
     "dev": "Develop an app from its own repository.",
+    "migration": "Inspect and recover a paused update or site migration.",
     "processes": "Bench and app process controls.",
     "setup": "Production setup commands.",
     "remove": "Teardown commands.",

@@ -336,6 +336,8 @@ POST /migrations/<operation-id>/actions/dismiss
 POST /migrations/<operation-id>/actions/stop
 ```
 
+The CLI runs the same actions through `MigrationOperation.queue_retry`, `queue_restore`, `queue_bypass_patch` and `queue_dismiss`: `pilot update` starts an update, and `pilot migration` resolves one (see [Migration Commands](commands.md#migration-commands)).
+
 Starting an update or standalone migration returns both an operation identity and a task ID. The Admin UI navigates to the migration detail page because the operation—not the first task—is the long-lived workflow.
 
 The global migration status button shows unresolved failures before active work, and active work before ordinary update availability.

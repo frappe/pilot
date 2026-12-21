@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pilot.core.bench.migration.state import MigrationState, MigrationStateError
+from pilot.core.bench.migration.state import (
+    MigrationState,
+    MigrationStateError,
+    PatchMismatchError,
+    RestoreUnavailableError,
+)
 from pilot.exceptions import BenchError, TaskNotCancellableError, TaskNotRunningError
 from pilot.internal.jsonl_log import utc_now
 
@@ -10,6 +15,7 @@ if TYPE_CHECKING:
     from pilot.core.bench import Bench
     from pilot.core.bench.migration.operation import AppRevision, OnProgress, OnStep, SiteProgress
     from pilot.core.bench.migration.store import MigrationStore
+    from pilot.internal.tasks.models import TaskStatus
 
 
 def _no_step(key: str, label: str) -> None:
@@ -35,6 +41,7 @@ class MigrationRecovery:
         revert_checkpoints: dict
         decisions: list
         chain: list[dict]
+        task_ids: dict[str, str]
         apps_updated: bool
         bench: Bench
         store: MigrationStore
@@ -63,6 +70,108 @@ class MigrationRecovery:
 
         def _lift_maintenance(self) -> None:
             """Restore maintenance settings and refresh web workers."""
+
+        @property
+        def resource_keys(self) -> list[str]:
+            """Resources every task of this operation locks."""
+
+    @property
+    def available_actions(self) -> list[str]:
+        """The recovery actions the current state allows."""
+        actions = []
+        if self.state == "needs_attention":
+            actions.append("retry")
+            if (self.diagnosis or {}).get("patch"):
+                actions.append("skip-patch")
+        if self.state in ("needs_attention", "revert_failed") and self.can_revert:
+            actions.append("restore")
+        if self.state.is_failure:
+            actions.append("dismiss")
+        if self.can_stop:
+            actions.append("stop")
+        return actions
+
+    @property
+    def is_paused(self) -> bool:
+        """Whether the operation waits for a decision: paused on a failure with no task still at work.
+        A failed app update passes through a failure state while its task moves on to a revert."""
+        return self.state.is_failure and self.pending_action is None and not self.is_chain_task_active
+
+    @property
+    def is_chain_task_active(self) -> bool:
+        """Whether the latest chain task is still queued or running."""
+        status = self.get_task_status(self.chain[-1]["task_id"]) if self.chain else None
+        return bool(status and status.is_active)
+
+    @property
+    def pending_action(self) -> dict | None:
+        """The queued or running action task on an operation still paused on a failure."""
+        if not self.state.is_failure or not self.task_ids:
+            return None
+        for role, task_id in reversed(list(self.task_ids.items())):
+            status = self.get_task_status(task_id)
+            if status and status.is_active:
+                return {"role": role, "task_id": task_id, "status": status.value}
+        return None
+
+    def get_task_status(self, task_id: str) -> TaskStatus | None:
+        """The task's saved status, or None when it cannot be read."""
+        from pilot.exceptions import TaskNotFoundError
+        from pilot.internal.tasks.store import TaskStore
+
+        try:
+            return TaskStore(self.bench.path).read_status(task_id)
+        except (TaskNotFoundError, OSError, ValueError):
+            return None
+
+    def queue_retry(self) -> str:
+        """Queue a retry of the failed step. Returns the task id."""
+        from pilot.tasks.retry_update import RetryUpdateTask
+
+        self.ensure_state("needs_attention")
+        return self._queue_action(RetryUpdateTask, "retry")
+
+    def queue_restore(self) -> str:
+        """Queue a restore of the apps and sites to before the migration. Returns the task id."""
+        from pilot.tasks.revert_migration import RevertMigrationTask
+
+        self.ensure_state("needs_attention", "revert_failed")
+        if not self.can_revert:
+            raise RestoreUnavailableError(
+                "Restore is unavailable: nothing changed, or a migrated site has no backup."
+            )
+        return self._queue_action(RevertMigrationTask, "restore")
+
+    def queue_dismiss(self) -> str:
+        """Queue closing the paused migration without recovering it. Returns the task id."""
+        from pilot.tasks.dismiss_migration import DismissMigrationTask
+
+        self.ensure_state("needs_attention", "revert_failed")
+        return self._queue_action(DismissMigrationTask, "dismiss")
+
+    def queue_bypass_patch(self, patch: str, site: str) -> str:
+        """Queue skipping the diagnosed failing patch on `site`. Returns the task id."""
+        from pilot.tasks.bypass_patch import BypassPatchTask
+
+        self.ensure_state("needs_attention")
+        if patch != (self.diagnosis or {}).get("patch"):
+            raise PatchMismatchError("The patch no longer matches the diagnosed migration failure.")
+        if site != self.failed_site:
+            raise PatchMismatchError(f"The failed site is now {self.failed_site}, not {site}.")
+        return self._queue_action(BypassPatchTask, "bypass_patch", patch=patch, site=site)
+
+    def ensure_state(self, *states: str) -> None:
+        """Raise unless the operation is in one of the states."""
+        if self.state not in states:
+            raise MigrationStateError(f"Action is not allowed while the operation is {self.state}.")
+
+    def _queue_action(self, task_type, role: str, **task_args) -> str:
+        """Queue an action task and record it on the operation."""
+        task_id = task_type.queue(
+            self.bench, operation_id=self.id, resource_key=self.resource_keys, **task_args
+        )
+        self.store.record_action(self.id, role, task_id)
+        return task_id
 
     @property
     def can_stop(self) -> bool:
@@ -126,8 +235,9 @@ class MigrationRecovery:
         self.failed_site = None
         self._transition(phase)
 
-    def bypass_patch(self, patch: str, on_progress: "OnProgress" = _no_progress) -> None:
-        """Permanently mark one patch as completed for the failed site via Frappe.
+    def bypass_patch(self, patch: str, site: str, on_progress: "OnProgress" = _no_progress) -> None:
+        """Permanently mark one patch as completed for the failed site via Frappe. Refuse when
+        `site` is no longer the failed site, as another site failed since the skip was queued.
 
         Re-arms the chain so the caller can resume migration immediately: the
         failed site goes back to pending and the operation returns to migrating.
@@ -139,6 +249,8 @@ class MigrationRecovery:
         diagnosed_patch = (self.diagnosis or {}).get("patch")
         if not diagnosed_patch or patch != diagnosed_patch:
             raise MigrationStateError("Skip patch must match the diagnosed failing patch.")
+        if site != self.failed_site:
+            raise MigrationStateError(f"The failed site is now {self.failed_site}, not {site}.")
         on_progress(f"Skipping patch {patch} on {self.failed_site}...")
         command = [
             *self.bench.frappe_call,

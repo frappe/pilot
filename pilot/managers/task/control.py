@@ -11,6 +11,11 @@ class TaskWorkerControl:
         self._bench_root = Path(bench_root)
         self._store = WorkerStore(self._bench_root)
 
+    @property
+    def is_stopped(self) -> bool:
+        """Whether the worker was asked to stop."""
+        return self._store.read_intent() == WorkerIntent.STOPPED
+
     def request_start(self) -> None:
         """Ask the worker to run, and wake it."""
         self._store.write_intent(WorkerIntent.RUNNING)

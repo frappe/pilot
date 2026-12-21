@@ -666,7 +666,7 @@ def test_bypass_patch_rejects_patch_other_than_diagnosed_patch(tmp_path: Path) -
         patch("pilot.internal.command.run_command") as run_command,
         pytest.raises(MigrationStateError, match="diagnosed failing patch"),
     ):
-        operation.bypass_patch("frappe.patches.other")
+        operation.bypass_patch("frappe.patches.other", "site1.localhost")
 
     run_command.assert_not_called()
 
@@ -822,7 +822,7 @@ def test_bypass_patch_records_audit(tmp_path: Path) -> None:
 
     mock_bench.audit_action.reset_mock()
     with patch("pilot.internal.command.run_command", return_value=MagicMock(returncode=0)):
-        operation.bypass_patch("frappe.patches.expected")
+        operation.bypass_patch("frappe.patches.expected", "site1.localhost")
 
     mock_bench.audit_action.assert_called_once()
     category, fields = mock_bench.audit_action.call_args.args
@@ -850,7 +850,7 @@ def test_bypass_patch_auto_resumes_migration(tmp_path: Path) -> None:
     operation.diagnosis = {"patch": "frappe.patches.expected"}
 
     with patch("pilot.internal.command.run_command", return_value=MagicMock(returncode=0)):
-        operation.bypass_patch("frappe.patches.expected")
+        operation.bypass_patch("frappe.patches.expected", "site1.localhost")
 
     assert operation.state == "migrating"
     assert operation.failed_site is None
@@ -1705,7 +1705,9 @@ def test_a_failed_start_deletes_the_record_so_it_cannot_own_the_sites(tmp_path: 
     store = MigrationStore(mock_bench)
     operation = store.create_site_migrate("site1.localhost")
     with (
-        patch("pilot.tasks.migration_backup.MigrationBackupTask.queue", side_effect=BenchError("resource busy")),
+        patch(
+            "pilot.tasks.migration_backup.MigrationBackupTask.queue", side_effect=BenchError("resource busy")
+        ),
         pytest.raises(BenchError, match="resource busy"),
     ):
         operation.begin()
@@ -1735,3 +1737,37 @@ def test_a_branch_switch_backup_failure_keeps_the_sites_in_maintenance(tmp_path:
     assert operation.state == "needs_attention"
     site.set_maintenance_settings.assert_not_called()
     mock_bench.reload_workers.assert_not_called()
+
+
+def test_create_update_without_safeguards_marks_the_operation(tmp_path: Path) -> None:
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+    mock_bench.apps.return_value = []
+
+    from pilot.core.bench.migration.store import MigrationStore
+
+    store = MigrationStore(mock_bench)
+    operation = store.create_update(with_safeguards=False)
+
+    assert store.get(operation.id).safeguards_disabled is True
+
+
+def test_begin_cleans_up_when_interrupted(tmp_path: Path) -> None:
+    mock_bench = MagicMock()
+    mock_bench.path = tmp_path
+    mock_bench.apps.return_value = []
+
+    from pilot.core.bench.migration.store import MigrationStore
+
+    store = MigrationStore(mock_bench)
+    operation = store.create_update()
+
+    with (
+        patch.object(operation, "_prepare_sites", side_effect=KeyboardInterrupt),
+        patch.object(operation, "_restore_maintenance") as restore,
+        pytest.raises(KeyboardInterrupt),
+    ):
+        operation.begin()
+
+    restore.assert_called_once_with()
+    assert store.current() is None

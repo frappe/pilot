@@ -45,6 +45,7 @@ Inside the repository, other bench commands such as `pilot frappe -- console` us
 - `pilot stop`: stop bench processes.
 - `pilot restart`: restart the production workload. It exits with an error on a development bench or an incomplete production deployment, because nothing was restarted.
 - `pilot build`: build assets, or download [prebuilt assets](prebuilt-assets.md) for the checked-out commit when the app publishes them. The queued build task (`pilot.tasks.build.BuildTask`) always forces a full rebuild, since a queued/CLI-triggered build is expected to reflect current source rather than reuse a prebuilt bundle.
+- `pilot update [--apps APP...] [--disable-safeguards] [--interactive]`: start the same [update migration](migration.md) as the Admin's Update button and follow it until it finishes. Without `--apps`, it updates every app with a pending update; `--apps` accepts only apps with one. It refuses to start while another migration is unresolved, while the task worker is stopped, or on a development bench whose Admin is not running. It exits with an error when the update needs attention or is reverted, and prints the [migration commands](#migration-commands) that can resolve it. With `--interactive` it asks which one to run instead, and keeps following; it needs a terminal. `pilot -b all update` updates every bench. Pilot itself updates with `pilot admin upgrade`.
 - `pilot -b NAME frappe --site SITE COMMAND`: pass through to Frappe's bench helper without a `--` separator. For example: `pilot -b dev frappe --site test.local migrate`. Use `pilot frappe --help` for this syntax, or append `--help` to a Frappe command for its options.
 
 Some runtime commands support all benches when invoked with the CLI option for all-bench execution.
@@ -123,6 +124,17 @@ Production setup uses the bench config and system managers. The command should n
 - `pilot processes restart NAME...`: restart processes on a production bench. A name is a process, such as `web` or `mail-stalwart`, or an app, which stands for every process of that app.
 - `pilot processes disable NAME...`: stop app processes and keep them off. Pilot saves them in `[processes] disabled` in `bench.toml`.
 - `pilot processes enable NAME...`: turn disabled app processes back on. They run while a site uses their app.
+
+## Migration Commands
+
+These match the recovery actions on the Admin's update page and act on the bench's unresolved update or site migration. Each queues the same task as the Admin, then follows the migration until it ends or pauses again. A pause prints the commands that apply next. Each action takes `--operation-id ID` and acts only while that migration is the unresolved one; the printed commands include it, and the failed site for `skip-patch`, so a stale command cannot act on a later failure. See [Recovery Actions](migration.md#recovery-actions).
+
+- `pilot migration status`: show the unresolved migration, its failed site, failing patch and error, and the commands that apply.
+- `pilot migration retry`: run the failed step again.
+- `pilot migration skip-patch PATCH [--site SITE]`: mark the failing patch as done on the failed site, then continue. `PATCH` must match the diagnosed patch, and `SITE` the failed site.
+- `pilot migration restore`: return the apps and sites to their state before the migration.
+- `pilot migration dismiss`: close the migration without recovering it. Code and data stay as they are, and sites leave maintenance.
+- `pilot migration stop`: stop the migration while it takes backups, before it changes any code or site.
 
 ## Task Worker Commands
 

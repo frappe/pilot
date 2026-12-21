@@ -59,11 +59,6 @@ class AppRepository:
         hash = self.installed_hash
         return bool(hash) and hash.startswith(pin.ref)
 
-    def has_marketplace_update(self) -> bool:
-        """Whether a newer version is available, per this app's marketplace entry."""
-        pin = self.update_target()
-        return pin is not None and not self.is_on_revision(pin)
-
     def update_target(self) -> RevisionPin | None:
         """The fixed revision this app would update to, or None (forward only). A marketplace
         app follows the registry's releases, or its branch tip with `follow_branch` or no release."""

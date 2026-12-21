@@ -26,8 +26,8 @@ export const updatesApi = {
   stop: (id: string): Promise<MigrationAccepted> =>
     request.post(`migrations/${id}/actions/stop`).json(),
 
-  bypassPatch: (id: string, patch: string): Promise<MigrationAccepted> =>
-    unwrap(request.post(`migrations/${id}/actions/bypass-patch`, { json: { patch } }).json()),
+  bypassPatch: (id: string, patch: string, site: string): Promise<MigrationAccepted> =>
+    unwrap(request.post(`migrations/${id}/actions/bypass-patch`, { json: { patch, site } }).json()),
 }
 
 export const isResolved = (operation: Operation) => {

@@ -283,9 +283,11 @@ class App:
         """Whether the app is on the pinned revision."""
         return self._repository.is_on_revision(pin)
 
-    def has_marketplace_update(self) -> bool:
-        """Whether the marketplace has a newer release."""
-        return self._repository.has_marketplace_update()
+    @property
+    def has_update(self) -> bool:
+        """Whether the app is behind its update target."""
+        pin = self.update_target()
+        return pin is not None and not self.is_on_revision(pin)
 
     def update_target(self) -> RevisionPin | None:
         """None for a linked checkout, which Pilot never updates."""

@@ -1,9 +1,9 @@
 import sys
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from pilot.exceptions import BenchError
-from pilot.tasks import Task, on_cancel, on_failure, step
+from pilot.tasks import Arg, Task, on_cancel, on_failure, step
 
 
 @dataclass(kw_only=True)
@@ -14,6 +14,7 @@ class BypassPatchTask(Task):
 
     operation_id: str
     patch: str
+    site: Annotated[str, Arg(required=True)]
 
     def run(self) -> None:
         """Skip the failed patch and resume the migration."""
@@ -26,7 +27,7 @@ class BypassPatchTask(Task):
         if self.running_task_id:
             operation.task_ids["bypass_patch"] = self.running_task_id
         try:
-            operation.bypass_patch(self.patch, on_progress=self.report)
+            operation.bypass_patch(self.patch, self.site, on_progress=self.report)
         except BenchError as error:
             self.report(str(error))
             sys.exit(1)
