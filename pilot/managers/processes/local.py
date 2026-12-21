@@ -318,7 +318,7 @@ class ProcessManager:
         return self._colors.setdefault(name, self.colors[len(self._colors) % len(self.colors)])
 
     def _run_processes(self, defs: list[ProcessDefinition]) -> None:
-        """Run the processes until one exits or a signal arrives."""
+        """Run the processes until a signal arrives. Raise when a critical process exits."""
         original_sigterm = signal.getsignal(signal.SIGTERM)
         original_sigint = signal.getsignal(signal.SIGINT)
 
@@ -333,29 +333,38 @@ class ProcessManager:
         self.reload_request_file.unlink(missing_ok=True)
         defs_by_name = {pd.name: pd for pd in defs}
         is_critical = {pd.name: pd.critical for pd in defs}
+        crashed: str | None = None
         # finally also stops what already started when a critical process cannot launch.
         try:
             for pd in defs:
                 self._spawn(pd)
 
             while not self._stopping:
-                for name, proc in list(self._procs.items()):
-                    if proc.poll() is None:
-                        continue
-                    if is_critical[name]:
-                        print(f"[{name}] exited with code {proc.returncode}", file=sys.stderr)
-                        self._stopping = True
-                        break
-                    print(f"[{name}] exited with code {proc.returncode}; continuing without it", file=sys.stderr)
-                    del self._procs[name]
-                    (self.bench.pids_path / f"{name}.pid").unlink(missing_ok=True)
-                if not self._stopping:
+                crashed = self._reap_exited(is_critical)
+                if crashed:
+                    self._stopping = True
+                else:
                     self._apply_reload_request(defs_by_name)
                     time.sleep(0.5)
         finally:
             self._stop_all()
             signal.signal(signal.SIGTERM, original_sigterm)
             signal.signal(signal.SIGINT, original_sigint)
+        if crashed:
+            raise BenchError(f"Stopped the bench because a critical process failed: {crashed}.")
+
+    def _reap_exited(self, is_critical: dict[str, bool]) -> str | None:
+        """Drop exited noncritical processes. Return why when a critical one exited."""
+        for name, proc in list(self._procs.items()):
+            if proc.poll() is None:
+                continue
+            if is_critical[name]:
+                print(f"[{name}] exited with code {proc.returncode}", file=sys.stderr)
+                return f"{name} exited with code {proc.returncode}"
+            print(f"[{name}] exited with code {proc.returncode}; continuing without it", file=sys.stderr)
+            del self._procs[name]
+            (self.bench.pids_path / f"{name}.pid").unlink(missing_ok=True)
+        return None
 
     def _stream(self, name: str, proc: subprocess.Popen, color: str) -> None:
         """Print the process output with a colored prefix."""
