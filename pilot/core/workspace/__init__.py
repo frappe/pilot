@@ -277,11 +277,11 @@ class Workspace:
         )
 
     def configure_site(self) -> None:
-        """Turn on developer mode, and make this the site that Frappe commands
+        """Turn on developer mode and tests, and make this the site that Frappe commands
         without --site use."""
         from pilot.config.common_site_config import update_common_site_config
 
-        self.site.config_file.set_values({"developer_mode": 1})
+        self.site.config_file.set_values({"developer_mode": 1, "allow_tests": True})
         with update_common_site_config(self.bench.sites_path) as config:
             config["default_site"] = self.site.config.name
 
@@ -302,12 +302,14 @@ class Workspace:
             site.migrate()
         PythonEnvManager(self.bench).build_assets_for_app(app)
 
-    def start(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
-        """Run the bench in the foreground until interrupted, as `pilot start` does."""
+    def start(self, on_progress: Callable[[str], None] = lambda message: None, watch: bool = True) -> None:
+        """Run the bench in the foreground until interrupted, as `pilot start` does. Without
+        `watch`, this run leaves out the asset watcher."""
         bench = self.bench
         self.ensure_ready()
         if self.is_running:
             raise BenchError(f"Bench '{bench.config.name}' is already running.")
+        bench.config.watch_apps_js = bench.config.watch_apps_js and watch
         on_progress(f"\n  Site   {self.site_url}")
         on_progress(f"  Login  Administrator / {ADMIN_PASSWORD}\n")
         bench.start(on_progress)

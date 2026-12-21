@@ -33,8 +33,8 @@ Bench commands with `--bench NAME` can run from outside the bench directory. `Be
 Run these inside a cloned app repository. See [App Development](development.md).
 
 - `pilot dev setup`: create a bench for the app and a site with the app installed. Safe to run again. See [Setup](development.md#setup) for the options, their defaults, and what a re-run does.
-- `pilot dev start`: run the bench in the foreground, with the app's own `dev` script if `package.json` has one. It runs the same processes as `pilot start`, after checking that setup finished.
-- `pilot dev up`: run the bench in the background and return once the site answers. It fails with the end of the log when the bench does not come up within `--timeout` seconds (default 120).
+- `pilot dev start`: run the bench in the foreground, with the app's own `dev` script if `package.json` has one. It runs the same processes as `pilot start`, after checking that setup finished. `--no-watch` leaves out the asset watcher.
+- `pilot dev up`: run the bench in the background and return once the site answers. It fails with the end of the log when the bench does not come up within `--timeout` seconds (default 120). It leaves out the asset watcher unless you pass `--watch`.
 - `pilot dev down`: stop the bench, however it was started, and wait until it is gone. It also stops processes left behind by a killed run.
 - `pilot dev logs`: print the end of the log of the last `pilot dev up`. `-n` sets the number of lines and `--grep` filters them.
 - `pilot dev exec -- COMMAND`: run a program in the current directory with the bench's Python first on `PATH`, and exit with its code.

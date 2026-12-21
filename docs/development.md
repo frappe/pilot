@@ -16,7 +16,7 @@ benches/dev-gameplan/              created by pilot dev setup
   bench.toml                       [[apps]] name = "gameplan", path = "~/Projects/gameplan"
   apps/frappe                      cloned by Pilot
   apps/gameplan  ->  ~/Projects/gameplan
-  sites/dev-gameplan.localhost/    developer_mode on, Administrator / admin, no scheduled backups
+  sites/dev-gameplan.localhost/    developer_mode and tests on, Administrator / admin, no scheduled backups
 ```
 
 ## Setup
@@ -61,7 +61,7 @@ pilot frappe --site SITE run-tests --module my_app.tests.test_x
 pilot dev down
 ```
 
-`info --json` reports the port realtime really uses. In lite mode that is the web port, not `socketio_port` from `bench.toml`. Each `pilot dev up` starts a new `logs/dev.log` in the bench.
+`info --json` reports the port realtime really uses. In lite mode that is the web port, not `socketio_port` from `bench.toml`. `pilot dev up` does not run the asset watcher: pass `--watch` when you change Desk bundles, or run `pilot build`. Each `pilot dev up` starts a new `logs/dev.log` in the bench.
 
 ## Worktrees
 

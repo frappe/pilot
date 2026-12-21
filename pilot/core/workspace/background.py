@@ -57,7 +57,7 @@ class BackgroundRunner:
         except OSError:
             return False
 
-    def start(self, timeout: int, on_progress: "Callable[[str], None]") -> None:
+    def start(self, timeout: int, on_progress: "Callable[[str], None]", watch: bool = False) -> None:
         """Start the bench and return once it is healthy. A start that fails or takes too long is stopped."""
         if self.process_manager.is_running():
             on_progress(
@@ -67,7 +67,7 @@ class BackgroundRunner:
             return
         self.workspace.ensure_ready()
         on_progress(f"Starting {self.workspace.site_url} (log: {self.log_file})")
-        process = self.spawn()
+        process = self.spawn(watch)
         try:
             self.wait_until_healthy(process, timeout)
         except BaseException:
@@ -75,14 +75,20 @@ class BackgroundRunner:
             process.wait(timeout=self.stop_timeout_seconds)
             raise
 
-    def spawn(self) -> subprocess.Popen:
+    def spawn(self, watch: bool) -> subprocess.Popen:
         """Run `pilot dev start` in its own session, so it outlives this command."""
         from pilot.core.server import Server
 
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         with self.log_file.open("wb") as log:
             return subprocess.Popen(
-                [sys.executable, str(Server().root / "bin" / "pilot"), "dev", "start"],
+                [
+                    sys.executable,
+                    str(Server().root / "bin" / "pilot"),
+                    "dev",
+                    "start",
+                    "--watch" if watch else "--no-watch",
+                ],
                 cwd=self.workspace.root,
                 stdin=subprocess.DEVNULL,
                 stdout=log,

@@ -11,6 +11,7 @@ import pytest
 
 from pilot.commands.dev.exec import DevExecCommand
 from pilot.commands.dev.info import DevInfoCommand
+from pilot.core.bench import Bench
 from pilot.core.workspace import Workspace
 from pilot.core.workspace.background import BackgroundRunner
 from pilot.exceptions import BenchError
@@ -109,3 +110,21 @@ def test_info_as_json_names_the_ports_in_use(workspace: Workspace, capsys: pytes
     assert details["is_running"] is False
     assert details["is_healthy"] is False
     assert os.path.isfile(details["site_config"])
+
+
+@pytest.mark.parametrize("watch", [True, False])
+def test_a_start_without_watch_leaves_the_setting_in_bench_toml(workspace: Workspace, watch: bool) -> None:
+    workspace.bench.config.watch_apps_js = True
+    workspace.bench.config.write(workspace.bench.path)
+    started = []
+
+    with patch.object(
+        Bench,
+        "start",
+        autospec=True,
+        side_effect=lambda bench, *_: started.append(bench.config.watch_apps_js),
+    ):
+        workspace.start(watch=watch)
+
+    assert started == [watch]
+    assert Workspace(workspace.root).bench.config.watch_apps_js is True
