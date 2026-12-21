@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import jsonify, request
+from quart import jsonify, request
 
 from admin.backend.api.responses import error_response
 from admin.backend.api.v1.editor import editor_bp, json_body, query_flag, with_workspace

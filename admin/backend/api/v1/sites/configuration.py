@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import jsonify, request
+from quart import jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
@@ -39,7 +39,7 @@ def update_configuration(name: str):
     if site_config_path(bench_root, name) is None:
         return site_not_found()
 
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if data is None or not isinstance(data, dict):
         return malformed_body()
     if refused := server_access_locked_response():

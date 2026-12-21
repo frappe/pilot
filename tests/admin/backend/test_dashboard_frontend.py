@@ -27,6 +27,7 @@ def _client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (dashboard / "assets").mkdir(parents=True)
     (dashboard / "index.html").write_text("<!doctype html><title>dashboard</title>")
     (dashboard / "assets" / "app.js").write_text("// app")
+    (dashboard / "sw.js").write_text("// worker")
     monkeypatch.setattr(admin_app, "STATIC_DIR", tmp_path / "static")
     flask_app = create_app(bench)
     flask_app.config["TESTING"] = True
@@ -57,6 +58,16 @@ def test_dashboard_route_serves_the_build_and_falls_back_to_the_spa(
     assert "immutable" in asset.headers.get("Cache-Control", "")
     assert unknown_route.status_code == 200
     assert b"dashboard" in unknown_route.data
+
+
+def test_a_fixed_name_file_is_revalidated_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(tmp_path, monkeypatch)
+
+    worker = client.get("/sw.js")
+    unchanged = client.get("/sw.js", headers={"If-None-Match": worker.headers["ETag"]})
+
+    assert (worker.data, worker.headers["Cache-Control"]) == (b"// worker", "no-cache")
+    assert unchanged.status_code == 304
 
 
 def test_a_chunk_removed_by_a_rebuild_is_a_404_not_the_spa(

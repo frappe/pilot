@@ -1,4 +1,4 @@
-from flask import Blueprint
+from quart import Blueprint
 
 sites_bp = Blueprint("sites", __name__)
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from flask import jsonify
+from quart import jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response

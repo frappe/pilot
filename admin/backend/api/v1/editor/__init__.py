@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import wraps
 from pathlib import Path
 
-from flask import Blueprint, request
+from quart import Blueprint, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
@@ -33,7 +33,9 @@ def with_workspace(view):
         bench_root = ApiRequest.get_bench_root()
         config = _read_config(bench_root)
         if config is None or not config.enable_code_editor:
-            return error_response("editor_disabled", "Code editor is turned off. Turn it on in Settings.", 403)
+            return error_response(
+                "editor_disabled", "Code editor is turned off. Turn it on in Settings.", 403
+            )
         bench = Bench(config, bench_root)
         scope = get_site_scope(bench, name) if name else get_app_scope(bench)
         if scope is None:
@@ -84,7 +86,7 @@ def query_flag(name: str) -> bool:
 
 def json_body() -> dict:
     """The JSON body, or an empty dict."""
-    return request.get_json(silent=True) or {}
+    return ApiRequest.read_json() or {}
 
 
 @editor_bp.errorhandler(EditorPathError)

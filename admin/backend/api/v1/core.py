@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
-from flask import Blueprint, jsonify
+from quart import Blueprint, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response

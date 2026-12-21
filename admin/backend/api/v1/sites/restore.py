@@ -5,10 +5,10 @@ import secrets
 import shutil
 from pathlib import Path
 
-from flask import current_app, jsonify, request
+from quart import jsonify
 
 from admin.backend.api.requests import ApiRequest
-from admin.backend.api.responses import accepted_task_response, error_response
+from admin.backend.api.responses import accepted_task_response, error_response, to_response
 from admin.backend.api.v1.sites import sites_bp
 from admin.backend.api.v1.sites.shared import malformed_body, site_name, site_not_found, task_failure
 from admin.backend.api.v1.types.site_backups import RemoteBackup, RemoteBackupList
@@ -31,7 +31,7 @@ def restore_site(name: str):
     bench_root = ApiRequest.get_bench_root()
     if not site_exists(bench_root, name):
         return site_not_found()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     parts = _parts(data.get("parts"))
@@ -54,10 +54,11 @@ def restore_site_from_upload(name: str):
     bench_root = ApiRequest.get_bench_root()
     if not site_exists(bench_root, name):
         return site_not_found()
-    parts = _parts(request.form.getlist("parts"))
+    form, files = ApiRequest.read_form()
+    parts = _parts(form.getlist("parts"))
     if parts is None:
         return _invalid(f"Choose what to restore: {', '.join(RESTORE_PARTS)}.")
-    if missing := [part for part in parts if part not in request.files]:
+    if missing := [part for part in parts if part not in files]:
         return _invalid(f"Upload the {' and '.join(missing)} file.")
 
     # The task's cleanup-site-restore callback removes this directory if the restore fails.
@@ -67,11 +68,9 @@ def restore_site_from_upload(name: str):
     fields = [*parts, "config"] if "database" in parts else parts
     try:
         for field in fields:
-            if upload := request.files.get(field):
+            if upload := files.get(field):
                 upload.save(upload_dir / upload_file_name(field, upload.filename or ""))
-        response = current_app.make_response(
-            _queue(bench_root, name, parts, upload_dir=str(upload_dir), idempotent=False)
-        )
+        response = to_response(_queue(bench_root, name, parts, upload_dir=str(upload_dir), idempotent=False))
     except Exception:
         shutil.rmtree(upload_dir, ignore_errors=True)
         raise
@@ -91,9 +90,7 @@ def _restore_from_chunked_upload(bench_root: Path, name: str, parts: list[str], 
         upload_dir = find_upload(bench_root, name, upload_id).claim(parts)
     except BenchError as error:
         return _invalid(str(error))
-    response = current_app.make_response(
-        _queue(bench_root, name, parts, upload_dir=str(upload_dir), idempotent=False)
-    )
+    response = to_response(_queue(bench_root, name, parts, upload_dir=str(upload_dir), idempotent=False))
     if response.status_code >= 400:
         shutil.rmtree(upload_dir, ignore_errors=True)
     return response
@@ -122,7 +119,7 @@ def list_remote_backups(name: str):
 
     if not site_exists(ApiRequest.get_bench_root(), name):
         return site_not_found()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     remote, failure = _signed_in_remote(data)
@@ -218,10 +215,10 @@ def _queue(bench_root: Path, name: str, parts: list[str], idempotent: bool = Tru
 
 def _skips_failing_patches() -> bool:
     """A JSON boolean, or the form field "true" that comes with an upload."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if isinstance(data, dict):
         return data.get("skip_failing_patches") is True
-    return request.form.get("skip_failing_patches") == "true"
+    return ApiRequest.read_form()[0].get("skip_failing_patches") == "true"
 
 
 def _parts(value) -> list[str] | None:

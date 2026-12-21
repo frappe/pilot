@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Literal, TypedDict
 
-from flask import Blueprint, jsonify, request
+from quart import Blueprint, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
@@ -134,7 +134,7 @@ def set_cli_auto_update():
     """Turn automatic Pilot updates on or off for the host."""
     import pilot
 
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
         return error_response("malformed_request", "Expected an enabled boolean.", 400)
     if pilot.is_dev_build:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import socket
 from pathlib import Path
 
-from flask import Blueprint, jsonify
+from quart import Blueprint, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response

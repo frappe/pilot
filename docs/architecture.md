@@ -21,7 +21,7 @@ pilot/
   tasks/         queued long-running operations
 
 admin/backend/
-  api/v1/        Flask route groups
+  api/v1/        Quart route groups
   providers/     read models for the API: site/, database/, server/
 
 admin/frontend/dashboard/  Vue Admin UI

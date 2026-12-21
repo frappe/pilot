@@ -4,8 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from flask import Flask
+from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import settings_bp
 from admin.backend.api.v1.settings.config import ConfigPatcher
 from pilot.config import BenchConfig
@@ -23,7 +24,8 @@ def _client(bench_root: Path, configure=None):
     if configure:
         configure(config)
     (bench_root / "bench.toml").write_text(config.dumps())
-    app = Flask(__name__)
+    app = Quart(__name__)
+    install_body_reader(app)
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(settings_bp, url_prefix="/api/v1/settings")
     return app.test_client()
@@ -61,7 +63,7 @@ def test_settings_report_config_generation_failure_after_save(tmp_path: Path) ->
     client = _client(bench_root)
     with patch(
         "pilot.core.bench.settings.BenchSettings.regenerate_configs",
-            autospec=True,
+        autospec=True,
         side_effect=RuntimeError("secret generator detail"),
     ):
         response = client.patch("/api/v1/settings", json=_worker_update())
@@ -116,8 +118,11 @@ def test_settings_report_nginx_failure_without_exception_text(tmp_path: Path) ->
     }
     with (
         patch("pilot.core.bench.settings.BenchSettings.regenerate_configs", autospec=True),
-        patch("pilot.core.bench.settings.BenchSettings.restart_running_workload",
-            autospec=True, return_value=False),
+        patch(
+            "pilot.core.bench.settings.BenchSettings.restart_running_workload",
+            autospec=True,
+            return_value=False,
+        ),
         patch(
             "pilot.core.bench.settings.BenchSettings.regenerate_nginx",
             autospec=True,
@@ -139,8 +144,11 @@ def test_settings_success_has_no_legacy_error_fields(tmp_path: Path) -> None:
     client = _client(tmp_path / "bench")
     with (
         patch("pilot.core.bench.settings.BenchSettings.regenerate_configs", autospec=True),
-        patch("pilot.core.bench.settings.BenchSettings.restart_running_workload",
-            autospec=True, return_value=True),
+        patch(
+            "pilot.core.bench.settings.BenchSettings.restart_running_workload",
+            autospec=True,
+            return_value=True,
+        ),
     ):
         response = client.patch("/api/v1/settings", json=_worker_update())
 
@@ -156,15 +164,21 @@ def test_a_port_change_on_production_rewrites_nginx_after_the_restart(tmp_path: 
     client = _client(tmp_path / "bench", enable_production)
     calls: list[str] = []
     with (
-        patch("pilot.core.bench.settings.BenchSettings.regenerate_configs",
-            autospec=True, side_effect=lambda settings: calls.append("units")),
+        patch(
+            "pilot.core.bench.settings.BenchSettings.regenerate_configs",
+            autospec=True,
+            side_effect=lambda settings: calls.append("units"),
+        ),
         patch(
             "pilot.core.bench.settings.BenchSettings.restart_running_workload",
             autospec=True,
             side_effect=lambda settings: calls.append("restart") or True,
         ),
-        patch("pilot.core.bench.settings.BenchSettings.regenerate_nginx",
-            autospec=True, side_effect=lambda settings: calls.append("nginx")),
+        patch(
+            "pilot.core.bench.settings.BenchSettings.regenerate_nginx",
+            autospec=True,
+            side_effect=lambda settings: calls.append("nginx"),
+        ),
     ):
         response = client.patch("/api/v1/settings", json={"bench": {"http_port": 8123}})
 
@@ -180,8 +194,11 @@ def test_a_failed_restart_on_production_still_rewrites_nginx(tmp_path: Path) -> 
     client = _client(tmp_path / "bench", enable_production)
     with (
         patch("pilot.core.bench.settings.BenchSettings.regenerate_configs", autospec=True),
-        patch("pilot.core.bench.settings.BenchSettings.restart_running_workload",
-            autospec=True, side_effect=TimeoutError()),
+        patch(
+            "pilot.core.bench.settings.BenchSettings.restart_running_workload",
+            autospec=True,
+            side_effect=TimeoutError(),
+        ),
         patch("pilot.core.bench.settings.BenchSettings.regenerate_nginx", autospec=True) as regenerate_nginx,
     ):
         response = client.patch("/api/v1/settings", json={"bench": {"http_port": 8123}})
@@ -196,8 +213,11 @@ def test_settings_save_a_worker_timeout(tmp_path: Path, timeout, saved) -> None:
     client = _client(bench_root)
     with (
         patch("pilot.core.bench.settings.BenchSettings.regenerate_configs", autospec=True),
-        patch("pilot.core.bench.settings.BenchSettings.restart_running_workload",
-            autospec=True, return_value=True),
+        patch(
+            "pilot.core.bench.settings.BenchSettings.restart_running_workload",
+            autospec=True,
+            return_value=True,
+        ),
     ):
         response = client.patch(
             "/api/v1/settings",

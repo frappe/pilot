@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from pilot.exceptions import ScriptBusyError
 from pilot.internal.atomic_file import exclusive_file_lock
+from pilot.internal.streams import Pause
 
 if TYPE_CHECKING:
     from pilot.core.site import Site
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 MAX_SCRIPT_BYTES = 64 * 1024
 TIMEOUT_SECONDS = 300
 HEARTBEAT_SECONDS = 5
+POLL_SECONDS = 0.1
 
 
 class SiteScript:
@@ -67,9 +69,10 @@ finally:
         self.exit_code: int | None = None
         self.is_timed_out = False
 
-    def run(self, should_stop: Callable[[], bool] = lambda: False) -> Iterator[bytes | None]:
-        """Yield output chunks, or None as a heartbeat, until the script exits. The script is
-        killed on timeout, when `should_stop` turns true, or when the caller closes the iterator."""
+    def run(self, should_stop: Callable[[], bool] = lambda: False) -> Iterator[bytes | Pause | None]:
+        """Yield output chunks, None as a heartbeat, or a pause while the script is quiet, until the
+        script exits. The script is killed on timeout, when `should_stop` turns true, or when the
+        caller closes the iterator."""
         try:
             with exclusive_file_lock(self.site.bench.config_path / "console", blocking=False):
                 process = self._start()
@@ -100,8 +103,10 @@ finally:
             process.stdin.close()
         return process
 
-    def _read(self, process: subprocess.Popen, should_stop: Callable[[], bool]) -> Iterator[bytes | None]:
-        """Yield the script output; yield None to keep the stream alive."""
+    def _read(
+        self, process: subprocess.Popen, should_stop: Callable[[], bool]
+    ) -> Iterator[bytes | Pause | None]:
+        """Yield the script output; yield None to keep the stream alive, and a pause while it is quiet."""
         assert process.stdout is not None
         deadline = time.monotonic() + TIMEOUT_SECONDS
         last_yield = time.monotonic()
@@ -109,7 +114,7 @@ finally:
             if time.monotonic() > deadline:
                 self.is_timed_out = True
                 return
-            ready, _, _ = select.select([process.stdout], [], [], 0.5)
+            ready, _, _ = select.select([process.stdout], [], [], 0)
             if ready:
                 chunk = os.read(process.stdout.fileno(), 4096)
                 if not chunk:
@@ -119,6 +124,8 @@ finally:
             elif time.monotonic() - last_yield >= HEARTBEAT_SECONDS:
                 yield None
                 last_yield = time.monotonic()
+            else:
+                yield Pause(POLL_SECONDS)
 
 
 def _kill_process_group(process: subprocess.Popen) -> int:

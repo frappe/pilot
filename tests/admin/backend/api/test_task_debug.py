@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from flask import Flask
+from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.tasks import tasks_bp
 from pilot.config import BenchConfig
 from pilot.internal.tasks.store import TaskStore
@@ -16,7 +17,8 @@ TASK_ID = "20260715-120000-aabbcc"
 
 
 def _client(bench_root: Path):
-    app = Flask(__name__)
+    app = Quart(__name__)
+    install_body_reader(app)
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(tasks_bp, url_prefix="/api/v1/tasks")
     return app.test_client()

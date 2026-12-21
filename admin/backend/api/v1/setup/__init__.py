@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import Blueprint, current_app, jsonify
+from quart import Blueprint, current_app, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response, no_content_response
@@ -198,15 +198,10 @@ def finish_setup():
     if response is not None:
         return response
 
-    response = no_content_response()
     if current_app.config.get("WIZARD_SERVER"):
-        response.call_on_close(
-            lambda: threading.Timer(
-                0.1,
-                lambda: os.kill(os.getpid(), signal.SIGTERM),
-            ).start()
-        )
-    return response
+        # uvicorn stops gracefully on SIGTERM, so this response is sent before the server exits.
+        threading.Timer(0.1, os.kill, (os.getpid(), signal.SIGTERM)).start()
+    return no_content_response()
 
 
 def _validate_finished_setup_task(bench_root: Path, task_id: str):

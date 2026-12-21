@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 from pilot.internal.private_files import PrivateFile
+from pilot.internal.streams import Pause
 from pilot.internal.tasks.args import redact_task_args
 from pilot.internal.tasks.files import TaskFiles
 from pilot.internal.tasks.queue import TaskQueue
@@ -245,9 +246,10 @@ class TaskReader:
 
     def stream_output(
         self, task_id: str, should_stop: Callable[[], bool] = lambda: False
-    ) -> Generator[TaskStreamEvent | None, None, None]:
+    ) -> Generator[TaskStreamEvent | Pause | None, None, None]:
         """Events until the task ends or `should_stop`; the client resumes by Last-Event-ID.
-        None is a heartbeat, sent when the task writes nothing for HEARTBEAT_SECONDS."""
+        None is a heartbeat, sent when the task writes nothing for HEARTBEAT_SECONDS, and a pause
+        asks the consumer to wait before the next read."""
         task = self.read_task(task_id)
         output_path = task.output_path
         last_state = (task.status, task.queue_position)
@@ -279,7 +281,7 @@ class TaskReader:
                     yield None
                     last_write = time.monotonic()
 
-                time.sleep(0.5)
+                yield Pause(0.5)
 
     def _stream_chunk(self, chunk: str, cur: str) -> Generator[TaskStreamEvent, None, str]:
         """Yield an event for each finished line; return the unfinished line."""

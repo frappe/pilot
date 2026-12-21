@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from flask import jsonify, request
+from quart import jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.v1.sites import sites_bp

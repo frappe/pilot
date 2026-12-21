@@ -175,6 +175,7 @@ def test_bootstrap_reports_sanitized_task_activity(tmp_path: Path) -> None:
 
 def test_bootstrap_reports_postgres_engine(tmp_path: Path) -> None:
     from admin.backend.app import create_app
+
     bench_root = tmp_path / "benches" / "pg"
     _initialized_bench(bench_root, "secret", "k3y")
     toml_path = bench_root / "bench.toml"
@@ -204,6 +205,7 @@ def test_bootstrap_tells_an_unauthenticated_caller_only_what_the_login_page_need
 
 def test_bootstrap_reports_allow_bench_management_when_disabled(tmp_path: Path) -> None:
     from admin.backend.app import create_app
+
     bench_root = tmp_path / "benches" / "current"
     _initialized_bench(bench_root, "secret", "k3y")
     toml_path = bench_root / "bench.toml"
@@ -508,7 +510,7 @@ def test_non_bench_token_cannot_access_bench_route(
 
 
 def test_require_scope_allows_unscoped_token(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import require_scope
@@ -529,7 +531,7 @@ def test_require_scope_allows_unscoped_token(tmp_path: Path) -> None:
 
 
 def test_require_scope_allows_matching_scoped_token(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import require_scope
@@ -550,7 +552,7 @@ def test_require_scope_allows_matching_scoped_token(tmp_path: Path) -> None:
 
 
 def test_require_scope_rejects_mismatched_scoped_token(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import require_scope
@@ -571,7 +573,7 @@ def test_require_scope_rejects_mismatched_scoped_token(tmp_path: Path) -> None:
 
 
 def test_current_site_scope_returns_site_from_claims(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import current_site_scope, require_scope
@@ -592,7 +594,7 @@ def test_current_site_scope_returns_site_from_claims(tmp_path: Path) -> None:
 
 
 def test_current_site_scope_returns_none_for_unscoped(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import current_site_scope
@@ -619,7 +621,7 @@ def test_bearer_token_authenticates(tmp_path: Path) -> None:
 
 
 def test_bearer_token_with_site_scope(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import require_scope
@@ -641,7 +643,7 @@ def test_bearer_token_with_site_scope(tmp_path: Path) -> None:
 
 
 def test_bearer_token_wrong_site_rejected(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import require_scope
@@ -663,7 +665,7 @@ def test_bearer_token_wrong_site_rejected(tmp_path: Path) -> None:
 
 
 def test_require_scope_with_callable(tmp_path: Path) -> None:
-    from flask import jsonify
+    from quart import jsonify
 
     from admin.backend.app import create_app
     from admin.backend.middleware import require_scope
@@ -810,7 +812,9 @@ def test_change_admin_password_requires_authentication(tmp_path: Path) -> None:
     response = _change_password(client, new_password=_NEW_PASSWORD)
 
     assert response.status_code == 401
-    assert BenchConfig.from_file(tmp_path / "benches" / "current" / "bench.toml").admin.verify_password("secret")
+    assert BenchConfig.from_file(tmp_path / "benches" / "current" / "bench.toml").admin.verify_password(
+        "secret"
+    )
 
 
 def test_change_admin_password_rejects_site_scoped_token(tmp_path: Path) -> None:
@@ -912,7 +916,9 @@ def test_settings_patch_ignores_admin_password(tmp_path: Path) -> None:
     client.set_cookie("sid", _session_token(tmp_path))
 
     assert client.patch("/api/v1/settings", json={"admin_password": _NEW_PASSWORD}).status_code == 200
-    assert BenchConfig.from_file(tmp_path / "benches" / "current" / "bench.toml").admin.verify_password("secret")
+    assert BenchConfig.from_file(tmp_path / "benches" / "current" / "bench.toml").admin.verify_password(
+        "secret"
+    )
 
 
 def _enroll_device(client, name: str = "phone") -> dict:
@@ -944,9 +950,7 @@ def test_two_factor_enrollment_returns_a_secret_and_url(tmp_path: Path) -> None:
     client = _client(tmp_path)
     client.set_cookie("sid", _session_token(tmp_path))
 
-    body = client.post(
-        "/api/v1/auth/two-factor/enrollment", json={"name": "Ops laptop"}
-    ).get_json()
+    body = client.post("/api/v1/auth/two-factor/enrollment", json={"name": "Ops laptop"}).get_json()
 
     assert body["secret"] in body["provisioning_url"]
     assert body["provisioning_url"].startswith("otpauth://totp/")
@@ -957,9 +961,7 @@ def test_two_factor_enrollment_requires_a_label(tmp_path: Path) -> None:
     client = _client(tmp_path)
     client.set_cookie("sid", _session_token(tmp_path))
 
-    response = client.post(
-        "/api/v1/auth/two-factor/enrollment", json={"name": " "}
-    )
+    response = client.post("/api/v1/auth/two-factor/enrollment", json={"name": " "})
 
     assert response.status_code == 422
     assert response.get_json()["error"]["code"] == "invalid_device_name"
@@ -970,9 +972,7 @@ def test_a_device_is_only_confirmed_with_a_valid_code(tmp_path: Path) -> None:
 
     client = _client(tmp_path)
     client.set_cookie("sid", _session_token(tmp_path))
-    enrollment = client.post(
-        "/api/v1/auth/two-factor/enrollment", json={"name": "phone"}
-    ).get_json()
+    enrollment = client.post("/api/v1/auth/two-factor/enrollment", json={"name": "phone"}).get_json()
 
     rejected = client.post(f"/api/v1/auth/two-factor/{enrollment['name']}", json={"otp": "000000"})
     assert rejected.status_code == 422
@@ -1083,7 +1083,6 @@ def test_first_device_returns_recovery_codes_once(tmp_path: Path) -> None:
     assert "recovery_codes" not in second
 
 
-
 def test_regenerating_replaces_the_recovery_codes(tmp_path: Path) -> None:
     client = _client(tmp_path)
     client.set_cookie("sid", _session_token(tmp_path))
@@ -1092,8 +1091,6 @@ def test_regenerating_replaces_the_recovery_codes(tmp_path: Path) -> None:
     accepted = client.post("/api/v1/auth/two-factor/recovery-codes")
     assert accepted.status_code == 200
     assert set(accepted.get_json()["recovery_codes"]).isdisjoint(original)
-
-
 
 
 def test_enabling_two_factor_keeps_the_enroller_signed_in(tmp_path: Path) -> None:
@@ -1174,7 +1171,9 @@ def test_login_accepts_a_recovery_code(tmp_path: Path) -> None:
     assert response.status_code == 201
     # Spent on use, so the same code cannot sign in twice.
     client.delete("/api/v1/auth/session")
-    assert client.post("/api/v1/auth/session", json={"password": "secret", "otp": codes[0]}).status_code == 401
+    assert (
+        client.post("/api/v1/auth/session", json={"password": "secret", "otp": codes[0]}).status_code == 401
+    )
 
 
 def test_a_wrong_password_is_rejected_before_the_code_is_considered(tmp_path: Path) -> None:

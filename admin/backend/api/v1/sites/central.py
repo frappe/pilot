@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import TypedDict
 
-from flask import jsonify, request
+from quart import jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
@@ -56,7 +56,7 @@ def central_proxy(name: str, method_path: str):
         )
     if not ApiRequest.get_bench().config.central.enabled:
         return error_response("central_not_configured", NOT_CONNECTED_MESSAGE, 503)
-    data = request.get_json(silent=True) if request.method == "POST" else None
+    data = ApiRequest.read_json() if request.method == "POST" else None
     if data is not None and not isinstance(data, dict):
         return malformed_body()
     try:

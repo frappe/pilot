@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 from typing import TypedDict
 
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from quart import Blueprint, Response, jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
+from admin.backend.api.streams import event_stream
 from admin.backend.draining import is_draining
 from admin.backend.providers.server.logs import LogProvider
+from pilot.internal.streams import Pause
 
 
 class LogFile(TypedDict):
@@ -124,6 +126,9 @@ def stream_log(filename: str):
         """Yield each new line as an event, with heartbeats."""
         try:
             for line in provider.follow_file(filename, should_stop=is_draining):
+                if isinstance(line, Pause):
+                    yield line
+                    continue
                 if line is None:
                     yield ": heartbeat\n\n"
                     continue
@@ -133,4 +138,4 @@ def stream_log(filename: str):
         except FileNotFoundError:
             yield f"data: {json.dumps({'error': 'Log file was not found.'})}\n\n"
 
-    return Response(stream_with_context(generate()), mimetype="text/event-stream")
+    return event_stream(generate())

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import current_app, request
+from quart import current_app, request
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from admin.backend.api.responses import error_response

@@ -11,9 +11,9 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
-from flask import Flask, abort, jsonify, redirect, request
+import uvicorn
+from quart import Quart, abort, jsonify, redirect, request
 from werkzeug.exceptions import NotFound
-from werkzeug.serving import make_server
 
 from pilot.integrations.central.metadata import InstanceMetadata
 
@@ -331,9 +331,9 @@ class BillingSimulation:
         raise NotFound("This operation is not simulated.")
 
 
-def create_simulator(base_url: str, trial_app: str | None = None, bench_root: Path | None = None) -> Flask:
-    """The simulator Flask app."""
-    app = Flask("cloud-settings-simulation")
+def create_simulator(base_url: str, trial_app: str | None = None, bench_root: Path | None = None) -> Quart:
+    """The simulator app."""
+    app = Quart("cloud-settings-simulation")
     countries, india_states = read_reference_data(bench_root) if bench_root else ([], [])
     state = BillingSimulation(trial_app, countries, india_states)
     token = secrets.token_hex(24)
@@ -391,11 +391,11 @@ def create_simulator(base_url: str, trial_app: str | None = None, bench_root: Pa
     return app
 
 
-def register_central(app: Flask, state: BillingSimulation, token: str, base_url: str) -> None:
+def register_central(app: Quart, state: BillingSimulation, token: str, base_url: str) -> None:
     """Register the simulated Central routes."""
 
     @app.route("/api/method/central.billing.api.billing_api.<method>", methods=["GET", "POST"])
-    def billing(method: str):
+    async def billing(method: str):
         """Answer a simulated billing call."""
         if request.headers.get("X-Pilot-Token") != token:
             abort(401)
@@ -403,7 +403,8 @@ def register_central(app: Flask, state: BillingSimulation, token: str, base_url:
             return jsonify(
                 exception="SimulationError: Simulated Central outage. Disable it on the simulation page."
             ), 503
-        return jsonify(message=state.call(method, request.get_json(silent=True) or {}, base_url))
+        data = await request.get_json(silent=True) or {}
+        return jsonify(message=state.call(method, data, base_url))
 
     # Central locks a server past its sites while its trial is open.
     @app.get("/api/method/central.api.pilot.get_server_access")
@@ -414,7 +415,7 @@ def register_central(app: Flask, state: BillingSimulation, token: str, base_url:
         return jsonify(message={"is_locked": state.is_trial})
 
 
-def register_metadata(app: Flask, token: str, base_url: str) -> None:
+def register_metadata(app: Quart, token: str, base_url: str) -> None:
     """Register the simulated instance metadata routes."""
 
     @app.put("/latest/api/token")
@@ -439,7 +440,7 @@ def register_metadata(app: Flask, token: str, base_url: str) -> None:
         )
 
 
-def register_checkout(app: Flask, state: BillingSimulation) -> None:
+def register_checkout(app: Quart, state: BillingSimulation) -> None:
     """Register the simulated checkout routes."""
 
     @app.get("/checkout/<reference>")
@@ -461,7 +462,7 @@ def register_checkout(app: Flask, state: BillingSimulation) -> None:
         return "<h1>Simulated setup complete</h1><p>Return to Cloud Settings and click Check status.</p>"
 
 
-def register_progress(app: Flask, state: BillingSimulation) -> None:
+def register_progress(app: Quart, state: BillingSimulation) -> None:
     """Central's move progress page, which sends the customer back once the site answers."""
 
     @app.get("/progress/status")
@@ -511,16 +512,19 @@ def main() -> None:
 
     from admin.backend.app import create_app
 
-    # A browser holds an idle connection to the controls page, which would stall a single thread
-    # and with it Pilot's metadata reads.
-    simulator = make_server(
-        "127.0.0.1",
-        args.simulation_port,
-        create_simulator(base_url, args.trial_app, args.bench_root.resolve()),
-        threaded=True,
+    simulator = uvicorn.Server(
+        uvicorn.Config(
+            create_simulator(base_url, args.trial_app, args.bench_root.resolve()),
+            host="127.0.0.1",
+            port=args.simulation_port,
+        )
     )
-    pilot = make_server("127.0.0.1", args.pilot_port, create_app(args.bench_root.resolve()), threaded=True)
-    threading.Thread(target=simulator.serve_forever, daemon=True).start()
+    pilot = uvicorn.Server(
+        uvicorn.Config(
+            create_app(args.bench_root.resolve()), host="127.0.0.1", port=args.pilot_port, proxy_headers=False
+        )
+    )
+    threading.Thread(target=simulator.run, daemon=True).start()
     # Only this disposable process uses the local metadata service.
     local_metadata = partial(InstanceMetadata, base_url=f"{base_url}/latest")
     with (
@@ -529,12 +533,7 @@ def main() -> None:
     ):
         print(f"Simulation controls: {base_url}", flush=True)
         print(f"Local Pilot endpoint: http://127.0.0.1:{args.pilot_port}", flush=True)
-        try:
-            pilot.serve_forever()
-        finally:
-            simulator.shutdown()
-            simulator.server_close()
-            pilot.server_close()
+        pilot.run()
 
 
 if __name__ == "__main__":

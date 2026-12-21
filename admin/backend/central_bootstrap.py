@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from flask import Flask
+from quart import Quart
 
 if TYPE_CHECKING:
     from pilot.config import BenchConfig
@@ -22,7 +22,7 @@ class CentralBootstrapWatcher:
         self.bench_root = bench_root
         self.interval = interval
 
-    def install(self, app: Flask) -> None:
+    def install(self, app: Quart) -> None:
         """Watch for the Central bootstrap in a background thread."""
         threading.Thread(
             target=self._watch,
@@ -70,7 +70,7 @@ class CentralBootstrapWatcher:
         logging.info("Central bootstrap applied; this host is configured.")
 
 
-def install_central_bootstrap_watcher(app: Flask, bench_root: Path) -> CentralBootstrapWatcher | None:
+def install_central_bootstrap_watcher(app: Quart, bench_root: Path) -> CentralBootstrapWatcher | None:
     """Start the watcher only on a host still awaiting its credential."""
     from pilot.config import BenchConfig
 

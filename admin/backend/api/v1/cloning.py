@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import secrets
 
-from flask import jsonify, request
+from quart import jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response
@@ -77,7 +77,7 @@ def get_clone_bench_name(name: str, data: dict) -> str:
 def clone_bench(name: str):
     """Queue a bench clone."""
     root = ApiRequest.get_bench_root()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return error_response("invalid_clone", "Enter a destination bench name.", 422)
     try:
@@ -129,7 +129,7 @@ def get_clone_site_names(name: str, data) -> tuple[str, str]:
 def clone_site(name: str):
     """Queue a site clone."""
     root = ApiRequest.get_bench_root()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     try:
         target, bench_name = get_clone_site_names(name, data)
     except BenchError as error:

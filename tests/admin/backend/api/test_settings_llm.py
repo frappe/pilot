@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from flask import Flask
+from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import (
     ConfigPatcher,
     build_settings_response,
@@ -32,7 +33,8 @@ def _client(bench_root: Path):
     bench_root.joinpath("bench.toml").write_text(
         BenchConfig.from_flat(bench_root.name, {"admin_password": "secret"}).dumps()
     )
-    app = Flask(__name__)
+    app = Quart(__name__)
+    install_body_reader(app)
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(settings_bp, url_prefix="/api/v1/settings")
     return app.test_client()
@@ -43,7 +45,14 @@ def test_patcher_updates_provider_key_and_model() -> None:
 
     error = ConfigPatcher(
         config,
-        {"llm": {"provider": "anthropic", "api_key": "sk-key", "model": "claude-opus-4-8", "max_tokens": 2048}},
+        {
+            "llm": {
+                "provider": "anthropic",
+                "api_key": "sk-key",
+                "model": "claude-opus-4-8",
+                "max_tokens": 2048,
+            }
+        },
     ).apply()
 
     assert error is None
@@ -117,7 +126,14 @@ def test_system_prompt_persists_to_sidecar_not_toml(tmp_path: Path) -> None:
 
     response = client.patch(
         "/api/v1/settings",
-        json={"llm": {"provider": "openai", "api_key": "sk-key", "model": "gpt-4o", "system_prompt": "Be terse."}},
+        json={
+            "llm": {
+                "provider": "openai",
+                "api_key": "sk-key",
+                "model": "gpt-4o",
+                "system_prompt": "Be terse.",
+            }
+        },
     )
     assert response.status_code == 200
 

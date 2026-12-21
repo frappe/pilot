@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from quart import Blueprint, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response, no_content_response
@@ -226,7 +226,7 @@ def get_domain_options():
 def create_bench():
     """Create a bench."""
     bench_root = ApiRequest.get_bench_root()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
 
     request_data, response = _create_bench_request(data)
     if response is not None:

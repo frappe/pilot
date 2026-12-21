@@ -7,20 +7,21 @@ import os
 import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 
 import pytest
+from quart import Quart, Response, request
 
 from pilot.core.server.daemon.web import (
     AdminApp,
+    AdminThreads,
     Traffic,
     WebServer,
     adopt_socket,
     get_listening_socket,
     keep_socket_across_exec,
     pop_inherited_fds,
-    until_gone,
 )
 
 
@@ -43,54 +44,79 @@ stream_released = threading.Event()
 stream_was_incremental: list[bool] = []
 
 
-def admin_app(environ, start_response):
-    start_response("200 OK", [("Content-Type", "text/plain")])
-    if environ["REQUEST_METHOD"] == "POST":
-        return [environ["wsgi.input"].read()]
-    if environ["PATH_INFO"] == "/stream":
-        return stream()
-    return [f"admin {environ['REMOTE_ADDR']}".encode()]
+class SlowView:
+    """A sync view that holds its Admin thread until released, and says which thread ran it."""
 
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.released = threading.Event()
+        self.thread_name = ""
 
-def stream() -> Iterator[bytes]:
-    yield b"first\n"
-    stream_was_incremental.append(stream_released.wait(timeout=5))
-    yield b"second\n"
+    def __call__(self) -> str:
+        self.thread_name = threading.current_thread().name
+        self.started.set()
+        self.released.wait(timeout=5)
+        return "done"
 
 
 class Endless:
-    """A WSGI app that streams a chunk every 50 ms until stopped, and says when its response closed."""
+    """A stream that sends a chunk every 50 ms, and says when it closed."""
 
     def __init__(self) -> None:
-        self.stopped = threading.Event()
         self.closed = threading.Event()
 
-    def __call__(self, environ, start_response):
-        start_response("200 OK", [("Content-Type", "text/plain")])
-        return self.chunks()
-
-    def chunks(self) -> Iterator[bytes]:
+    async def chunks(self) -> AsyncIterator[bytes]:
         try:
-            while not self.stopped.is_set():
+            while True:
                 yield b"tick\n"
-                time.sleep(0.05)
+                await asyncio.sleep(0.05)
         finally:
             self.closed.set()
+
+    async def respond(self) -> Response:
+        return Response(self.chunks(), mimetype="text/plain")
+
+
+def admin_app(slow: SlowView | None = None, endless: Endless | None = None) -> Quart:
+    """A Quart Admin with a sync page, a body echo, a stream, a slow sync view and an endless stream."""
+    app = Quart("admin")
+
+    @app.get("/")
+    def index() -> str:
+        return f"admin {request.remote_addr}"
+
+    @app.post("/")
+    async def echo() -> str | bytes:
+        return await request.get_data(as_text=False)
+
+    @app.get("/stream")
+    async def stream() -> Response:
+        return Response(stream_chunks(), mimetype="text/plain")
+
+    app.add_url_rule("/slow", "slow", slow or SlowView())
+    app.add_url_rule("/endless", "endless", (endless or Endless()).respond)
+    return app
+
+
+async def stream_chunks() -> AsyncIterator[bytes]:
+    yield b"first\n"
+    stream_was_incremental.append(await asyncio.to_thread(stream_released.wait, 5))
+    yield b"second\n"
 
 
 def read_first_chunk_and_leave(port: int) -> None:
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
-        client.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        client.sendall(b"GET /endless HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
         received = b""
         while b"tick" not in received:
             received += client.recv(1024)
 
 
 class CreateApp:
-    """create_app for a bench whose Admin is the given WSGI app, and fails to load until repaired."""
+    """create_app for a bench whose Admin is the given Quart app, and fails to load until repaired."""
 
     def __init__(self) -> None:
-        self.app = admin_app
+        self.app = admin_app()
         self.is_repaired = True
         self.loads = 0
 
@@ -202,7 +228,7 @@ def test_an_admin_that_fails_to_load_answers_503_and_serves_once_repaired(
     assert create_app.loads == 2
 
 
-def test_a_wsgi_stream_arrives_in_chunks(tmp_path, create_app: CreateApp) -> None:
+def test_a_stream_arrives_in_chunks(tmp_path, create_app: CreateApp) -> None:
     stream_released.clear()
     stream_was_incremental.clear()
     with serving(AdminApp(tmp_path, 1, Traffic())) as port:
@@ -220,7 +246,7 @@ def test_a_wsgi_stream_arrives_in_chunks(tmp_path, create_app: CreateApp) -> Non
 
 def test_a_stream_closes_once_its_client_has_gone(tmp_path, create_app: CreateApp) -> None:
     endless = Endless()
-    create_app.app = endless
+    create_app.app = admin_app(endless=endless)
     with serving(AdminApp(tmp_path, 1, Traffic())) as port:
         read_first_chunk_and_leave(port)
 
@@ -240,39 +266,57 @@ def test_the_admin_still_serves_a_request_and_its_body(tmp_path, create_app: Cre
     assert echoed == body
 
 
-class Chunks:
-    def __init__(self) -> None:
-        self.is_closed = False
+def test_a_sync_view_still_running_after_its_client_left_counts_as_running_work(
+    tmp_path, create_app: CreateApp
+) -> None:
+    slow = SlowView()
+    create_app.app = admin_app(slow=slow)
+    traffic = Traffic()
+    with serving(AdminApp(tmp_path, 1, traffic)) as port:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            client.sendall(b"GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assert slow.started.wait(timeout=5)
+        wait_for(lambda: traffic.requests == 1)
+        left = (traffic.in_flight, traffic.running_work, traffic.is_busy)
+        slow.released.set()
+        wait_for(lambda: not traffic.running_work)
 
-    def __iter__(self) -> Iterator[bytes]:
-        return iter([b"one", b"two", b"three"])
-
-    def close(self) -> None:
-        self.is_closed = True
-
-
-def test_until_gone_stops_and_closes_the_response_once_the_client_has_gone() -> None:
-    chunks, gone = Chunks(), threading.Event()
-    response = until_gone(chunks, gone)
-
-    first = next(response)
-    gone.set()
-
-    assert (first, list(response), chunks.is_closed) == (b"one", [], True)
-
-
-@pytest.mark.parametrize("gone", [threading.Event(), None], ids=["client still there", "no watch"])
-def test_until_gone_passes_every_chunk_while_the_client_is_there(gone: threading.Event | None) -> None:
-    chunks = Chunks()
-
-    assert list(until_gone(chunks, gone)) == [b"one", b"two", b"three"]
-    assert chunks.is_closed
+    assert slow.thread_name.startswith("admin")
+    assert left == (0, 1, True)
+    assert not traffic.is_busy
 
 
-def test_finishing_requests_waits_at_most_the_timeout(tmp_path, create_app: CreateApp) -> None:
+def test_closing_the_event_loop_leaves_the_admin_work_running() -> None:
+    traffic = Traffic()
+    threads = AdminThreads(1, traffic)
+    started, released = threading.Event(), threading.Event()
+
+    def work() -> None:
+        started.set()
+        released.wait(5)
+
+    async def start_work() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(threads)
+        loop.run_in_executor(None, work)
+
+    start = time.monotonic()
+    asyncio.run(start_work())
+    assert started.wait(timeout=5)
+
+    assert time.monotonic() - start < 2
+    assert traffic.running_work == 1
+    released.set()
+    threads.wait_for_work()
+    assert traffic.running_work == 0
+
+
+def test_finishing_requests_waits_at_most_the_timeout(
+    tmp_path, create_app: CreateApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
     released = threading.Event()
     admin = AdminApp(tmp_path, 1, Traffic())
-    admin.finish_requests = lambda: released.wait(5)
+    monkeypatch.setattr(admin.executor, "wait_for_work", lambda: released.wait(5))
     web = WebServer(admin, 0, 1, [])
     start = time.monotonic()
 
@@ -283,10 +327,12 @@ def test_finishing_requests_waits_at_most_the_timeout(tmp_path, create_app: Crea
     web.close_socket()
 
 
-def test_finishing_requests_without_a_timeout_ends_once_stopped(tmp_path, create_app: CreateApp) -> None:
+def test_finishing_requests_without_a_timeout_ends_once_stopped(
+    tmp_path, create_app: CreateApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
     waiting, released, stop = threading.Event(), threading.Event(), threading.Event()
     admin = AdminApp(tmp_path, 1, Traffic())
-    admin.finish_requests = lambda: waiting.set() or released.wait(10)
+    monkeypatch.setattr(admin.executor, "wait_for_work", lambda: waiting.set() or released.wait(10))
     web = WebServer(admin, 0, 1, [])
     threading.Thread(target=lambda: waiting.wait(5) and stop.set(), daemon=True).start()
     start = time.monotonic()

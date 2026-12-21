@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from quart import Blueprint, jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response, no_content_response
@@ -77,7 +77,7 @@ def get_integration():
 @git_bp.post("/connection-attempts")
 def start_central_connection():
     """Start a GitHub connection through Central."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     return_url = data.get("return_url") if isinstance(data, dict) else None
     if not isinstance(return_url, str) or not return_url.startswith(("http://", "https://")):
         return error_response("invalid_return_url", "return_url must be an http or https URL.", 422)

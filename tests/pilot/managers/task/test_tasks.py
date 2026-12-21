@@ -12,6 +12,7 @@ import pytest
 
 import pilot.internal.tasks.runner as task_runner_module
 import pilot.managers.task.reader as task_reader_module
+from pilot.internal.streams import Pause
 from pilot.internal.tasks.runner import UNLISTED_TASK_RETENTION_LIMIT
 from pilot.internal.tasks.store import TaskStore
 from pilot.managers.task.models import TaskStatus
@@ -352,9 +353,8 @@ def test_a_quiet_stream_sends_a_heartbeat(tmp_path: Path, monkeypatch: pytest.Mo
     _make_task_dir(tmp_path / "tasks", task_id, status="running")
     clock = iter(range(0, 1000, 10))
     monkeypatch.setattr(task_reader_module.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(task_reader_module.time, "sleep", lambda seconds: None)
 
-    stream = TaskReader(tmp_path).stream_output(task_id)
+    stream = (event for event in TaskReader(tmp_path).stream_output(task_id) if not isinstance(event, Pause))
 
     assert next(stream)["type"] == "status"
     assert next(stream) is None
@@ -362,7 +362,6 @@ def test_a_quiet_stream_sends_a_heartbeat(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_stream_waits_across_queued_running_and_success(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     task_id = "20260521-143022-aabbcc"
     store = TaskStore(tmp_path)
@@ -401,9 +400,7 @@ def test_stream_waits_across_queued_running_and_success(
                 },
             )
 
-    monkeypatch.setattr(task_reader_module.time, "sleep", advance_task)
-
-    events = list(TaskReader(tmp_path).stream_output(task_id))
+    events = _events_between_pauses(TaskReader(tmp_path).stream_output(task_id), advance_task)
 
     assert [event["type"] for event in events] == ["status", "status", "status", "done"]
     assert [event["status"] for event in events] == [
@@ -415,9 +412,19 @@ def test_stream_waits_across_queued_running_and_success(
     assert events[-1]["exit_code"] == 0
 
 
+def _events_between_pauses(stream, on_pause) -> list:
+    """The stream's events, calling `on_pause` with each pause's seconds instead of waiting."""
+    events = []
+    for event in stream:
+        if isinstance(event, Pause):
+            on_pause(event.seconds)
+        else:
+            events.append(event)
+    return events
+
+
 def test_stream_waits_for_queued_cancellation(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     task_id = "20260521-143022-aabbcc"
     store = TaskStore(tmp_path)
@@ -437,9 +444,7 @@ def test_stream_waits_for_queued_cancellation(
     def cancel_task(_interval: float) -> None:
         store.transition(task_id, TaskStatus.QUEUED, TaskStatus.KILLED)
 
-    monkeypatch.setattr(task_reader_module.time, "sleep", cancel_task)
-
-    events = list(TaskReader(tmp_path).stream_output(task_id))
+    events = _events_between_pauses(TaskReader(tmp_path).stream_output(task_id), cancel_task)
 
     assert [event["status"] for event in events] == ["queued", "killed", "killed"]
     assert events[-1]["type"] == "done"

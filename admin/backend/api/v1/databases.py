@@ -4,8 +4,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
-from flask.typing import ResponseReturnValue
+from quart import Blueprint, jsonify, request
+from quart.typing import ResponseReturnValue
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response
@@ -125,7 +125,7 @@ def get_schema() -> ResponseReturnValue:
 def execute_query() -> ResponseReturnValue:
     """Run a query on a site's database."""
     bench_root: Path = ApiRequest.get_bench_root()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
 
     query_data, response = _query_request(data)
     if response is not None:
@@ -199,7 +199,7 @@ def get_database_configurations():
 @database_bp.post("/configurations/<variable>")
 def set_database_configuration(variable: str):
     """Queue a database variable change."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict) or set(data) != {"value"}:
         return error_response(
             "invalid_database_configuration",
@@ -253,7 +253,7 @@ def restart_database():
 @database_bp.post("/quick-actions/performance-schema")
 def set_performance_schema():
     """Queue a Performance Schema change."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     enabled = data.get("enabled") if isinstance(data, dict) else None
     if type(enabled) is not bool:
         return error_response("invalid_enabled", "enabled must be a boolean.", 422)
@@ -289,7 +289,7 @@ def set_performance_schema():
 @database_bp.post("/quick-actions/innodb-buffer-pool-size")
 def set_innodb_buffer_pool_size():
     """Queue a buffer pool size change."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     size_mb = data.get("size_mb") if isinstance(data, dict) else None
     if type(size_mb) is not int:
         return error_response("invalid_size_mb", "size_mb must be a whole number.", 422)
@@ -320,7 +320,7 @@ def set_innodb_buffer_pool_size():
 @database_bp.post("/quick-actions/max-connections")
 def set_max_connections():
     """Queue a max_connections change."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     max_connections = data.get("max_connections") if isinstance(data, dict) else None
     if type(max_connections) is not int:
         return error_response(
@@ -359,7 +359,7 @@ def set_max_connections():
 @database_bp.post("/quick-actions/memory-share")
 def set_memory_share():
     """Queue a memory share change."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     memory_share = data.get("memory_share") if isinstance(data, dict) else None
     if type(memory_share) not in (int, float):
         return error_response("invalid_memory_share", "memory_share must be a number.", 422)
@@ -395,7 +395,7 @@ def get_process_list():
 @database_bp.post("/processlist/kill")
 def kill_process():
     """Kill a database connection."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     process_id = data.get("process_id") if isinstance(data, dict) else None
     if not isinstance(process_id, int) or isinstance(process_id, bool) or process_id <= 0:
         return error_response("invalid_process_id", "process_id must be a positive integer.", 422)
@@ -522,7 +522,7 @@ def get_binlogs():
 @database_bp.post("/binlogs/purge")
 def purge_binlogs():
     """Purge the binary logs."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     up_to = data.get("up_to", "") if isinstance(data, dict) else ""
     if not isinstance(up_to, str) or not up_to.strip():
         return error_response("invalid_up_to", "up_to is required.", 422)

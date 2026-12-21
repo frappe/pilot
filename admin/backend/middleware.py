@@ -5,7 +5,7 @@ import ipaddress
 import threading
 from enum import StrEnum
 
-from flask import Flask, current_app, g, request
+from quart import Quart, current_app, g, request
 
 from admin.backend.api.responses import error_response
 from admin.backend.api.routes import is_api_path
@@ -126,7 +126,7 @@ def get_authorization_error(claims: dict | None, view, view_args: dict, bench, t
     return "Not authorized for this bench"
 
 
-def install_auth_guard(app: Flask, bench_root) -> None:
+def install_auth_guard(app: Quart, bench_root) -> None:
     """Check auth before each request."""
 
     @app.before_request
@@ -137,7 +137,7 @@ def install_auth_guard(app: Flask, bench_root) -> None:
         return _check_auth_request(app, bench_root)
 
 
-def _check_auth_request(app: Flask, bench_root):
+def _check_auth_request(app: Quart, bench_root):
     """The error response for an unauthorized API request, or None."""
     if not is_api_path(request.path):
         return None
@@ -244,7 +244,7 @@ def request_audit_context() -> dict:
     Registered as the audit-log context provider by ``create_app``; returns nothing
     outside a request context, so tasks and the CLI record no actor.
     """
-    from flask import has_request_context
+    from quart import has_request_context
 
     if not has_request_context():
         return {}
@@ -276,8 +276,7 @@ def rate_limit(attempts: int, seconds: int, user_ip: bool = True):
 
 
 def _get_window(view, attempts: int, seconds: int) -> SlidingWindow:
-    """One SlidingWindow per (Flask app, decorated view), created on first use."""
-    app = current_app._get_current_object()  # type: ignore[attr-defined]  # unwrap Flask's LocalProxy
+    """One SlidingWindow per (Quart app, decorated view), created on first use."""
     with _WINDOWS_LOCK:
-        windows = app.extensions.setdefault("rate_limit_windows", {})
+        windows = current_app.extensions.setdefault("rate_limit_windows", {})
         return windows.setdefault(view, SlidingWindow(attempts, seconds))

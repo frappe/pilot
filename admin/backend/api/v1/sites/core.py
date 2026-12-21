@@ -3,7 +3,7 @@ from __future__ import annotations
 import secrets
 from pathlib import Path
 
-from flask import g, jsonify, request, url_for
+from quart import g, jsonify, request, url_for
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import (
@@ -131,7 +131,7 @@ def wildcard_domains():
 def create_site():
     """Queue a new site."""
     bench_root = ApiRequest.get_bench_root()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     fields = text_fields(data, "name")
@@ -190,7 +190,7 @@ def rename_site(name: str):
     bench_root = ApiRequest.get_bench_root()
     if not site_exists(bench_root, name):
         return site_not_found()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if not isinstance(data, dict):
         return malformed_body()
     fields = text_fields(data, "new_name")
@@ -229,7 +229,7 @@ def reinstall_site(name: str):
     bench_root = ApiRequest.get_bench_root()
     if not site_exists(bench_root, name):
         return site_not_found()
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     if data is None:
         data = {}
     elif not isinstance(data, dict):

@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import request
-
 from admin.backend.api.errors import ApiProblem
+from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_response, created_response, no_content_response
 from admin.backend.api.routes import API_ROOT_PREFIX, API_V1_PREFIX
 from admin.backend.app import create_app
@@ -15,6 +14,7 @@ from pilot.exceptions import (
     TaskNotFoundError,
     TaskNotRunningError,
 )
+from tests.admin.sync_client import run_async, run_in_request
 
 
 def test_api_prefixes_define_one_version_boundary() -> None:
@@ -26,23 +26,27 @@ def test_resource_response_helpers_define_creation_and_deletion_contracts(
     tmp_path: Path,
 ) -> None:
     app = create_app(tmp_path)
-    with app.test_request_context():
-        created = created_response({"id": "one"}, "/api/v1/resources/one")
-        accepted = accepted_response({"id": "task-one"}, "/api/v1/tasks/task-one")
-        deleted = no_content_response()
+    created, accepted, deleted = run_in_request(
+        app,
+        lambda: (
+            created_response({"id": "one"}, "/api/v1/resources/one"),
+            accepted_response({"id": "task-one"}, "/api/v1/tasks/task-one"),
+            no_content_response(),
+        ),
+    )
 
-    assert (created.status_code, created.headers["Location"], created.get_json()) == (
+    assert (created.status_code, created.headers["Location"], run_async(created.get_json())) == (
         201,
         "/api/v1/resources/one",
         {"id": "one"},
     )
-    assert (accepted.status_code, accepted.headers["Location"], accepted.get_json()) == (
+    assert (accepted.status_code, accepted.headers["Location"], run_async(accepted.get_json())) == (
         202,
         "/api/v1/tasks/task-one",
         {"id": "task-one"},
     )
     assert deleted.status_code == 204
-    assert deleted.get_data() == b""
+    assert run_async(deleted.get_data()) == b""
 
 
 def test_health_is_an_open_liveness_check(tmp_path: Path) -> None:
@@ -165,17 +169,15 @@ def test_unhandled_api_errors_are_json_without_internal_details(tmp_path: Path) 
 
 def test_payload_too_large_is_a_json_api_error(tmp_path: Path) -> None:
     app = create_app(tmp_path)
-    app.config["MAX_CONTENT_LENGTH"] = 8
+    app.config["MAX_FORM_MEMORY_SIZE"] = 8
 
     @app.post("/api/v1/test-upload")
     @allow_unauthenticated
     def test_upload():
-        return request.get_data()
+        return ApiRequest.read_form()[0]
 
     response = app.test_client().post(
-        "/api/v1/test-upload",
-        data=b'{"password":"too long"}',
-        content_type="application/json",
+        "/api/v1/test-upload", data={"password": "too long"}, content_type="multipart/form-data"
     )
 
     assert response.status_code == 413

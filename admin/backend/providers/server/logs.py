@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from pilot.internal.jsonl_log import JsonLines
+from pilot.internal.streams import Pause
 from pilot.managers.processes.sandbox import WORKLOAD_LOGS
 from pilot.managers.task.reader import HEARTBEAT_SECONDS
 
@@ -89,9 +90,10 @@ class LogProvider:
 
     def follow_file(
         self, filename: str, should_stop: Callable[[], bool] = lambda: False
-    ) -> Generator[str | None, None, None]:
+    ) -> Generator[str | Pause | None, None, None]:
         """Yield new lines as they're written, like `tail -f`, until `should_stop`. None is a
-        heartbeat, sent when the file stays quiet for HEARTBEAT_SECONDS."""
+        heartbeat, sent when the file stays quiet for HEARTBEAT_SECONDS, and a pause asks the
+        consumer to wait before the next read."""
         yielded = 0
         last_write = time.monotonic()
 
@@ -107,7 +109,7 @@ class LogProvider:
                     yield None
                     last_write = time.monotonic()
                 else:
-                    time.sleep(0.2)
+                    yield Pause(0.2)
 
     @staticmethod
     def has_recent_errors(handle: BinaryIO) -> bool:

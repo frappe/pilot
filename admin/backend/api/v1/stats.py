@@ -6,7 +6,7 @@ from datetime import UTC
 from pathlib import Path
 
 import psutil
-from flask import Blueprint, jsonify, request
+from quart import Blueprint, jsonify, request
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response

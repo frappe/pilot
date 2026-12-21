@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from flask import url_for
+from quart import url_for
 
 from admin.backend.api.responses import created_response, error_response
 from admin.backend.api.v1.benches.support import bench_resource, target_bench_dir
@@ -178,11 +178,7 @@ def _process_manager(bench: Bench):
 def _start_standalone_setup_wizard(new_dir: Path, name: str, new_port: int):
     """Start the setup wizard of a standalone bench."""
     root = Server().root
-    spawn_env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("WERKZEUG_") and not key.startswith("BENCH_ADMIN_")
-    }
+    spawn_env = {key: value for key, value in os.environ.items() if not key.startswith("BENCH_ADMIN_")}
     spawn_env["PYTHONPATH"] = str(root)
     try:
         subprocess.Popen(

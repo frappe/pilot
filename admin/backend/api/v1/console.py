@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from flask import Blueprint, jsonify, request
+from quart import Blueprint, jsonify
 
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
@@ -34,14 +34,14 @@ _completers_lock = threading.Lock()
 @console_bp.post("/completions")
 def get_python_completions():
     """Python completions from Jedi at a 1-based `line` and 0-based `column` of `code`. `controllers` maps doctypes to their controller class paths."""
-    cursor, response = _parse_cursor_request(request.get_json(silent=True))
+    cursor, response = _parse_cursor_request(ApiRequest.read_json())
     return response or jsonify(_get_completer().get_completions(*cursor))
 
 
 @console_bp.post("/docstring")
 def get_python_docstring():
     """Docstring of the completion called `name` at the same position a completions request used."""
-    data = request.get_json(silent=True)
+    data = ApiRequest.read_json()
     cursor, response = _parse_cursor_request(data)
     if response:
         return response

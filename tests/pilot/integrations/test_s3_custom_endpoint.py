@@ -1,8 +1,9 @@
 from unittest.mock import Mock
 
 import pytest
-from flask import Flask
+from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import ConfigPatcher, s3_provider_options, settings_bp
 from pilot.config import S3Config
 from pilot.config.bench import BenchConfig
@@ -184,7 +185,8 @@ def test_frappe_is_offered_only_on_a_central_bench_without_asking_central(monkey
 
 
 def frappe_regions_client():
-    app = Flask(__name__)
+    app = Quart(__name__)
+    install_body_reader(app)
     app.register_blueprint(settings_bp, url_prefix="/api/v1/settings")
     return app.test_client()
 
@@ -256,7 +258,9 @@ def test_a_tls_failure_while_checking_the_bucket_says_why(monkeypatch) -> None:
     base.load_boto3()
     from botocore.exceptions import SSLError
 
-    storage.client.head_bucket.side_effect = SSLError(endpoint_url=storage.endpoint_url, error="SSL validation failed")
+    storage.client.head_bucket.side_effect = SSLError(
+        endpoint_url=storage.endpoint_url, error="SSL validation failed"
+    )
 
     with pytest.raises(base.S3IntegrationError, match="SSL validation failed"):
         storage.create_bucket_if_not_present("bucket")

@@ -7,8 +7,9 @@ import smtplib
 from pathlib import Path
 from unittest.mock import patch
 
-from flask import Flask
+from quart import Quart
 
+from admin.backend.api.body import install_body_reader
 from admin.backend.api.v1.settings import ConfigPatcher, build_settings_response, settings_bp
 from pilot.config import BenchConfig
 from pilot.config.common import CommonConfig
@@ -34,7 +35,8 @@ def _client(bench_root: Path):
     bench_root.joinpath("bench.toml").write_text(
         BenchConfig.from_flat(bench_root.name, {"admin_password": "secret"}).dumps()
     )
-    app = Flask(__name__)
+    app = Quart(__name__)
+    install_body_reader(app)
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(settings_bp, url_prefix="/api/v1/settings")
     return app.test_client()
@@ -92,14 +94,14 @@ def test_settings_response_lists_webhooks_and_their_events_at_the_top_level() ->
     response = build_settings_response(_config())
 
     assert response["webhook_endpoints"] == []
-    assert response["webhook_events"] == [{"value": name, "label": label} for name, label in WEBHOOK_EVENTS.items()]
+    assert response["webhook_events"] == [
+        {"value": name, "label": label} for name, label in WEBHOOK_EVENTS.items()
+    ]
 
 
 def test_settings_response_never_returns_webhook_tokens() -> None:
     config = _config()
-    config.webhook_endpoints = [
-        WebhookEndpoint("https://alerts.example.com/pilot", "tok-123", ["site_down"])
-    ]
+    config.webhook_endpoints = [WebhookEndpoint("https://alerts.example.com/pilot", "tok-123", ["site_down"])]
 
     response = build_settings_response(config)
 
@@ -259,9 +261,7 @@ def test_patch_asks_for_the_password_again_when_the_server_changes(tmp_path: Pat
         )
 
     assert response.status_code == 422
-    assert not any(
-        call.args[0].mail.server == "smtp2.example.com" for call in check.call_args_list
-    )
+    assert not any(call.args[0].mail.server == "smtp2.example.com" for call in check.call_args_list)
     stored = MailConfig.read(sites)
     assert (stored.server, stored.password) == ("smtp.example.com", "secret")
 
