@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import ANY
 
@@ -240,3 +242,35 @@ def test_failed_critical_launch_stops_the_running_processes(tmp_path: Path, monk
 
     assert running.poll() is not None
     assert signal.getsignal(signal.SIGTERM) is sigterm
+
+
+def _leftover(manager: ProcessManager, name: str) -> subprocess.Popen:
+    process = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    (manager.bench.pids_path / f"{name}.pid").write_text(str(process.pid))
+    return process
+
+
+def test_processes_of_a_killed_runner_are_stopped(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    leftovers = [_leftover(manager, name) for name in ("web", "redis_cache")]
+    # The test is their parent, so they stay zombies until something waits for them.
+    for process in leftovers:
+        threading.Thread(target=process.wait, daemon=True).start()
+
+    assert manager.stop_orphans() is True
+
+    assert all(process.wait(timeout=5) == -signal.SIGTERM for process in leftovers)
+    assert not list(manager.bench.pids_path.glob("*.pid"))
+    assert manager.stop_orphans() is False
+
+
+def test_an_unrelated_process_that_reused_a_pid_is_left_alone(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    process = _leftover(manager, "web")
+    # The file is older than the process, so the runner cannot have spawned it.
+    os.utime(manager.bench.pids_path / "web.pid", (0, 0))
+
+    assert manager.stop_orphans() is False
+
+    assert process.poll() is None
+    process.kill()

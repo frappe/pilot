@@ -21,14 +21,37 @@ if TYPE_CHECKING:
     from pilot.core.bench import Bench
 
 
+def _is_alive(pid: int) -> bool:
+    """Whether a process with this pid exists."""
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def _live_pid(pid_file: Path) -> int | None:
     """The pid in the file while that process is alive."""
     try:
         pid = int(pid_file.read_text().strip())
-        os.kill(pid, 0)
     except (ValueError, OSError):
         return None
-    return pid
+    return pid if _is_alive(pid) else None
+
+
+def _spawned_pid(pid_file: Path) -> int | None:
+    """The live pid in the file, only when it is still the process the runner spawned: it
+    leads its own group and started when the file was written. A reused pid does neither."""
+    pid = _live_pid(pid_file)
+    if pid is None:
+        return None
+    result = subprocess.run(["ps", "-o", "pgid=,etimes=", "-p", str(pid)], capture_output=True, text=True)
+    fields = result.stdout.split()
+    if result.returncode or len(fields) != 2:
+        return None
+    group, elapsed = map(int, fields)
+    started = time.time() - elapsed
+    return pid if group == pid and abs(started - pid_file.stat().st_mtime) < 5 else None
 
 
 def _tcp_port_open(port: int, host: str = "127.0.0.1") -> bool:
@@ -181,6 +204,7 @@ class ProcessManager:
         if not self.is_configured():
             raise BenchError(f"Procfile not found at {self.procfile_path}. Run 'pilot init' first.")
         self.write_config()
+        self.stop_orphans()
         self.pid_file.write_text(str(os.getpid()))
         try:
             self._run_processes(self._process_definitions())
@@ -216,7 +240,40 @@ class ProcessManager:
 
     def is_running(self) -> bool:
         """Whether pilot start runs."""
-        return _live_pid(self.pid_file) is not None
+        return self.running_pid is not None
+
+    @property
+    def running_pid(self) -> int | None:
+        """The pid of pilot start while it runs."""
+        return _live_pid(self.pid_file)
+
+    @staticmethod
+    def is_process_alive(pid: int) -> bool:
+        """Whether a process with this pid exists."""
+        return _is_alive(pid)
+
+    def stop_orphans(self) -> bool:
+        """Stop processes a killed pilot start left behind, which still hold the bench's
+        ports. True when there were any."""
+        pid_files = [path for path in self.bench.pids_path.glob("*.pid") if path != self.pid_file]
+        orphans = {path.stem: pid for path in pid_files if (pid := _spawned_pid(path))}
+        self._stop_orphan_groups([pid for name, pid in orphans.items() if name not in self.datastores])
+        self._stop_orphan_groups([pid for name, pid in orphans.items() if name in self.datastores])
+        for name in orphans:
+            print(f"[{name}] stopped a leftover process of an earlier run", file=sys.stderr)
+            (self.bench.pids_path / f"{name}.pid").unlink(missing_ok=True)
+        return bool(orphans)
+
+    def _stop_orphan_groups(self, pids: list[int]) -> None:
+        """SIGTERM the process groups, then SIGKILL those that outlive the grace period."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(pid, sig)
+            deadline = time.monotonic() + self.stop_grace_seconds
+            while pids and time.monotonic() < deadline:
+                pids = [pid for pid in pids if _is_alive(pid)]
+                time.sleep(0.1)
 
     def stop_admin(self) -> None:
         """Do nothing; pilot start runs the Admin with the workload."""
