@@ -26,9 +26,4 @@ use_notify_for_database_units
 write_mariadb_log_files
 size_gunicorn_workers_by_cpu
 rotate_image_secrets
-<<<<<<< HEAD
-=======
-run_admin_as_pilot_daemon
-size_postgres_memory
 resize_mariadb_for_memory_share
->>>>>>> d1fd080 (fix(mariadb): Give MariaDB its full memory share on small hosts (#1096))
