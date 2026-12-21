@@ -46,24 +46,33 @@ def build_admin_frontend(
     with exclusive_file_lock(static / "build"):
         _build_frontend(_find_frontend(), static / "dashboard", "dashboard", on_progress, force=force)
         _build_frontend(_find_editor(), static / "editor", "editor", on_progress, force=force)
+        in_app_embed = _find_in_app_embed()
         _build_frontend(
-            _find_in_app_embed(),
+            in_app_embed,
             static / "in-app-embed" / "cloud-settings",
             "in-app-embed",
             on_progress,
             force=force,
+            extra_sources=[in_app_embed.parent / "cloud-sdk"],
         )
     on_progress("\nAdmin frontend up to date.")
 
 
 def _build_frontend(
-    frontend: Path, dist: Path, label: str, on_progress: Callable[[str], None], *, force: bool = False
+    frontend: Path,
+    dist: Path,
+    label: str,
+    on_progress: Callable[[str], None],
+    *,
+    force: bool = False,
+    extra_sources: list[Path] | None = None,
 ) -> None:
-    """Build a frontend unless it is built."""
+    """Build a frontend unless it is built. `extra_sources` adds directories, such as a shared
+    package another frontend doesn't use, that should also invalidate this one's build."""
     from pilot.internal.command import run_command
 
-    # The frontends share sources, such as cloud-sdk, so any change under admin/frontend rebuilds each.
-    if not force and _is_built(dist) and not _has_newer_source(frontend.parent, dist):
+    sources = [frontend, *(extra_sources or [])]
+    if not force and _is_built(dist) and not any(_has_newer_source(source, dist) for source in sources):
         on_progress(f"{label} frontend is up to date, skipping.")
         return
     on_progress(f"Building {label} frontend at {frontend}...")
@@ -95,6 +104,11 @@ def _is_built(dist: Path) -> bool:
     return is_app or is_embed
 
 
+# Written by build plugins (unplugin-auto-import, unplugin-vue-components) on every run with
+# deterministic content; their own mtime is a byproduct of the build, not a source change.
+_GENERATED_FILE_NAMES = {"auto-imports.d.ts", "components.d.ts"}
+
+
 def _has_newer_source(sources: Path, dist: Path) -> bool:
     """Whether a source file changed after the build in dist."""
     built_at = _built_at(dist)
@@ -102,7 +116,8 @@ def _has_newer_source(sources: Path, dist: Path) -> bool:
         subdirectories[:] = [
             name for name in subdirectories if name != "node_modules" and not name.startswith(".")
         ]
-        if any((Path(directory) / name).lstat().st_mtime > built_at for name in files):
+        candidates = [name for name in files if name not in _GENERATED_FILE_NAMES]
+        if any((Path(directory) / name).lstat().st_mtime > built_at for name in candidates):
             return True
     return False
 
