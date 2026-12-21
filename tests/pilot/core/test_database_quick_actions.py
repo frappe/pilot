@@ -103,7 +103,7 @@ def test_managed_mariadb_exposes_all_applicable_actions() -> None:
         "reason": "",
         "current": 50,
         "min": 10,
-        "max": 177,
+        "max": 50,
         "recommended": 50,
         "requires_restart": False,
     }
@@ -226,8 +226,8 @@ def test_sizing_actions_revalidate_ranges_and_call_manager() -> None:
     [
         ("require_innodb_buffer_pool_size", 183, "between 184 and 616"),
         ("require_innodb_buffer_pool_size", 617, "between 184 and 616"),
-        ("require_max_connections", 9, "between 10 and 177"),
-        ("require_max_connections", 178, "between 10 and 177"),
+        ("require_max_connections", 9, "between 10 and 50"),
+        ("require_max_connections", 51, "between 10 and 50"),
         ("require_max_connections", True, "whole number"),
     ],
 )

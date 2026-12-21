@@ -104,7 +104,7 @@ def test_small_vm_variable_limits_use_mariadb_ceiling_not_full_host() -> None:
     assert limits.innodb_buffer_pool_max_mb == 616
     assert limits.innodb_buffer_pool_recommended_mb == 372
     assert limits.max_connections_min == 10
-    assert limits.max_connections_max == 177
+    assert limits.max_connections_max == 50
     assert limits.max_connections_recommended == 50
 
 
@@ -115,7 +115,7 @@ def test_larger_vm_variable_limits_preserve_press_memory_guards() -> None:
     assert limits.innodb_buffer_pool_max_mb == 2704
     assert limits.innodb_buffer_pool_recommended_mb == 2517
     assert limits.max_connections_min == 10
-    assert limits.max_connections_max == 774
+    assert limits.max_connections_max == 203
     assert limits.max_connections_recommended == 50
 
 

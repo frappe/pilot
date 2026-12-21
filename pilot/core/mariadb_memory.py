@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 _MEMORY_PER_CONNECTION_MB = 5
-# One Frappe site has about 900 tables. Its table caches use about 220 MiB.
 _TABLE_CACHE_MB = 224
 _MIN_BUFFER_POOL_MB = 128
 _BUFFER_POOL_MAX_BLOCK_MB = 8
@@ -54,7 +53,7 @@ def calculate_mariadb_memory(total_memory_mb: int, memory_share: float = 0.5) ->
         key_buffer_mb = 8
     # Aria holds MariaDB's on-disk temporary tables; its default page cache is 128M.
     aria_pagecache_mb = key_buffer_mb
-    base_memory_mb = key_buffer_mb + aria_pagecache_mb + _TABLE_CACHE_MB + 32 + 16
+    base_memory_mb = _base_memory_mb(key_buffer_mb)
 
     # Pilot shares the VM with web, worker, and Redis processes. Keep the
     # startup floor, but never let it claim more than its share of a small host.
@@ -123,7 +122,8 @@ def calculate_mariadb_variable_limits(total_memory_mb: int, memory_share: float 
         max_connections_min=10,
         max_connections_max=max(
             sizing.max_connections,
-            sizing.memory_max_mb // _MEMORY_PER_CONNECTION_MB,
+            (sizing.memory_max_mb - sizing.innodb_buffer_pool_mb - _base_memory_mb(sizing.key_buffer_mb))
+            // _MEMORY_PER_CONNECTION_MB,
         ),
         max_connections_recommended=sizing.max_connections,
     )
@@ -141,6 +141,12 @@ def _innodb_log_file_size(total_memory_mb: int) -> int:
     if ram_gb > 2:
         return 128
     return 48
+
+
+def _base_memory_mb(key_buffer_mb: int) -> int:
+    """The memory outside the buffer pool and the connections, in MB."""
+    # One Frappe site has about 900 tables, and its table caches use about 220 MiB.
+    return 2 * key_buffer_mb + _TABLE_CACHE_MB + 32 + 16
 
 
 def _round_up(value: int, block: int) -> int:

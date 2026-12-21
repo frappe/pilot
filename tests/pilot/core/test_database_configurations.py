@@ -187,7 +187,7 @@ def test_snapshot_exposes_generic_and_guarded_action_variables_as_editable() -> 
         "value_type": "integer",
         "unit": "",
         "min": 10,
-        "max": 177,
+        "max": 50,
         "step": 1,
         "recommended": 50,
         "dynamic_max": None,
