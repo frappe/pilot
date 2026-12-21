@@ -9,7 +9,7 @@ from pilot.commands import Arg, BenchMode, Command
 @dataclass(kw_only=True)
 class DevLogsCommand(Command):
     name: ClassVar[str] = "logs"
-    help: ClassVar[str] = "Print the end of the log of the last 'pilot dev up'."
+    help: ClassVar[str] = "Print the end of the log of the last 'pilot dev start'."
     group: ClassVar[str] = "dev"
     bench_mode: ClassVar[BenchMode] = BenchMode.NONE
 

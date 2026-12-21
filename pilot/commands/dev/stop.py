@@ -7,8 +7,8 @@ from pilot.commands import BenchMode, Command
 
 
 @dataclass(kw_only=True)
-class DevDownCommand(Command):
-    name: ClassVar[str] = "down"
+class DevStopCommand(Command):
+    name: ClassVar[str] = "stop"
     help: ClassVar[str] = (
         "Stop the app's bench, however it was started, and processes a killed run left behind."
     )

@@ -5,7 +5,8 @@ Develop a Frappe app the way most repositories work: clone it, set it up, start 
 ```sh
 git clone https://github.com/frappe/gameplan && cd gameplan
 pilot dev setup     # bench, Frappe, site, app installed. Safe to run again.
-pilot dev start     # foreground dev server. Ctrl-C stops everything.
+pilot dev start     # dev server in the background. Returns once the site answers.
+pilot dev stop
 ```
 
 The repository stays your own checkout. Pilot creates a bench for it in the benches directory and links the repository into that bench's `apps/`:
@@ -46,22 +47,18 @@ The repository's real path is outside the bench, so tools that look for the benc
 
 The site is served at `http://dev-<folder>.localhost:<port>`. Browsers resolve every `*.localhost` name to this machine, and each checkout gets its own name, so logins in two checkouts do not overwrite each other's cookies.
 
-`pilot dev start` exits with an error when a process the bench needs stops, for example Redis on a port that is taken. When the command itself is killed, the next start stops the processes it left behind.
+`pilot dev start` runs the bench in the background, returns once the site answers, and writes the output to `logs/dev.log` in the bench. Each start begins a new log. `--foreground` stays attached and prints the output until Ctrl-C.
 
-## Scripts and agents
-
-`pilot dev start` never returns, so scripts and coding agents should run the bench in the background:
+A start fails with the end of the log when a process the bench needs stops, for example Redis on a port that is taken. When the runner is killed, the next start or stop also stops the processes it left behind.
 
 ```sh
-pilot dev up                      # returns once the site answers, or fails with the end of the log
 pilot dev info --json             # URL, paths, ports and health
 pilot dev logs -n 50 --grep Error
 pilot dev exec -- python x.py     # the bench's Python and environment, in the current directory
 pilot frappe --site SITE run-tests --module my_app.tests.test_x
-pilot dev down
 ```
 
-`info --json` reports the port realtime really uses. In lite mode that is the web port, not `socketio_port` from `bench.toml`. `pilot dev up` does not run the asset watcher: pass `--watch` when you change Desk bundles, or run `pilot build`. Each `pilot dev up` starts a new `logs/dev.log` in the bench.
+`info --json` reports the port realtime really uses. In lite mode that is the web port, not `socketio_port` from `bench.toml`. Pass `--no-watch` to save the asset watcher's memory when you do not change Desk bundles.
 
 ## Worktrees
 

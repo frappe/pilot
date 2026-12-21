@@ -370,7 +370,7 @@ class Workspace:
     def drop(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Delete the bench and its site. The repository is left untouched."""
         if self.is_running:
-            raise BenchError(f"Bench '{self.bench.config.name}' is running. Run: pilot dev down")
+            raise BenchError(f"Bench '{self.bench.config.name}' is running. Run: pilot dev stop")
         if self.site.exists:
             self.site.drop(on_progress, no_backup=True)
         self.bench.drop(on_progress)

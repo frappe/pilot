@@ -29,6 +29,4 @@ class DevSetupCommand(Command):
         from pilot.core.workspace import Workspace
 
         Workspace.current().setup(self.database, self.frappe_branch, on_progress=self.report)
-        self.report(
-            "\nReady. Start the dev server with: pilot dev start (or in the background: pilot dev up)"
-        )
+        self.report("\nReady. Start the dev server with: pilot dev start")

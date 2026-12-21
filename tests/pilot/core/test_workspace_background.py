@@ -11,10 +11,13 @@ import pytest
 
 from pilot.commands.dev.exec import DevExecCommand
 from pilot.commands.dev.info import DevInfoCommand
+from pilot.commands.dev.start import DevStartCommand
 from pilot.core.bench import Bench
 from pilot.core.workspace import Workspace
 from pilot.core.workspace.background import BackgroundRunner
 from pilot.exceptions import BenchError
+from pilot.internal.cli.command import command_from_args
+from pilot.internal.cli.registry import build_parser
 from tests.pilot.core.test_workspace import benches, make_linked_bench, make_repo
 
 __all__ = ["benches"]
@@ -128,3 +131,15 @@ def test_a_start_without_watch_leaves_the_setting_in_bench_toml(workspace: Works
 
     assert started == [watch]
     assert Workspace(workspace.root).bench.config.watch_apps_js is True
+
+
+def test_the_background_process_runs_in_the_foreground(workspace: Workspace) -> None:
+    """Without the flag, every start would spawn another start."""
+    with patch.object(subprocess, "Popen") as popen:
+        workspace.background.spawn(watch=False)
+
+    arguments = popen.call_args.args[0][2:]
+    command = command_from_args(DevStartCommand, build_parser("dev").parse_args(arguments), None)
+    assert isinstance(command, DevStartCommand)
+    assert command.foreground is True
+    assert command.watch is False

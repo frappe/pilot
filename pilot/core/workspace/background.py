@@ -23,7 +23,7 @@ ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class BackgroundRunner:
-    """Runs `pilot dev start` detached from the terminal, for scripts and agents."""
+    """Runs the bench detached from the terminal."""
 
     stop_timeout_seconds = 30
     failure_log_lines = 30
@@ -57,7 +57,7 @@ class BackgroundRunner:
         except OSError:
             return False
 
-    def start(self, timeout: int, on_progress: "Callable[[str], None]", watch: bool = False) -> None:
+    def start(self, timeout: int, on_progress: "Callable[[str], None]", watch: bool = True) -> None:
         """Start the bench and return once it is healthy. A start that fails or takes too long is stopped."""
         if self.process_manager.is_running():
             on_progress(
@@ -76,7 +76,7 @@ class BackgroundRunner:
             raise
 
     def spawn(self, watch: bool) -> subprocess.Popen:
-        """Run `pilot dev start` in its own session, so it outlives this command."""
+        """Run the foreground start in its own session, so it outlives this command."""
         from pilot.core.server import Server
 
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +87,7 @@ class BackgroundRunner:
                     str(Server().root / "bin" / "pilot"),
                     "dev",
                     "start",
+                    "--foreground",
                     "--watch" if watch else "--no-watch",
                 ],
                 cwd=self.workspace.root,
