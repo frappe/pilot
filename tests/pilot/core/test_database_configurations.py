@@ -199,10 +199,10 @@ def test_snapshot_exposes_generic_and_guarded_action_variables_as_editable() -> 
         "value": 128,
         "value_type": "integer",
         "unit": "MB",
-        "min": 128,
-        "max": 352,
+        "min": 184,
+        "max": 616,
         "step": 1,
-        "recommended": 128,
+        "recommended": 372,
         "dynamic_max": 352,
         "requires_restart": False,
     }
