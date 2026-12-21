@@ -46,6 +46,23 @@ The repository's real path is outside the bench, so tools that look for the benc
 
 The site is served at `http://dev-<folder>.localhost:<port>`. Browsers resolve every `*.localhost` name to this machine, and each checkout gets its own name, so logins in two checkouts do not overwrite each other's cookies.
 
+`pilot dev start` exits with an error when a process the bench needs stops, for example Redis on a port that is taken. When the command itself is killed, the next start stops the processes it left behind.
+
+## Scripts and agents
+
+`pilot dev start` never returns, so scripts and coding agents should run the bench in the background:
+
+```sh
+pilot dev up                      # returns once the site answers, or fails with the end of the log
+pilot dev info --json             # URL, paths, ports and health
+pilot dev logs -n 50 --grep Error
+pilot dev exec -- python x.py     # the bench's Python and environment, in the current directory
+pilot frappe --site SITE run-tests --module my_app.tests.test_x
+pilot dev down
+```
+
+`info --json` reports the port realtime really uses. In lite mode that is the web port, not `socketio_port` from `bench.toml`. Each `pilot dev up` starts a new `logs/dev.log` in the bench.
+
 ## Worktrees
 
 Each checkout gets its own bench, named after its folder. A second checkout of the same app in a folder with the same name gets `dev-gameplan-2`.

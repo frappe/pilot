@@ -25,6 +25,11 @@ def test_strip_bench_flag_long_form() -> None:
     assert remaining == ["start"]
 
 
+def test_strip_bench_flag_leaves_the_arguments_after_a_separator() -> None:
+    args = ["-b", "my-bench", "dev", "exec", "--", "pytest", "-b", "x"]
+    assert dispatch.strip_bench_flag(args) == ("my-bench", ["dev", "exec", "--", "pytest", "-b", "x"])
+
+
 def test_strip_bench_flag_short_form() -> None:
     bench_name, remaining = dispatch.strip_bench_flag(["-b", "my-bench", "start"])
     assert bench_name == "my-bench"
