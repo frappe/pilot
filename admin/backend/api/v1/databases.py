@@ -14,7 +14,7 @@ from pilot.core.database.configurations import (
     DatabaseConfigurationChange,
     DatabaseConfigurations,
 )
-from pilot.core.database.quick_actions import DatabaseQuickActions
+from pilot.core.database.host import DatabaseHost
 from pilot.exceptions import DatabaseError, TaskConflictError
 from pilot.tasks.restart_database import RestartDatabaseTask
 from pilot.tasks.set_innodb_buffer_pool_size import SetInnoDBBufferPoolSizeTask
@@ -26,9 +26,9 @@ from pilot.tasks.set_performance_schema import SetPerformanceSchemaTask
 database_bp = Blueprint("database", __name__)
 
 
-def _quick_actions() -> DatabaseQuickActions:
-    """The database quick actions."""
-    return DatabaseQuickActions(ApiRequest.get_bench().config)
+def _database_host() -> DatabaseHost:
+    """The host that runs the bench's database server."""
+    return ApiRequest.get_bench().database_host
 
 
 def _configurations() -> DatabaseConfigurations:
@@ -174,7 +174,7 @@ def get_diagnostics():
 def get_quick_actions():
     """Show the quick actions."""
     try:
-        return jsonify(_quick_actions().capabilities())
+        return jsonify(_database_host().get_quick_actions())
     except DatabaseError as exc:
         return error_response("quick_actions_unavailable", str(exc), 422)
     except Exception:
@@ -239,7 +239,7 @@ def set_database_configuration(variable: str):
 def restart_database():
     """Queue a database restart."""
     try:
-        _quick_actions().require_restart()
+        _database_host().check_restart()
         bench = ApiRequest.get_bench()
         return ApiRequest.queue_task(RestartDatabaseTask, bench)
     except (DatabaseError, TaskConflictError) as exc:
@@ -259,8 +259,7 @@ def set_performance_schema():
         return error_response("invalid_enabled", "enabled must be a boolean.", 422)
 
     try:
-        actions = _quick_actions()
-        capability = actions.require_performance_schema()
+        capability = _database_host().check_performance_schema()
         if capability["enabled"] is enabled:
             state = "enabled" if enabled else "disabled"
             return error_response(
@@ -295,8 +294,7 @@ def set_innodb_buffer_pool_size():
         return error_response("invalid_size_mb", "size_mb must be a whole number.", 422)
 
     try:
-        actions = _quick_actions()
-        capability = actions.require_innodb_buffer_pool_size(size_mb)
+        capability = _database_host().check_innodb_buffer_pool_size(size_mb)
         if capability["current_mb"] == size_mb:
             return error_response(
                 "database_action_unchanged",
@@ -330,8 +328,7 @@ def set_max_connections():
         )
 
     try:
-        actions = _quick_actions()
-        capability = actions.require_max_connections(max_connections)
+        capability = _database_host().check_max_connections(max_connections)
         if capability["current"] == max_connections:
             return error_response(
                 "database_action_unchanged",
@@ -365,8 +362,7 @@ def set_memory_share():
         return error_response("invalid_memory_share", "memory_share must be a number.", 422)
 
     try:
-        actions = _quick_actions()
-        actions.require_memory_share(memory_share)
+        _database_host().check_memory_share(memory_share)
         bench = ApiRequest.get_bench()
         return ApiRequest.queue_task(
             SetMariaDBMemoryShareTask,

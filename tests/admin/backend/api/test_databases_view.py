@@ -104,9 +104,9 @@ def test_database_quick_actions_returns_capability_payload(tmp_path: Path) -> No
             "manage_binlogs": {"available": True, "reason": ""},
         },
     }
-    actions = Mock()
-    actions.capabilities.return_value = payload
-    with patch("admin.backend.api.v1.databases._quick_actions", return_value=actions):
+    host = Mock()
+    host.get_quick_actions.return_value = payload
+    with patch("admin.backend.api.v1.databases._database_host", return_value=host):
         response = client.get("/api/v1/database/quick-actions")
 
     assert response.status_code == 200
@@ -342,9 +342,9 @@ def test_database_configuration_policy_error_is_conflict(tmp_path: Path) -> None
 
 def test_restart_database_queues_guarded_non_cancellable_task(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
+    host = Mock()
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch("admin.backend.api.v1.databases.RestartDatabaseTask.queue", return_value="task-1") as queue,
         patch(
             "admin.backend.api.requests.accepted_task_response",
@@ -358,7 +358,7 @@ def test_restart_database_queues_guarded_non_cancellable_task(tmp_path: Path) ->
 
     assert response.status_code == 202
     assert response.get_json() == {"task_id": "task-1"}
-    actions.require_restart.assert_called_once()
+    host.check_restart.assert_called_once()
     assert queue.call_args.kwargs == {
         "idempotency_key": "restart-once",
     }
@@ -366,10 +366,10 @@ def test_restart_database_queues_guarded_non_cancellable_task(tmp_path: Path) ->
 
 def test_restart_database_returns_capability_reason(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
-    actions.require_restart.side_effect = DatabaseError("Pilot cannot restart an external MariaDB server.")
+    host = Mock()
+    host.check_restart.side_effect = DatabaseError("Pilot cannot restart an external MariaDB server.")
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch("admin.backend.api.v1.databases.RestartDatabaseTask.queue") as queue,
     ):
         response = client.post("/api/v1/database/quick-actions/restart")
@@ -393,10 +393,10 @@ def test_performance_schema_rejects_non_boolean(
 
 def test_performance_schema_queues_guarded_task(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
-    actions.require_performance_schema.return_value = {"enabled": False}
+    host = Mock()
+    host.check_performance_schema.return_value = {"enabled": False}
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch(
             "admin.backend.api.v1.databases.SetPerformanceSchemaTask.queue",
             return_value="task-2",
@@ -413,7 +413,7 @@ def test_performance_schema_queues_guarded_task(tmp_path: Path) -> None:
         )
 
     assert response.status_code == 202
-    actions.require_performance_schema.assert_called_once()
+    host.check_performance_schema.assert_called_once()
     assert queue.call_args.kwargs == {
         "state": "enabled",
         "idempotency_key": "performance-on",
@@ -462,10 +462,10 @@ def test_sizing_actions_reject_non_integer_payloads(
 
 def test_innodb_buffer_pool_size_queues_guarded_task(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
-    actions.require_innodb_buffer_pool_size.return_value = {"current_mb": 128}
+    host = Mock()
+    host.check_innodb_buffer_pool_size.return_value = {"current_mb": 128}
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch(
             "admin.backend.api.v1.databases.SetInnoDBBufferPoolSizeTask.queue",
             return_value="task-3",
@@ -482,7 +482,7 @@ def test_innodb_buffer_pool_size_queues_guarded_task(tmp_path: Path) -> None:
         )
 
     assert response.status_code == 202
-    actions.require_innodb_buffer_pool_size.assert_called_once_with(256)
+    host.check_innodb_buffer_pool_size.assert_called_once_with(256)
     assert queue.call_args.kwargs == {
         "size_mb": 256,
         "idempotency_key": "pool-256",
@@ -491,10 +491,10 @@ def test_innodb_buffer_pool_size_queues_guarded_task(tmp_path: Path) -> None:
 
 def test_max_connections_queues_guarded_task(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
-    actions.require_max_connections.return_value = {"current": 50}
+    host = Mock()
+    host.check_max_connections.return_value = {"current": 50}
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch(
             "admin.backend.api.v1.databases.SetMaxDatabaseConnectionsTask.queue",
             return_value="task-4",
@@ -511,7 +511,7 @@ def test_max_connections_queues_guarded_task(tmp_path: Path) -> None:
         )
 
     assert response.status_code == 202
-    actions.require_max_connections.assert_called_once_with(40)
+    host.check_max_connections.assert_called_once_with(40)
     assert queue.call_args.kwargs == {
         "max_connections": 40,
         "idempotency_key": "connections-40",
@@ -519,26 +519,26 @@ def test_max_connections_queues_guarded_task(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "payload", "require_method", "capability", "queue_target"),
+    ("path", "payload", "check_method", "capability", "queue_target"),
     [
         (
             "/api/v1/database/quick-actions/performance-schema",
             {"enabled": True},
-            "require_performance_schema",
+            "check_performance_schema",
             {"enabled": True},
             "admin.backend.api.v1.databases.SetPerformanceSchemaTask.queue",
         ),
         (
             "/api/v1/database/quick-actions/innodb-buffer-pool-size",
             {"size_mb": 128},
-            "require_innodb_buffer_pool_size",
+            "check_innodb_buffer_pool_size",
             {"current_mb": 128},
             "admin.backend.api.v1.databases.SetInnoDBBufferPoolSizeTask.queue",
         ),
         (
             "/api/v1/database/quick-actions/max-connections",
             {"max_connections": 50},
-            "require_max_connections",
+            "check_max_connections",
             {"current": 50},
             "admin.backend.api.v1.databases.SetMaxDatabaseConnectionsTask.queue",
         ),
@@ -548,16 +548,16 @@ def test_unchanged_database_actions_do_not_queue_tasks(
     tmp_path: Path,
     path: str,
     payload: dict,
-    require_method: str,
+    check_method: str,
     capability: dict,
     queue_target: str,
 ) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
-    getattr(actions, require_method).return_value = capability
+    host = Mock()
+    getattr(host, check_method).return_value = capability
 
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch(queue_target) as queue,
     ):
         response = client.post(path, json=payload)
@@ -573,14 +573,14 @@ def test_unchanged_database_actions_do_not_queue_tasks(
         (
             "/api/v1/database/quick-actions/innodb-buffer-pool-size",
             {"size_mb": 500},
-            "require_innodb_buffer_pool_size",
+            "check_innodb_buffer_pool_size",
             "size_mb must be between 128 and 352 MB.",
             "invalid_size_mb",
         ),
         (
             "/api/v1/database/quick-actions/max-connections",
             {"max_connections": 100},
-            "require_max_connections",
+            "check_max_connections",
             "max_connections must be between 10 and 50.",
             "invalid_max_connections",
         ),
@@ -595,9 +595,9 @@ def test_sizing_actions_return_range_errors_as_unprocessable(
     error_code: str,
 ) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
-    getattr(actions, method).side_effect = ValueError(message)
-    with patch("admin.backend.api.v1.databases._quick_actions", return_value=actions):
+    host = Mock()
+    getattr(host, method).side_effect = ValueError(message)
+    with patch("admin.backend.api.v1.databases._database_host", return_value=host):
         response = client.post(path, json=payload)
 
     assert response.status_code == 422
@@ -629,14 +629,14 @@ def test_database_settings_queue_without_bench_management(
         tmp_path / "benches" / "current",
         allow_bench_management=False,
     )
-    actions = Mock()
-    actions.require_performance_schema.return_value = {"enabled": False}
-    actions.require_innodb_buffer_pool_size.return_value = {"current_mb": 128}
-    actions.require_max_connections.return_value = {"current": 50}
+    host = Mock()
+    host.check_performance_schema.return_value = {"enabled": False}
+    host.check_innodb_buffer_pool_size.return_value = {"current_mb": 128}
+    host.check_max_connections.return_value = {"current": 50}
     configurations = Mock()
     configurations.prepare_change.return_value = {"changed": True}
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch("admin.backend.api.v1.databases._configurations", return_value=configurations),
         patch(f"admin.backend.api.v1.databases.{queue_target}", return_value="task-1") as queue,
         patch(
@@ -948,9 +948,9 @@ def test_a_performance_section_maps_unsupported_engine_to_422(tmp_path: Path) ->
 
 def test_memory_share_queues_guarded_task(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    actions = Mock()
+    host = Mock()
     with (
-        patch("admin.backend.api.v1.databases._quick_actions", return_value=actions),
+        patch("admin.backend.api.v1.databases._database_host", return_value=host),
         patch(
             "admin.backend.api.v1.databases.SetMariaDBMemoryShareTask.queue", return_value="task-5"
         ) as queue,
@@ -959,7 +959,7 @@ def test_memory_share_queues_guarded_task(tmp_path: Path) -> None:
         response = client.post("/api/v1/database/quick-actions/memory-share", json={"memory_share": 0.6})
 
     assert response.status_code == 202
-    actions.require_memory_share.assert_called_once_with(0.6)
+    host.check_memory_share.assert_called_once_with(0.6)
     assert queue.call_args.kwargs["memory_share"] == 0.6
 
 
