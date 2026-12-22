@@ -422,11 +422,13 @@ class Bench:
         """Restart bench in case we are running in production"""
         self.restart_processes()
 
-    def start(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
-        """Start the bench processes."""
+    def start(
+        self, on_progress: Callable[[str], None] = lambda message: None, replace: bool = True
+    ) -> None:
+        """Start the bench processes. In development, `replace` stops a runner that is already there."""
         from pilot.core.bench.runtime import BenchRuntime
 
-        BenchRuntime(self).start(on_progress)
+        BenchRuntime(self).start(on_progress, replace)
 
     def stop(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Stop the bench processes."""

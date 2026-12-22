@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
 
+from pilot.exceptions import BenchError
 from pilot.managers.processes.definitions import ProcessDefinition
 from pilot.managers.processes.local import ProcessManager
+from pilot.managers.processes.spawned import parse_elapsed_time, stop_groups
 from tests.pilot.managers.test_managers_extra import make_bench
 
 
@@ -274,3 +279,141 @@ def test_an_unrelated_process_that_reused_a_pid_is_left_alone(tmp_path: Path, mo
 
     assert process.poll() is None
     process.kill()
+
+
+def test_a_reused_runner_pid_is_neither_running_nor_stopped(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    process = _leftover(manager, "bench")
+    os.utime(manager.pid_file, (0, 0))
+
+    assert manager.is_running() is False
+    with pytest.raises(BenchError, match="not running"):
+        manager.stop()
+
+    assert process.poll() is None
+    process.kill()
+
+
+@pytest.mark.parametrize("pid", ["0", "-1", "", "x"])
+def test_an_invalid_runner_pid_is_not_running(tmp_path: Path, monkeypatch, pid: str) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    manager.pid_file.write_text(pid)
+
+    assert manager.is_running() is False
+
+
+def test_a_second_runner_leaves_the_first_ones_processes_alone(tmp_path: Path, monkeypatch) -> None:
+    first = _manager(tmp_path, monkeypatch)
+    second = ProcessManager(first.bench)
+    second.claim_timeout_seconds = 0
+    monkeypatch.setattr(second, "is_configured", lambda: True)
+
+    with first._claim(0):
+        first.pid_file.write_text(str(os.getpid()))
+        web = _leftover(first, "web")
+        with pytest.raises(BenchError, match="already running"):
+            second.start()
+        assert second.stop_orphans() is False
+        assert second.is_running() is True
+
+    assert web.poll() is None
+    web.kill()
+
+
+def _listen(port: int, *arguments: str) -> subprocess.Popen:
+    script = f"""
+import socket, time
+server = socket.create_server(("127.0.0.1", {port}))
+print("ready", flush=True)
+time.sleep(60)
+"""
+    process = subprocess.Popen([sys.executable, "-c", script, *arguments], stdout=subprocess.PIPE)
+    assert process.stdout is not None
+    assert process.stdout.readline()
+    return process
+
+
+def _free_port() -> int:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return server.getsockname()[1]
+
+
+@pytest.mark.skipif(shutil.which("ss") is None, reason="needs ss")
+def test_stop_without_a_runner_only_stops_its_own_wizard(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    config = manager.bench.config
+    config.http_port, config.admin.port = _free_port(), _free_port()
+    web = _listen(config.http_port)
+    other = _listen(config.admin.port, "admin.backend.run_server", "--bench-root", "/elsewhere", "--port")
+
+    with pytest.raises(BenchError, match="not running"):
+        manager.stop()
+    assert web.poll() is None
+    assert other.poll() is None
+    web.kill()
+    other.kill()
+    other.wait()
+
+    root = str(manager.bench.path)
+    wizard = _listen(config.admin.port, "admin.backend.run_server", "--bench-root", root, "--port")
+    manager.stop()
+    assert wizard.wait(timeout=5) == -signal.SIGTERM
+
+
+def test_a_group_member_that_outlives_its_leader_is_killed() -> None:
+    script = "(trap '' TERM; echo ready; while :; do sleep 0.1; done) & wait"
+    leader = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE, start_new_session=True)
+    assert leader.stdout is not None
+    leader.stdout.readline()
+
+    stop_groups([leader.pid], 0.5, reap=leader.poll)
+
+    assert leader.returncode == -signal.SIGTERM
+    # An orphan that was killed stays in the group until init reaps it.
+    deadline = time.monotonic() + 5
+    with pytest.raises(ProcessLookupError):
+        while time.monotonic() < deadline:
+            os.killpg(leader.pid, 0)
+            time.sleep(0.05)
+
+
+def test_a_stop_while_processes_start_is_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    spawn = manager._spawn
+
+    def spawn_and_stop(definition: ProcessDefinition) -> None:
+        spawn(definition)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(manager, "_spawn", spawn_and_stop)
+    sleeping = [
+        ProcessDefinition(name=name, argv=["sleep", "30"], log_file=Path("/dev/null"))
+        for name in ("web", "x")
+    ]
+
+    manager._run_processes(sleeping)
+
+    assert list(manager._procs) == ["web"]
+    assert manager._procs["web"].returncode == -signal.SIGTERM
+
+
+def test_a_stop_while_exits_are_checked_is_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    reap = manager._reap_exited
+
+    def stop_and_reap(is_critical: dict[str, bool]) -> str | None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        return reap(is_critical)
+
+    monkeypatch.setattr(manager, "_reap_exited", stop_and_reap)
+
+    manager._run_processes([ProcessDefinition(name="web", argv=["sleep", "30"], log_file=Path("/dev/null"))])
+
+    assert manager._procs["web"].returncode == -signal.SIGTERM
+
+
+@pytest.mark.parametrize(
+    ("value", "seconds"), [("00:07", 7), ("02:03", 123), ("01:02:03", 3723), ("2-01:02:03", 176523)]
+)
+def test_elapsed_time_of_ps_is_read(value: str, seconds: int) -> None:
+    assert parse_elapsed_time(value) == seconds

@@ -287,3 +287,11 @@ def test_every_command_group_is_discovered() -> None:
     names = {(command.group, command.name) for command in registry._discover()}
 
     assert ("remove", "production") in names
+
+
+def test_the_elapsed_time_stays_out_of_the_output(capsys: pytest.CaptureFixture) -> None:
+    dispatch.report_elapsed(3)
+
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Done in 3s" in output.err

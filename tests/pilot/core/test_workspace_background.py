@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import PropertyMock, patch
 
@@ -13,6 +18,7 @@ from pilot.commands.dev.exec import DevExecCommand
 from pilot.commands.dev.info import DevInfoCommand
 from pilot.commands.dev.start import DevStartCommand
 from pilot.core.bench import Bench
+from pilot.core.site import Site
 from pilot.core.workspace import Workspace
 from pilot.core.workspace.background import BackgroundRunner
 from pilot.exceptions import BenchError
@@ -71,12 +77,174 @@ def test_a_background_start_that_never_answers_is_stopped(workspace: Workspace) 
 
 def test_a_leftover_process_answering_the_ping_does_not_count_as_started(workspace: Workspace) -> None:
     runner = workspace.background
+    process = spawn_script(runner, "import time; time.sleep(60)")
 
     with (
         patch.object(BackgroundRunner, "is_healthy", new_callable=PropertyMock, return_value=True),
         pytest.raises(BenchError, match="did not answer"),
     ):
-        runner.wait_until_healthy(None, 1)
+        runner.wait_until_healthy(process, 1)
+
+    process.kill()
+
+
+def spawn_runner(workspace: Workspace) -> subprocess.Popen:
+    """A process that holds the bench as the development runner does."""
+    script = """
+import fcntl, os, pathlib, sys, time
+pids = pathlib.Path(sys.argv[1])
+lock = (pids / "bench.lock").open("a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+(pids / "bench.pid").write_text(str(os.getpid()))
+print("ready", flush=True)
+time.sleep(60)
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(workspace.bench.pids_path)], stdout=subprocess.PIPE
+    )
+    assert process.stdout is not None
+    process.stdout.readline()
+    return process
+
+
+@pytest.fixture
+def pids(workspace: Workspace) -> Path:
+    workspace.bench.pids_path.mkdir(parents=True, exist_ok=True)
+    return workspace.bench.pids_path
+
+
+def test_overlapping_starts_run_one_bench(workspace: Workspace, pids: Path) -> None:
+    spawned: list[subprocess.Popen] = []
+
+    def spawn(runner: BackgroundRunner, watch: bool) -> subprocess.Popen:
+        time.sleep(0.5)
+        spawned.append(spawn_runner(workspace))
+        return spawned[-1]
+
+    with (
+        patch.object(BackgroundRunner, "spawn", autospec=True, side_effect=spawn),
+        patch.object(BackgroundRunner, "is_healthy", new_callable=PropertyMock, return_value=True),
+    ):
+        starts = [
+            threading.Thread(
+                target=Workspace(workspace.root).background.start, args=(10, lambda message: None)
+            )
+            for _ in range(2)
+        ]
+        for start in starts:
+            start.start()
+        for start in starts:
+            start.join()
+
+    assert len(spawned) == 1
+    assert spawned[0].poll() is None
+    spawned[0].kill()
+
+
+def test_stop_returns_once_the_runner_is_gone(workspace: Workspace, pids: Path) -> None:
+    process = spawn_runner(workspace)
+
+    assert workspace.background.stop() is True
+
+    assert process.wait(timeout=5) == -signal.SIGTERM
+    assert workspace.is_running is False
+    assert workspace.background.stop() is False
+
+
+def test_waiting_for_a_running_bench_ends_when_it_dies(workspace: Workspace, pids: Path) -> None:
+    process = spawn_runner(workspace)
+    threading.Timer(1, process.kill).start()
+    started = time.monotonic()
+
+    with (
+        patch.object(BackgroundRunner, "is_healthy", new_callable=PropertyMock, return_value=False),
+        pytest.raises(BenchError, match="stopped while starting"),
+    ):
+        workspace.background.start(30, lambda message: None)
+
+    assert time.monotonic() - started < 10
+    process.wait()
+
+
+def test_a_failed_start_that_ignores_sigterm_is_killed(
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
+    runner = workspace.background
+    process = spawn_script(
+        runner, "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    )
+    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    (pids / "web.pid").write_text(str(leftover.pid))
+    threading.Thread(target=leftover.wait, daemon=True).start()
+
+    with (
+        patch.object(BackgroundRunner, "spawn", return_value=process),
+        pytest.raises(BenchError, match="did not answer within 2 seconds"),
+    ):
+        runner.start(2, lambda message: None)
+
+    assert process.returncode == -signal.SIGKILL
+    assert leftover.wait(timeout=5) == -signal.SIGTERM
+
+
+def test_drop_stops_what_a_killed_runner_left_behind(workspace: Workspace, pids: Path) -> None:
+    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    (pids / "web.pid").write_text(str(leftover.pid))
+    threading.Thread(target=leftover.wait, daemon=True).start()
+
+    with patch.object(Site, "drop"), patch.object(Bench, "drop"):
+        workspace.drop()
+
+    assert leftover.wait(timeout=5) == -signal.SIGTERM
+
+
+@pytest.fixture
+def web_server(workspace: Workspace) -> Iterator[HTTPServer]:
+    """Answers on the bench's web port, which lite mode also uses for realtime."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(self.server.answer)  # type: ignore[attr-defined]
+
+        def log_message(self, *arguments: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.answer = b'{"message": "pong"}'  # type: ignore[attr-defined]
+    workspace.bench.config.http_port = server.server_port
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with patch.object(Bench, "realtime_port", new_callable=PropertyMock, return_value=server.server_port):
+        yield server
+    server.shutdown()
+    server.server_close()
+
+
+def test_only_the_ping_of_a_frappe_site_is_healthy(
+    workspace: Workspace, web_server: HTTPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    assert workspace.background.is_healthy is True
+
+    web_server.answer = b"<h1>Another server</h1>"  # type: ignore[attr-defined]
+    assert workspace.background.is_healthy is False
+
+
+def test_a_bench_with_a_dead_critical_process_is_not_healthy(
+    workspace: Workspace, web_server: HTTPServer, pids: Path
+) -> None:
+    # Not waited for, so it stays a zombie, as it does until the runner polls it.
+    redis = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    (pids / "redis_cache.pid").write_text(str(redis.pid))
+    assert workspace.background.is_healthy is True
+
+    redis.kill()
+    os.waitid(os.P_PID, redis.pid, os.WEXITED | os.WNOWAIT)
+
+    assert workspace.background.is_healthy is False
+    redis.wait()
 
 
 def test_log_lines_are_filtered_and_uncolored(workspace: Workspace) -> None:
@@ -125,7 +293,7 @@ def test_a_start_without_watch_leaves_the_setting_in_bench_toml(workspace: Works
         Bench,
         "start",
         autospec=True,
-        side_effect=lambda bench, *_: started.append(bench.config.watch_apps_js),
+        side_effect=lambda bench, *_, **__: started.append(bench.config.watch_apps_js),
     ):
         workspace.start(watch=watch)
 

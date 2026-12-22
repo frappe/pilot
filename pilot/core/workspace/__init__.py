@@ -312,7 +312,7 @@ class Workspace:
         bench.config.watch_apps_js = bench.config.watch_apps_js and watch
         on_progress(f"\n  Site   {self.site_url}")
         on_progress(f"  Login  Administrator / {ADMIN_PASSWORD}\n")
-        bench.start(on_progress)
+        bench.start(on_progress, replace=False)
 
     def ensure_ready(self) -> None:
         """Raise when setup has not finished."""
@@ -371,6 +371,7 @@ class Workspace:
         """Delete the bench and its site. The repository is left untouched."""
         if self.is_running:
             raise BenchError(f"Bench '{self.bench.config.name}' is running. Run: pilot dev stop")
+        self.background.process_manager.stop_orphans()
         if self.site.exists:
             self.site.drop(on_progress, no_backup=True)
         self.bench.drop(on_progress)

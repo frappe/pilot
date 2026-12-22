@@ -33,8 +33,8 @@ Bench commands with `--bench NAME` can run from outside the bench directory. `Be
 Run these inside a cloned app repository. See [App Development](development.md).
 
 - `pilot dev setup`: create a bench for the app and a site with the app installed. Safe to run again. See [Setup](development.md#setup) for the options, their defaults, and what a re-run does.
-- `pilot dev start`: start the bench in the background, with the app's own `dev` script if `package.json` has one, and return once the site answers. It fails with the end of the log when the bench does not come up within `--timeout` seconds (default 120). `--foreground` stays attached until Ctrl-C. `--no-watch` leaves out the asset watcher. It runs the same processes as `pilot start`, after checking that setup finished.
-- `pilot dev stop`: stop the bench, however it was started, and wait until it is gone. It also stops processes left behind by a killed run.
+- `pilot dev start`: start the bench in the background, with the app's own `dev` script if `package.json` has one, and return once the site answers. It fails with the end of the log when the bench does not come up within `--timeout` seconds (default 120). `--foreground` stays attached until Ctrl-C. `--no-watch` leaves out the asset watcher. It runs the same processes as `pilot start`, after checking that setup finished. A second start waits for the first one and starts nothing; `pilot start` replaces a running bench instead.
+- `pilot dev stop`: stop the bench, however it was started, and wait until it is gone. It also stops processes left behind by a killed run. `pilot stop` does the same for any development bench. Neither touches another program on the bench's ports.
 - `pilot dev logs`: print the end of the log of the last background start. `-n` sets the number of lines and `--grep` filters them.
 - `pilot dev exec -- COMMAND`: run a program in the current directory with the bench's Python first on `PATH`, and exit with its code.
 - `pilot dev info`: show the bench, site URL, database, Frappe branch, and whether it runs. `--json` adds the paths, the ports in use, and whether the site answers.
