@@ -3,7 +3,7 @@ import urllib.error
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import psutil
 import pytest
@@ -11,10 +11,14 @@ import pytest
 from pilot.config import BenchConfig, MariaDBConfig, RedisConfig, WorkerConfig
 from pilot.config.webhook import WebhookEndpoint
 from pilot.core.bench import Bench
+from pilot.core.database.engines import MariaDB
 from pilot.core.notification.notifier import Notifier
 from pilot.core.notification.webhooks import WEBHOOK_TIMEOUT_SECONDS, WebhookDelivery, send_webhook
 from pilot.core.server.monitoring import Monitor, MonitorConfigurator
 from pilot.core.server.monitoring_proc import CPU_STAT_FIELDS
+from pilot.exceptions import DatabaseConnectError
+
+ENGINE = "pilot.core.database.host.handlers.make_database"
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +104,47 @@ def test_collect_system_metrics_includes_storage(tmp_path: Path) -> None:
     assert "storage" in entry
     assert "disk" in entry["storage"]
     assert entry["storage"]["disk"]["percent"] == 40.0
+
+
+def test_collect_database_metrics_samples_the_database_host(tmp_path: Path) -> None:
+    db_log_file = tmp_path / "db-stats.log"
+    monitor = _make_monitor(_make_bench(tmp_path / "my-bench"))
+    _fake_proc_reads(monitor)
+    engine = Mock(spec=MariaDB)
+    engine.get_global_status.return_value = {"Com_select": "12", "Threads_connected": "3", "Uptime": "99"}
+    engine.get_global_variables.return_value = {"innodb_buffer_pool_size": "134217728", "port": "3306"}
+
+    with (
+        patch(ENGINE, return_value=engine),
+        patch.object(type(monitor), "db_log_path", new_callable=PropertyMock, return_value=db_log_file),
+    ):
+        record = monitor.collect_database_metrics()
+
+    assert record == json.loads(db_log_file.read_text().splitlines()[-1])
+    assert {key: record[key] for key in ("Com_select", "Com_insert", "Threads_connected")} == {
+        "Com_select": 12,
+        "Com_insert": 0,
+        "Threads_connected": 3,
+    }
+    assert record["innodb_buffer_pool_size"] == 134217728
+    assert record["max_connections"] == 0
+    assert record["total_ram_bytes"] == 8192 * 1024**2
+    assert "Uptime" not in record
+
+
+def test_collect_database_metrics_skips_a_database_it_cannot_reach(tmp_path: Path) -> None:
+    db_log_file = tmp_path / "db-stats.log"
+    monitor = _make_monitor(_make_bench(tmp_path / "my-bench"))
+    engine = Mock(spec=MariaDB)
+    engine.get_global_status.side_effect = DatabaseConnectError("Could not connect to MariaDB")
+
+    with (
+        patch(ENGINE, return_value=engine),
+        patch.object(type(monitor), "db_log_path", new_callable=PropertyMock, return_value=db_log_file),
+    ):
+        assert monitor.collect_database_metrics() is None
+
+    assert not db_log_file.exists()
 
 
 def test_disk_usage_returns_expected_fields(tmp_path: Path) -> None:

@@ -23,6 +23,7 @@ from pilot.core.database.base import (
     UnusedIndex,
 )
 from pilot.core.database.deadlocks import Deadlock, DeadlockReport, DeadlockTransaction
+from pilot.core.database.engines import MariaDB
 from pilot.core.database.host import DatabaseHost, actions
 from pilot.core.database.slow_log import SlowQuery, SlowQueryReport
 from pilot.core.peer.action import Action
@@ -197,6 +198,23 @@ def test_diagnostics_survive_the_json_round_trip(engine: Mock) -> None:
         binlog=BinlogStatus(enabled=True, file_count=2, size_bytes=4096),
         performance_schema_enabled=True,
     )
+
+
+def test_metrics_survive_the_json_round_trip(make_database: Mock) -> None:
+    engine = make_database.return_value = Mock(spec=MariaDB)
+    engine.get_global_status.return_value = {"Threads_connected": "3", "Questions": "120"}
+    engine.get_global_variables.return_value = {"innodb_buffer_pool_size": "134217728", "port": "3306"}
+
+    assert make_host().get_metrics() == actions.DatabaseMetrics(
+        status={"Threads_connected": "3", "Questions": "120"},
+        innodb_buffer_pool_size="134217728",
+        max_connections=None,
+    )
+
+
+def test_only_mariadb_reports_metrics(engine: Mock) -> None:
+    with pytest.raises(NotImplementedError):
+        make_host().get_metrics()
 
 
 SECTION_ROWS = [

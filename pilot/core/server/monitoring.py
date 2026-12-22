@@ -258,21 +258,14 @@ class Monitor:
         if self.bench.config.db_type != "mariadb":
             return None
         try:
-            from pilot.core.database import make_database
-            from pilot.core.database.engines import MariaDB
-
-            database = make_database(self.bench.config)
-            if not isinstance(database, MariaDB):
-                return None
-            status = database.get_global_status()
-            variables = database.get_global_variables()
+            metrics = self.bench.database_host.get_metrics()
         except Exception:
             return None
         record: dict[str, typing.Any] = {"time": datetime.now(UTC).isoformat()}
         for key in self.db_status_keys:
-            record[key] = _to_int(status.get(key))
-        for key in ("innodb_buffer_pool_size", "max_connections"):
-            record[key] = _to_int(variables.get(key))
+            record[key] = _to_int(metrics.status.get(key))
+        record["innodb_buffer_pool_size"] = _to_int(metrics.innodb_buffer_pool_size)
+        record["max_connections"] = _to_int(metrics.max_connections)
         record["total_ram_bytes"] = self._memory_usage().get("total_bytes")
         self._append(self.db_log_path, record)
         return record

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from pilot.core.database import make_database
 from pilot.core.database.configurations import DatabaseConfigurationChange, DatabaseConfigurations
+from pilot.core.database.engines import MariaDB
 from pilot.core.database.host import actions
 from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.core.peer.action import ActionRegistry, NoRequest, ProgressReporter
@@ -70,6 +71,7 @@ class DatabaseActionHandlers:
         registry.register(actions.GET_STORAGE_COMPONENTS, self.get_storage_components)
         registry.register(actions.GET_SCHEMA_SIZES, self.get_schema_sizes)
         registry.register(actions.GET_DATA_DIRECTORY, self.get_data_directory)
+        registry.register(actions.GET_METRICS, self.get_metrics)
         return registry
 
     def get_status(self, request: NoRequest) -> actions.DatabaseStatus:
@@ -201,6 +203,18 @@ class DatabaseActionHandlers:
 
     def get_data_directory(self, request: NoRequest) -> str | None:
         return make_database(self.config).get_data_directory()
+
+    def get_metrics(self, request: NoRequest) -> actions.DatabaseMetrics:
+        database = make_database(self.config)
+        if not isinstance(database, MariaDB):
+            raise NotImplementedError("Only MariaDB reports these metrics.")
+        status = database.get_global_status()
+        variables = database.get_global_variables()
+        return actions.DatabaseMetrics(
+            status=status,
+            innodb_buffer_pool_size=variables.get("innodb_buffer_pool_size"),
+            max_connections=variables.get("max_connections"),
+        )
 
 
 def get_if_supported(read: Callable[[], Value]) -> Value | None:

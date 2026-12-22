@@ -57,6 +57,15 @@ class DatabaseDiagnostics:
     performance_schema_enabled: bool
 
 
+@dataclass
+class DatabaseMetrics:
+    """The MariaDB global status, and the global variables the monitor samples."""
+
+    status: dict[str, str]
+    innodb_buffer_pool_size: str | None
+    max_connections: str | None
+
+
 @dataclass(frozen=True)
 class DatabaseScope:
     """One database, or the whole server when it is None."""
@@ -205,4 +214,7 @@ GET_SCHEMA_SIZES = Action[NoRequest, dict[str, int]](
 )
 GET_DATA_DIRECTORY = Action[NoRequest, str | None](
     name="database.get_data_directory", request=NoRequest, response=str | None
+)
+GET_METRICS = Action[NoRequest, DatabaseMetrics](
+    name="database.get_metrics", request=NoRequest, response=DatabaseMetrics
 )

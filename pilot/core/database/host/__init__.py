@@ -178,3 +178,7 @@ class DatabaseHost:
     def get_data_directory(self) -> str | None:
         """The server's data directory, or None when the server is not on this host."""
         return self.peer.call(actions.GET_DATA_DIRECTORY, NoRequest())
+
+    def get_metrics(self) -> actions.DatabaseMetrics:
+        """The MariaDB global status and the global variables the monitor samples."""
+        return self.peer.call(actions.GET_METRICS, NoRequest())
