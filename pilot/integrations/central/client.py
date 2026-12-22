@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -113,7 +114,13 @@ class CentralClient:
         """Disconnect GitHub."""
         self.forward("central.api.integrations.github.disconnect", "POST", {})
 
-    def forward(self, method_path: str, http_method: str, data: dict[str, Any] | None = None) -> Any:
+    def forward(
+        self,
+        method_path: str,
+        http_method: str,
+        data: dict[str, Any] | None = None,
+        query: dict[str, str] | None = None,
+    ) -> Any:
         """Call a Central pilot-API method, returning its result with the
         ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable."""
         endpoint, token = self._credentials()
@@ -129,6 +136,8 @@ class CentralClient:
             body = json.dumps(data).encode()
 
         url = f"{endpoint}/api/method/{method_path}"
+        if query:
+            url = f"{url}?{urllib.parse.urlencode(query)}"
         request = urllib.request.Request(url, data=body, method=http_method, headers=headers)
         try:
             payload = self._send(request, endpoint)
