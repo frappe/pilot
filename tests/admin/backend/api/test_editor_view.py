@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from pilot.config import BenchConfig
 
@@ -104,6 +107,31 @@ def test_absolute_path_is_rejected(tmp_path: Path) -> None:
         )
         assert response.status_code == 400, path
         assert response.get_json()["error"]["code"] == "invalid_path"
+
+
+@pytest.mark.parametrize(("number", "status"), [(errno.EILSEQ, 400), (errno.EIO, 500)])
+def test_only_a_name_the_file_system_refuses_is_the_clients_error(
+    tmp_path: Path, monkeypatch, number: int, status: int
+) -> None:
+    client = _client(_bench(tmp_path))
+    client.application.config["TESTING"] = False
+
+    def refuse(*_: object, **__: object) -> None:
+        raise OSError(number, "refused")
+
+    for method in ("write_bytes", "mkdir", "rename"):
+        monkeypatch.setattr(Path, method, refuse)
+    query = {"app": "widgets"}
+    responses = [
+        client.put("/api/v1/editor/file", query_string={**query, "path": "a.txt"}, json={"content": "x"}),
+        client.post("/api/v1/editor/create", query_string=query, json={"path": "a.txt", "type": "file"}),
+        client.post("/api/v1/editor/create", query_string=query, json={"path": "a", "type": "dir"}),
+        client.post("/api/v1/editor/rename", query_string=query, json={"from": "hello.py", "to": "a.py"}),
+    ]
+
+    assert [response.status_code for response in responses] == [status] * 4
+    if status == 400:
+        assert {response.get_json()["error"]["code"] for response in responses} == {"invalid_name"}
 
 
 def test_write_routes_reject_escaping_paths(tmp_path: Path) -> None:
