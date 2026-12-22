@@ -725,7 +725,7 @@ def test_revoke_session_is_audited_with_request_context(tmp_path: Path) -> None:
     assert revoked[0]["jti"] == target_jti  # the token acted on
     assert revoked[0]["actor_jti"] == actor_jti  # who did it (their session)
     assert revoked[0]["ip"]
-    # actor is the user.email claim; local admin tokens carry none.
+    # actor is the user claim's email; local admin tokens carry none.
     assert revoked[0]["actor"] is None
 
 
