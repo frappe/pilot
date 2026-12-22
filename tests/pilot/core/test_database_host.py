@@ -217,6 +217,17 @@ def test_only_mariadb_reports_metrics(engine: Mock) -> None:
         make_host().get_metrics()
 
 
+def test_slow_log_status_survives_the_json_round_trip(make_database: Mock) -> None:
+    make_database.return_value = Mock(spec=MariaDB, **{"is_slow_log_enabled.return_value": True})
+
+    assert make_host().is_slow_log_enabled is True
+
+
+def test_only_mariadb_writes_a_slow_log(engine: Mock) -> None:
+    assert make_host().is_slow_log_enabled is False
+    engine.is_slow_log_enabled.assert_not_called()
+
+
 SECTION_ROWS = [
     pytest.param(
         Kind.TIME_CONSUMING_QUERIES,

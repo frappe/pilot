@@ -66,6 +66,11 @@ class DatabaseMetrics:
     max_connections: str | None
 
 
+@dataclass
+class SlowLogStatus:
+    is_enabled: bool
+
+
 @dataclass(frozen=True)
 class DatabaseScope:
     """One database, or the whole server when it is None."""
@@ -217,4 +222,7 @@ GET_DATA_DIRECTORY = Action[NoRequest, str | None](
 )
 GET_METRICS = Action[NoRequest, DatabaseMetrics](
     name="database.get_metrics", request=NoRequest, response=DatabaseMetrics
+)
+GET_SLOW_LOG_STATUS = Action[NoRequest, SlowLogStatus](
+    name="database.get_slow_log_status", request=NoRequest, response=SlowLogStatus
 )

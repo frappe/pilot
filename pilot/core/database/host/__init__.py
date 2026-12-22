@@ -46,6 +46,11 @@ class DatabaseHost:
         """Whether the database server is reachable."""
         return self.peer.call(actions.GET_STATUS, NoRequest()).is_ready
 
+    @property
+    def is_slow_log_enabled(self) -> bool:
+        """Whether MariaDB writes the slow query log."""
+        return self.peer.call(actions.GET_SLOW_LOG_STATUS, NoRequest()).is_enabled
+
     def restart(self) -> None:
         """Restart the database server and wait until it is healthy."""
         self.peer.call(actions.RESTART, NoRequest())

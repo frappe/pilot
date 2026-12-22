@@ -72,6 +72,7 @@ class DatabaseActionHandlers:
         registry.register(actions.GET_SCHEMA_SIZES, self.get_schema_sizes)
         registry.register(actions.GET_DATA_DIRECTORY, self.get_data_directory)
         registry.register(actions.GET_METRICS, self.get_metrics)
+        registry.register(actions.GET_SLOW_LOG_STATUS, self.get_slow_log_status)
         return registry
 
     def get_status(self, request: NoRequest) -> actions.DatabaseStatus:
@@ -214,6 +215,12 @@ class DatabaseActionHandlers:
             status=status,
             innodb_buffer_pool_size=variables.get("innodb_buffer_pool_size"),
             max_connections=variables.get("max_connections"),
+        )
+
+    def get_slow_log_status(self, request: NoRequest) -> actions.SlowLogStatus:
+        database = make_database(self.config)
+        return actions.SlowLogStatus(
+            is_enabled=isinstance(database, MariaDB) and database.is_slow_log_enabled()
         )
 
 
