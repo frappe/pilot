@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pilot.core.bench.site_templates import SiteTemplates
     from pilot.core.bench.storage import BenchStorage
     from pilot.core.database import Database
+    from pilot.core.database.host import DatabaseHost
     from pilot.core.notification import NotificationStore
     from pilot.core.notification.notifier import Notifier
     from pilot.core.site import Site
@@ -99,6 +100,13 @@ class Bench:
 
             self._db = make_database(self.config)
         return self._db
+
+    @property
+    def database_host(self) -> "DatabaseHost":
+        """The host that runs this bench's database server."""
+        from pilot.core.database.host import DatabaseHost
+
+        return DatabaseHost.for_config(self.config)
 
     def clone(self, name: str, on_progress=print, *, branch="default", app_branches=None) -> "Bench":
         """Clone this bench under a new name."""
