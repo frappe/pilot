@@ -294,11 +294,31 @@ class TaskProcess:
     def _stop_interrupted_processes(self, record: TaskProcessRecord) -> ProcessOwnership:
         """Kill what is left of an interrupted task; UNKNOWN when some processes may survive."""
         ownership = self._inspector.inspect(record.identity, record.argv)
-        if ownership == ProcessOwnership.OWNED:
-            outcome = self._signal(record, signal.SIGKILL)
-            if outcome == ProcessOwnership.UNKNOWN or self._inspector.owned_pids(record.identity):
-                return ProcessOwnership.UNKNOWN
-        return ownership
+        if ownership != ProcessOwnership.OWNED:
+            return ownership
+        is_killed = self._kill_group(record.identity) and not self._inspector.owned_pids(record.identity)
+        return ProcessOwnership.OWNED if is_killed else ProcessOwnership.UNKNOWN
+
+    def _kill_group(self, identity: ProcessIdentity) -> bool:
+        """Kill the wrapper, then the rest of its group; False when a process could not be checked or killed.
+        A wrapper that outlives its command records a failed command and runs its callback. Every check comes
+        before the first kill, so a failed one cannot leave the command running without its wrapper."""
+        pids = sorted(self._inspector.owned_pids(identity), key=lambda pid: pid != identity.pid)
+        descriptors = {pid: self._open_pid_descriptor(pid) for pid in pids}
+        try:
+            ownerships = {pid: self._inspector.inspect_pid(identity, pid) for pid in pids}
+            if ProcessOwnership.UNKNOWN in ownerships.values():
+                return False
+            for pid in pids:
+                if ownerships[pid] == ProcessOwnership.OWNED:
+                    self._send_signal(pid, descriptors[pid], signal.SIGKILL)
+            return True
+        except PermissionError:
+            return False
+        finally:
+            for descriptor in descriptors.values():
+                if descriptor is not None:
+                    os.close(descriptor)
 
     def _wait_for_exit(self, record: TaskProcessRecord, grace_seconds: float) -> None:
         """Wait for the group to exit within the grace period, then kill it."""
@@ -410,8 +430,15 @@ class TaskProcess:
         """Signal one pid only if it still belongs to the identity; prefer a pidfd to avoid pid reuse."""
         pid_descriptor = self._open_pid_descriptor(pid)
         try:
-            if not self._inspector.has_pid(identity, pid):
-                return False
+            return self._inspector.has_pid(identity, pid) and self._send_signal(pid, pid_descriptor, signum)
+        finally:
+            if pid_descriptor is not None:
+                os.close(pid_descriptor)
+
+    @staticmethod
+    def _send_signal(pid: int, pid_descriptor: int | None, signum: signal.Signals) -> bool:
+        """Signal a process, by its pidfd when there is one; False when it is gone."""
+        try:
             if pid_descriptor is not None and hasattr(signal, "pidfd_send_signal"):
                 signal.pidfd_send_signal(pid_descriptor, signum)
             else:
@@ -419,9 +446,6 @@ class TaskProcess:
             return True
         except ProcessLookupError:
             return False
-        finally:
-            if pid_descriptor is not None:
-                os.close(pid_descriptor)
 
     @staticmethod
     def _open_pid_descriptor(pid: int) -> int | None:

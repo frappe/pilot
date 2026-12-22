@@ -14,7 +14,7 @@ import pytest
 from pilot.internal.atomic_file import exclusive_file_lock
 from pilot.internal.tasks.models import TaskStatus
 from pilot.internal.tasks.process import TaskProcess
-from pilot.internal.tasks.process_identity import ProcessInspector, TaskProcessRecord
+from pilot.internal.tasks.process_identity import ProcessInspector, ProcessOwnership, TaskProcessRecord
 from pilot.internal.tasks.store import TaskStore
 from pilot.internal.tasks.worker import TaskWorker
 from pilot.managers.task.reader import TaskReader
@@ -111,6 +111,71 @@ def test_timeout_stops_detached_children_runs_cleanup_and_unblocks_queue(tmp_pat
             with contextlib.suppress(ProcessLookupError):
                 os.kill(int(child_pid.read_text()), 9)
     assert not worker.is_alive()
+
+
+@pytest.fixture
+def overdue_task(tmp_path):
+    """A process manager and a task past its time limit, with a live wrapper and command."""
+    store, manager = TaskStore(tmp_path), TaskProcess(tmp_path)
+    task_id = "20261026-000001-111111"
+    ready = tmp_path / "ready"
+    script = f"import time; from pathlib import Path; Path({str(ready)!r}).touch(); time.sleep(60)"
+    store.create_queued(
+        {
+            "task_id": task_id,
+            "command": "build",
+            "args": {},
+            "command_argv": [sys.executable, "-c", script],
+            "bench_root": str(tmp_path),
+            "timeout_seconds": 0,
+        }
+    )
+    store.transition(task_id, TaskStatus.QUEUED, TaskStatus.RUNNING)
+    process = manager.start(task_id)
+    identity = manager.read(task_id).identity
+    try:
+        wait_until(ready.exists)
+        yield manager, store, task_id, identity
+    finally:
+        for pid in ProcessInspector().owned_pids(identity):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+
+def test_timeout_is_recorded_when_the_wrapper_has_time_to_react(overdue_task, monkeypatch):
+    manager, store, task_id, _ = overdue_task
+    send_signal = manager._send_signal
+
+    def send_slowly(*args):
+        sent = send_signal(*args)
+        time.sleep(0.5)
+        return sent
+
+    monkeypatch.setattr(manager, "_send_signal", send_slowly)
+
+    manager.enforce_timeout(task_id)
+
+    assert store.read_metadata(task_id)["failure"] == {"code": "task_timeout"}
+
+
+def test_timeout_kills_nothing_when_one_process_cannot_be_checked(overdue_task, monkeypatch):
+    manager, store, task_id, identity = overdue_task
+    owned = ProcessInspector().owned_pids(identity)
+    inspect_pid = manager._inspector.inspect_pid
+    monkeypatch.setattr(
+        manager._inspector,
+        "inspect_pid",
+        lambda identity, pid: (
+            inspect_pid(identity, pid) if pid == identity.pid else ProcessOwnership.UNKNOWN
+        ),
+    )
+
+    manager.enforce_timeout(task_id)
+
+    assert len(owned) == 2
+    assert ProcessInspector().owned_pids(identity) == owned
+    assert store.read_status(task_id) == TaskStatus.RUNNING
 
 
 def test_submission_records_the_task_specific_limit(tmp_path, monkeypatch):

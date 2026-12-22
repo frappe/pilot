@@ -46,8 +46,8 @@ UNKNOWN_GRACE_SECONDS = 60.0
 class TaskQueueMachine(RuleBasedStateMachine):
     """Drives the real task store, queue, process control and wrapper steps against pilot/internal/tasks/spec/TaskQueue.tla."""
 
-    @initialize(shared=st.booleans())
-    def start(self, shared: bool) -> None:
+    @initialize(shared=st.booleans(), has_live_command=st.booleans())
+    def start(self, shared: bool, has_live_command: bool = False) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
         self.store = TaskStore(self.root)
@@ -75,6 +75,16 @@ class TaskQueueMachine(RuleBasedStateMachine):
         self.stops = 0
         self.drains = 0
         self.blinds = 0
+        if has_live_command:
+            self.run_first_command()
+
+    def run_first_command(self) -> None:
+        """Random steps seldom get as far as a live command, so half the runs start with one."""
+        self.create_queued(TASKS[0])
+        while self.worker_step != "waiting":
+            self.status_moves_forward()
+            self.step_worker()
+        self.wrapper_reads_status(TASKS[0])
 
     def teardown(self) -> None:
         if not hasattr(self, "directory"):
@@ -166,12 +176,28 @@ class TaskQueueMachine(RuleBasedStateMachine):
         self.worker.interrupt(self.current)
         self.worker_step = "reconcile"
 
-    @precondition(lambda self: self.worker_step == "waiting")
-    @rule()
-    def enforce_timeout(self) -> None:
-        self.store.update_metadata(self.current, {"timeout_seconds": 0})
-        self.worker._deadlines.pop(self.current, None)
-        self.worker.enforce_timeout(self.current)
+    @precondition(lambda self: self.worker_step in {"waiting", "reconcile"} and self.recorded_running_task)
+    @rule(wrapper_reacts=st.booleans())
+    def enforce_timeout(self, wrapper_reacts: bool) -> None:
+        """The time limit ends; a wrapper that sees its command die may finalize the task at once."""
+        task = self.recorded_running_task
+        ends_now = not self.host.blind and self.host.groups[task].is_alive
+        self.store.update_metadata(task, {"timeout_seconds": 0})
+        self.worker._deadlines.pop(task, None)
+        self.host.on_command_kill = (lambda: self.finalize_task(task)) if wrapper_reacts else None
+        self.worker.enforce_timeout(task)
+        self.host.on_command_kill = None
+        if ends_now:
+            failure = self.store.read_metadata(task)["failure"]
+            assert failure == {"code": "task_timeout"}, "TimeoutEndsTheTask"
+
+    @property
+    def recorded_running_task(self) -> str | None:
+        """The running task with a process record, also one that an earlier worker started."""
+        for task in TASKS:
+            if self.status(task) == TaskStatus.RUNNING and self.store.read_process(task) is not None:
+                return task
+        return None
 
     @precondition(lambda self: self.worker_crashes < MAX_CRASHES)
     @rule()

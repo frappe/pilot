@@ -413,6 +413,16 @@ class ProcessInspector:
         except (FileNotFoundError, ProcessLookupError, PermissionError, OSError, ValueError):
             return False
 
+    def inspect_pid(self, identity: ProcessIdentity, pid: int) -> ProcessOwnership:
+        """Whether one process carries this identity's launch id; UNKNOWN when it cannot be read."""
+        snapshot, is_unreadable = self._process_snapshot(pid)
+        if snapshot is None or snapshot.state == "Z":
+            return ProcessOwnership.UNKNOWN if is_unreadable else ProcessOwnership.DEAD
+        has_launch_id, is_unreadable = self._snapshot_launch_id(pid, snapshot, identity)
+        if has_launch_id:
+            return ProcessOwnership.OWNED
+        return ProcessOwnership.UNKNOWN if is_unreadable else ProcessOwnership.STALE
+
     def is_leader_dead(self, identity: ProcessIdentity) -> bool:
         """Whether the group leader has exited or become a zombie."""
         try:

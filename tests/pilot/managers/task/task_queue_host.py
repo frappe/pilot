@@ -114,14 +114,14 @@ class FakeHost:
         self.groups: dict[str, Group] = {}
         self.blind = False
         self.on_term = None
+        self.on_command_kill = None
         self.callback_runs: dict[str, list[str]] = {}
 
     def make_process(self, root: Path) -> TaskProcess:
         process = TaskProcess(root)
         process._inspector = self
-        process._signal_owned_pid = lambda identity, pid, signum: self.send_signal(
-            identity.launch_id, pid, signum
-        )
+        process._open_pid_descriptor = lambda pid: None
+        process._send_signal = lambda pid, descriptor, signum: self.send_signal(pid, signum)
         return process
 
     def spawn(self, task: str) -> None:
@@ -137,12 +137,14 @@ class FakeHost:
             if group.ready == "pending":
                 group.ready = "closed"
 
-    def send_signal(self, task: str, pid: int, signum: int) -> bool:
-        group = self.groups[task]
-        if pid not in group.live_pids:
+    def send_signal(self, pid: int, signum: int) -> bool:
+        group = next((group for group in self.groups.values() if pid in group.live_pids), None)
+        if group is None:
             return False
         if pid == group.command_pid:
             group.command = "fail"
+            if signum == signal.SIGKILL and self.on_command_kill:
+                self.on_command_kill()
         elif pid == group.wrapper_pid and signum == signal.SIGTERM:
             group.cancel_requested = True
             if self.on_term:
@@ -176,6 +178,11 @@ class FakeHost:
 
     def has_pid(self, identity: ProcessIdentity, pid: int) -> bool:
         return pid in self.owned_pids(identity)
+
+    def inspect_pid(self, identity: ProcessIdentity, pid: int) -> ProcessOwnership:
+        if self.blind:
+            return ProcessOwnership.UNKNOWN
+        return ProcessOwnership.OWNED if self.has_pid(identity, pid) else ProcessOwnership.DEAD
 
     def get_pid_matching(self, needles: list[str], hint: int | None) -> int | None:
         if self.blind:
