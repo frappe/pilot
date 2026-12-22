@@ -21,7 +21,7 @@ def test_database_mutation_tasks_cannot_be_cancelled_while_running() -> None:
 
 
 def test_restart_task_revalidates_and_runs_quick_action(tmp_path: Path) -> None:
-    bench = Mock(database_host=DatabaseHost.for_config(Mock()))
+    bench = Mock(database_host=DatabaseHost.for_config(Mock(), tmp_path))
     actions = Mock()
     task = RestartDatabaseTask(bench=bench, bench_root=tmp_path)
 

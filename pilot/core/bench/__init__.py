@@ -106,7 +106,7 @@ class Bench:
         """The host that runs this bench's database server."""
         from pilot.core.database.host import DatabaseHost
 
-        return DatabaseHost.for_config(self.config)
+        return DatabaseHost.for_config(self.config, self.path.parent)
 
     def clone(self, name: str, on_progress=print, *, branch="default", app_branches=None) -> "Bench":
         """Clone this bench under a new name."""
