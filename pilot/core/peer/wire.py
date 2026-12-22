@@ -206,9 +206,15 @@ def _has_fields_of(dataclass_type: Any, payload: Any) -> bool:
 
 def _decode_dataclass(dataclass_type: Any, payload: dict) -> Any:
     """Fields the type does not know are dropped, so an older reader accepts a newer response."""
+    hints = get_response_hints(dataclass_type)
+    return dataclass_type(**{name: decode(hints[name], payload[name]) for name in hints if name in payload})
+
+
+@cache
+def get_response_hints(dataclass_type: Any) -> dict[str, Any]:
+    """The type of each field of a response dataclass."""
     hints = get_type_hints(dataclass_type)
-    names = [field.name for field in dataclasses.fields(dataclass_type) if field.name in payload]
-    return dataclass_type(**{name: decode(hints[name], payload[name]) for name in names})
+    return {field.name: hints[field.name] for field in dataclasses.fields(dataclass_type)}
 
 
 def _decode_scalar(annotation: Any, payload: Any) -> Any:
