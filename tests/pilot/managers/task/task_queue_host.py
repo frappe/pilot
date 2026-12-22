@@ -179,10 +179,10 @@ class FakeHost:
     def has_pid(self, identity: ProcessIdentity, pid: int) -> bool:
         return pid in self.owned_pids(identity)
 
-    def inspect_pid(self, identity: ProcessIdentity, pid: int) -> ProcessOwnership:
+    def inspect_members(self, identity: ProcessIdentity) -> dict[int, ProcessOwnership]:
         if self.blind:
-            return ProcessOwnership.UNKNOWN
-        return ProcessOwnership.OWNED if self.has_pid(identity, pid) else ProcessOwnership.DEAD
+            raise OSError("cannot list /proc")
+        return dict.fromkeys(self.owned_pids(identity), ProcessOwnership.OWNED)
 
     def get_pid_matching(self, needles: list[str], hint: int | None) -> int | None:
         if self.blind:

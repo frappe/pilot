@@ -296,24 +296,24 @@ class TaskProcess:
         ownership = self._inspector.inspect(record.identity, record.argv)
         if ownership != ProcessOwnership.OWNED:
             return ownership
-        is_killed = self._kill_group(record.identity) and not self._inspector.owned_pids(record.identity)
-        return ProcessOwnership.OWNED if is_killed else ProcessOwnership.UNKNOWN
+        return ProcessOwnership.OWNED if self._kill_group(record.identity) else ProcessOwnership.UNKNOWN
 
     def _kill_group(self, identity: ProcessIdentity) -> bool:
-        """Kill the wrapper, then the rest of its group; False when a process could not be checked or killed.
+        """Kill the wrapper, then the rest of its group; True once nothing is left of it.
         A wrapper that outlives its command records a failed command and runs its callback. Every check comes
-        before the first kill, so a failed one cannot leave the command running without its wrapper."""
-        pids = sorted(self._inspector.owned_pids(identity), key=lambda pid: pid != identity.pid)
-        descriptors = {pid: self._open_pid_descriptor(pid) for pid in pids}
+        before the first kill, so a process that cannot be read stops the kill instead of being left out."""
+        descriptors: dict[int, int | None] = {}
         try:
-            ownerships = {pid: self._inspector.inspect_pid(identity, pid) for pid in pids}
-            if ProcessOwnership.UNKNOWN in ownerships.values():
+            for pid in self._inspector.inspect_members(identity):
+                descriptors[pid] = self._open_pid_descriptor(pid)
+            # Read again, because only a descriptor keeps a pid from being reused.
+            members = self._inspector.inspect_members(identity)
+            if ProcessOwnership.UNKNOWN in members.values():
                 return False
-            for pid in pids:
-                if ownerships[pid] == ProcessOwnership.OWNED:
-                    self._send_signal(pid, descriptors[pid], signal.SIGKILL)
-            return True
-        except PermissionError:
+            for pid in sorted(members, key=lambda pid: pid != identity.pid):
+                self._send_signal(pid, descriptors.get(pid), signal.SIGKILL)
+            return not self._inspector.inspect_members(identity)
+        except OSError:
             return False
         finally:
             for descriptor in descriptors.values():

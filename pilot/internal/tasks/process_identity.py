@@ -440,7 +440,7 @@ class ProcessInspector:
         except (FileNotFoundError, ProcessLookupError, PermissionError, OSError, ValueError):
             return False
 
-    def inspect_pid(self, identity: ProcessIdentity, pid: int) -> ProcessOwnership:
+    def _inspect_pid(self, identity: ProcessIdentity, pid: int) -> ProcessOwnership:
         """Whether one process carries this identity's launch id; UNKNOWN when it cannot be read."""
         snapshot, is_unreadable = self._process_snapshot(pid)
         if snapshot is None or snapshot.state == "Z":
@@ -449,6 +449,27 @@ class ProcessInspector:
         if has_launch_id:
             return ProcessOwnership.OWNED
         return ProcessOwnership.UNKNOWN if is_unreadable else ProcessOwnership.STALE
+
+    def inspect_members(self, identity: ProcessIdentity) -> dict[int, ProcessOwnership]:
+        """The task's processes as OWNED, and as UNKNOWN those that may be. Raise OSError when they cannot
+        be listed. Outside the group, a process that cannot be read is taken for another program's."""
+        members = {}
+        for pid in {identity.pid, *self._find_pids(identity.launch_id, identity.pgid)}:
+            ownership = self._inspect_pid(identity, pid)
+            if pid == identity.pid and ownership == ProcessOwnership.STALE:
+                ownership = ProcessOwnership.UNKNOWN
+            is_unreadable_member = ownership == ProcessOwnership.UNKNOWN and self._is_in_group(pid, identity)
+            if ownership == ProcessOwnership.OWNED or is_unreadable_member:
+                members[pid] = ownership
+        return members
+
+    @staticmethod
+    def _is_in_group(pid: int, identity: ProcessIdentity) -> bool:
+        """Whether the process is in the task's group, also when nothing else can be read."""
+        try:
+            return os.getpgid(pid) == identity.pgid
+        except OSError:
+            return False
 
     def is_leader_dead(self, identity: ProcessIdentity) -> bool:
         """Whether the group leader has exited or become a zombie."""

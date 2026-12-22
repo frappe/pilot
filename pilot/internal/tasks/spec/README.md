@@ -53,4 +53,6 @@ The break has a strict `xfail` test in the Hypothesis file.
 
 ## Not in the model
 
+A `/proc` scan that misses only some processes: the model reads all or nothing. The code treats one unreadable process of the group as a failed scan, and `test_task_timeouts.py` checks that.
+
 Idempotency keys, resource handoff, host-wide keys, SIGTERM before the wrapper installs its handler, detached descendants, and FIFO order (true by construction).
