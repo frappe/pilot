@@ -139,7 +139,7 @@ These commands control the task worker, not individual Frappe workers.
 - `pilot admin auto-update on|off|status`: turn daily automatic Pilot updates on or off for the host, or show the setting (see [Configuration](configuration.md#automatic-updates)).
 - `pilot admin issue-site-token`: issue a scoped site-to-bench API token.
 - `pilot admin revoke-totp --device-name NAME`: revoke a device's TOTP credential, for a lost authenticator.
-- `pilot admin run-patches [--phase pre_update|post_update|all]`: run pending Pilot upgrade patches by hand (see [Configuration](configuration.md#common-config)); `pilot admin upgrade` already runs both phases automatically.
+- `pilot admin run-patches [--phase pre_update|post_update|all]`: run pending Pilot upgrade patches by hand (see [Configuration](configuration.md#common-config)); `pilot admin upgrade` already runs both phases automatically. Each patch runs with the admin venv's Python (`.admin-venv/bin/python`), so it can import admin packages such as `pymysql`; a host without the admin venv runs patches with the Python that runs Pilot.
 
 Admin commands live in `pilot/commands/admin`. Backend route behavior lives under `admin/backend/api/v1`.
 
