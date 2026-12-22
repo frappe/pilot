@@ -9,7 +9,7 @@ import {
   getPaymentGateways,
 } from '@frappe/cloud-sdk/api'
 import { Button, ErrorMessage } from 'frappe-ui'
-import type { PaymentCheckout, PaymentGateway, PaymentMethodSetup } from '@frappe/cloud-sdk'
+import type { PaymentCheckout, PaymentGateway, PaymentMethodSetup, PaymentStatus } from '@frappe/cloud-sdk'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import UpiLogo from '../assets/UPI-1.svg?inline'
 import { openExternal } from '../external'
@@ -22,6 +22,7 @@ import { GATEWAY_LOGOS } from './gatewayLogos'
 import PanelSkeleton from './PanelSkeleton.vue'
 import PaymentTrustNote from './PaymentTrustNote.vue'
 import PhoneInput from './PhoneInput.vue'
+import StripeCardField from './StripeCardField.vue'
 
 const __ = useTranslation()
 const getErrorMessage = useErrorMessage()
@@ -59,17 +60,28 @@ const gateways = ref<PaymentGateway[] | null>(null)
 const method = ref('Card')
 const selected = ref('')
 const contact = ref('')
-const profile = ref({ phone: '', country: '' })
+const profile = ref({ phone: '', country: '', currency: '' })
 const checkout = ref<PaymentCheckout | null>(null)
+const stripeSetup = ref<PaymentMethodSetup | null>(null)
+const stripeField = ref<InstanceType<typeof StripeCardField> | null>(null)
 const message = ref('')
 const working = ref(false)
 const error = ref('')
 
+// A gateway whose `networks` is empty takes UPI only, so it is hidden for a card.
 const visibleGateways = computed(() =>
-  (gateways.value || []).filter(
-    (g) => method.value !== 'UPI Autopay' || g.adapter_key === 'Razorpay',
+  (gateways.value || []).filter((g) =>
+    method.value === 'UPI Autopay' ? g.adapter_key === 'Razorpay' : g.networks?.length !== 0,
   ),
 )
+
+const NETWORK_LABELS: Record<string, string> = { visa: 'Visa', mastercard: 'Mastercard', rupay: 'RuPay', amex: 'Amex' }
+
+// Central routes each network to one gateway, so the tile names the networks it takes now.
+const gatewayHint = (option: PaymentGateway) =>
+  method.value === 'Card' && option.networks?.length
+    ? option.networks.map((network) => NETWORK_LABELS[network] || network).join(', ')
+    : option.subtitle
 
 const gateway = computed(() => visibleGateways.value.find((g) => g.name === selected.value))
 
@@ -85,7 +97,9 @@ const paymentNote = computed(() => {
     return __('We verify your card with a small refunded charge, then bill you at the end of each cycle.')
   if (method.value === 'UPI Autopay')
     return __('Razorpay asks you to approve payments up to your spending limit. We charge only your monthly bill, on its due date. We refund the ₹1 setup payment.')
-  return __('Razorpay shows a high limit. We charge only your monthly bill and refund the ₹1 setup payment.')
+  // Razorpay saves a USD card only while Stripe has paused its network, with a US$1 authorisation.
+  const setupCharge = profile.value.currency === 'USD' ? 'US$1' : '₹1'
+  return __('Razorpay shows a high limit. We charge only your monthly bill and refund the {0} setup payment.', [setupCharge])
 })
 
 // Razorpay needs a phone to save a card, which Central takes from the billing profile when it has one.
@@ -111,7 +125,7 @@ const load = async () => {
   try {
     const [options, billingProfile] = await Promise.all([getPaymentGateways(), getBillingProfile()])
     gateways.value = options
-    profile.value = { phone: billingProfile.phone || '', country: billingProfile.country || '' }
+    profile.value = { phone: billingProfile.phone || '', country: billingProfile.country || '', currency: billingProfile.currency || '' }
   } catch (exception) {
     error.value = getErrorMessage(exception)
   }
@@ -127,7 +141,34 @@ const start = async () => {
   contactError.value = needsContact.value && !contact.value.trim() ? __('Enter a phone number. Razorpay needs it to save a card.') : ''
   if (contactError.value) return trackUpgrade('details_invalid', { fields: ['phone'] })
 
-  return gateway.value.adapter_key === 'Razorpay' ? startRazorpay() : startStripe()
+  if (gateway.value.adapter_key === 'Razorpay') return startRazorpay()
+  return gateway.value.card_setup === 'in_app' ? startStripeInApp() : startStripe()
+}
+
+const startStripeInApp = async () => {
+  await run(async () => {
+    const setup = await addPaymentMethod('Card', selected.value)
+    if (!setup.client_secret || !setup.publishable_key) throw new Error(__('Stripe could not start this card setup. Try again.'))
+    stripeSetup.value = setup
+  })
+}
+
+const confirmStripe = async () => {
+  const setup = stripeSetup.value
+  if (!setup || !stripeField.value) return
+  await run(async () => {
+    const refusal = await stripeField.value?.confirm()
+    if (refusal) {
+      error.value = refusal
+      return
+    }
+    await finishConfirm(await confirmPaymentMethod({ payment_method: setup.payment_method }))
+  })
+}
+
+const failStripeField = (reason: string) => {
+  stripeSetup.value = null
+  error.value = reason
 }
 
 const startStripe = async () => {
@@ -225,15 +266,31 @@ const confirmRazorpay = async (paymentMethod: string, response: RazorpayResponse
       razorpay_signature: response.razorpay_signature,
     })
 
-    if (result.status === 'Active') {
-      await store.loadBilling(true)
-
-      emit('added')
-      return
-    }
-
-    error.value = __('Your payment method is saved but not active yet ({0}). Check again in a minute.', [result.status])
+    await finishConfirm(result)
   })
+}
+
+const finishConfirm = async (result: PaymentStatus) => {
+  if (result.status === 'Active') {
+    await store.loadBilling(true)
+
+    emit('added')
+    return
+  }
+
+  // A failed setup is final: Central says why, so show it and let the customer start again.
+  if (result.status === 'Failed') {
+    stripeSetup.value = null
+    error.value = result.message || __('We could not verify this card. Try another card.')
+    return
+  }
+
+  error.value = __('Your payment method is saved but not active yet ({0}). Check again in a minute.', [result.status])
+}
+
+const submit = () => {
+  if (checkout.value) return check()
+  return stripeSetup.value ? confirmStripe() : start()
 }
 
 const loadRazorpay = () => {
@@ -291,7 +348,7 @@ const run = async (action: () => Promise<void>) => {
 </script>
 
 <template>
-  <form class="space-y-6" novalidate @submit.prevent="checkout ? check() : start()">
+  <form class="space-y-6" novalidate @submit.prevent="submit">
     <div>
       <p v-if="step" class="text-p-sm text-ink-gray-5">{{ step }}</p>
       <h3 class="text-base-semibold text-ink-gray-8" :class="step && 'mt-1'">
@@ -318,7 +375,7 @@ const run = async (action: () => Promise<void>) => {
           :icon="option.icon"
           :image="option.image"
           :selected="method === option.value"
-          :disabled="working || !!checkout"
+          :disabled="working || !!checkout || !!stripeSetup"
           @click="method = option.value"
         />
       </div>
@@ -345,10 +402,10 @@ const run = async (action: () => Promise<void>) => {
             v-for="option in visibleGateways"
             :key="option.name"
             :label="option.label"
-            :hint="option.subtitle"
+            :hint="gatewayHint(option)"
             :image="GATEWAY_LOGOS[option.adapter_key]"
             :selected="selected === option.name"
-            :disabled="working || !!checkout"
+            :disabled="working || !!checkout || !!stripeSetup"
             @click="selected = option.name"
           />
         </div>
@@ -364,6 +421,14 @@ const run = async (action: () => Promise<void>) => {
           :error="contactError"
         />
       </div>
+
+      <StripeCardField
+        v-if="stripeSetup?.client_secret && stripeSetup.publishable_key"
+        ref="stripeField"
+        :client-secret="stripeSetup.client_secret"
+        :publishable-key="stripeSetup.publishable_key"
+        @failed="failStripeField"
+      />
 
       <p class="flex items-start gap-1.5 text-p-sm text-ink-gray-5">
         <span class="lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
@@ -385,6 +450,8 @@ const run = async (action: () => Promise<void>) => {
         <Button :label="__('Reopen checkout')" @click="openExternal(checkout.checkout_url)" />
         <Button type="submit" variant="solid" :loading="working" :label="__('Check status')" />
       </template>
+
+      <Button v-else-if="stripeSetup" type="submit" variant="solid" :loading="working" :label="__('Save card')" />
 
       <Button v-else type="submit" variant="solid" :loading="working" :disabled="!canContinue">
         {{ gateway ? __("Continue with {0}", [gateway.label]) : __("Continue") }}

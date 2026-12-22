@@ -175,15 +175,22 @@ export interface PaymentGateway {
   adapter_key: string
   method_types: string[]
   subtitle?: string
+  /** `hosted` opens the gateway's own page; `in_app` saves the card in this page. */
+  card_setup?: 'hosted' | 'in_app'
+  /** Card networks it takes for new auto-pay setups now, such as `mastercard`. Empty means UPI only. */
+  networks?: string[]
 }
 
+/** Razorpay answers with the Checkout handles, Stripe with `client_secret` and `publishable_key`. */
 export interface PaymentMethodSetup {
-  key_id: string
-  order_id: string
-  customer_id: string
-  recurring?: boolean
   payment_method: string
+  key_id?: string
+  order_id?: string
+  customer_id?: string
+  recurring?: boolean
   prefill?: Record<string, string>
+  client_secret?: string
+  publishable_key?: string
 }
 
 export interface PaymentStatus { status: string; active?: boolean; label?: string; message?: string }
