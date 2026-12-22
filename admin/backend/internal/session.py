@@ -202,11 +202,17 @@ class Session:
         self.admin_config.jwt_secret = secret
 
     def issue_session_token(
-        self, scope: str = "bench", site: str | None = None, ttl: int = DEFAULT_TTL, ip: str = "unknown"
+        self,
+        scope: str = "bench",
+        site: str | None = None,
+        ttl: int = DEFAULT_TTL,
+        ip: str = "unknown",
+        user: dict | None = None,
     ) -> tuple[str, str]:
-        """Mint a token and register its jti: a local token is accepted only once registered."""
+        """Mint a token and register its jti: a local token is accepted only once registered.
+        `user` is Central's claim that names who signed in, for the audit log."""
         jti = secrets.token_urlsafe(16)
-        token = self._encode(ttl=ttl, scope=scope, jti=jti, site=site)
+        token = self._encode(ttl=ttl, scope=scope, jti=jti, site=site, user=user)
         ActiveTokens(self.bench).add(jti, int(time.time()) + ttl, ip=ip, last_seen=int(time.time()))
         return token, jti
 
@@ -371,7 +377,14 @@ class Session:
         """The store key of a token."""
         return f"token:{hashlib.sha256(token.encode()).hexdigest()}"
 
-    def _encode(self, ttl: int, scope: str, jti: str | None = None, site: str | None = None) -> str:
+    def _encode(
+        self,
+        ttl: int,
+        scope: str,
+        jti: str | None = None,
+        site: str | None = None,
+        user: dict | None = None,
+    ) -> str:
         """A signed token."""
         now = int(time.time())
         payload = {"sub": "admin", "iat": now, "exp": now + ttl, "scope": scope}
@@ -379,6 +392,8 @@ class Session:
             payload["jti"] = jti
         if site:
             payload["site"] = site
+        if user:
+            payload["user"] = user
         return hs256_jwt.encode(payload, self.ensure_jwt_secret())
 
     def _decode_local(self, token: str) -> dict | None:

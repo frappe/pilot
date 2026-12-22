@@ -111,7 +111,10 @@ def create_session():
         if not site:
             return error_response("site_not_found", "Site not found.", 404)
         ttl = min(ttl, Session.SITE_EDITOR_TTL)
-    token, jti = Session(bench).issue_session_token(scope=scope, site=site, ip=client_ip(), ttl=ttl)
+    user = redeemed.get("user") if redeemed else None
+    token, jti = Session(bench).issue_session_token(
+        scope=scope, site=site, ip=client_ip(), ttl=ttl, user=user
+    )
     bench.audit_action(
         "session",
         {
@@ -273,7 +276,7 @@ def confirm_two_factor_credential(name: str):
         # caller keeps a session: they just proved possession of the device seconds ago.
         session = Session(bench)
         session.revoke_all()
-        token, _ = session.issue_session_token(ip=client_ip())
+        token, _ = session.issue_session_token(ip=client_ip(), user=g.jwt_claims.get("user"))
 
     payload = two_factor_payload(bench)
     if codes is not None:
@@ -326,7 +329,7 @@ def revoke_all_sessions():
     bench = ApiRequest.get_bench()
     session = Session(bench)
     revoked = session.revoke_all()
-    token, jti = session.issue_session_token(ip=client_ip())
+    token, jti = session.issue_session_token(ip=client_ip(), user=g.jwt_claims.get("user"))
     bench.audit_action(
         "session",
         {"event": "other_sessions_revoked", "jti": jti, "revoked_sessions": revoked},

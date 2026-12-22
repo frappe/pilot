@@ -393,6 +393,22 @@ def test_jwks_sid_login_with_jti_sets_cookie(tmp_path: Path) -> None:
     assert client.get("/api/v1/benches").status_code != 401
 
 
+def test_audit_names_the_central_user_also_after_the_session_is_reissued(tmp_path: Path) -> None:
+    from pilot.core.bench import Bench
+    from pilot.core.bench.audit_log import AuditLog
+
+    client = _client(tmp_path)
+    user = {"email": "jane@example.com", "full_name": "Jane Doe"}
+    client.post("/api/v1/auth/session", json={"sid": _mint(jti="login-1", user=user)})
+
+    for _ in range(2):  # the second call runs on the session that the first one issued
+        assert client.post("/api/v1/auth/sessions/revoke/all").status_code == 200
+
+    entries = AuditLog(Bench(tmp_path / "benches" / "current")).entries(entry_type="session")
+    actors = [entry["actor"] for entry in entries if entry["event"] == "other_sessions_revoked"]
+    assert actors == ["jane@example.com", "jane@example.com"]
+
+
 def test_jwks_sid_login_requires_jti(tmp_path: Path) -> None:
     # A token without a jti must not be exchangeable for a session (else it is
     # replayable until expiry).

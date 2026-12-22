@@ -249,7 +249,8 @@ def request_audit_context() -> dict:
     if not has_request_context():
         return {}
     claims = getattr(g, "jwt_claims", None) or {}
-    return {"ip": client_ip(), "actor_jti": claims.get("jti"), "actor": claims.get("user.email")}
+    user = claims.get("user") or {}
+    return {"ip": client_ip(), "actor_jti": claims.get("jti"), "actor": user.get("email")}
 
 
 def rate_limit(attempts: int, seconds: int, user_ip: bool = True):
