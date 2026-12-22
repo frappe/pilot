@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -99,3 +100,30 @@ def test_run_patches_skips_a_missing_patch_file_without_raising(_patches_dir: Pa
     runner.run_patches("pre_update", on_progress=messages.append)
 
     assert any("ghost" in message for message in messages)
+
+
+def _capture_python(_patches_dir: Path, monkeypatch: pytest.MonkeyPatch, cli_root: Path) -> list[str]:
+    _write_patches_txt(_patches_dir, "[pre_update]\nalpha\n\n[post_update]\n")
+    (_patches_dir / "alpha.py").write_text("")
+    monkeypatch.setattr(runner, "_CLI_ROOT", cli_root)
+    commands: list[list[str]] = []
+    monkeypatch.setattr(runner.subprocess, "run", lambda command, **kwargs: commands.append(command))
+    runner.run_patches("pre_update")
+    return commands[0]
+
+
+def test_run_patches_uses_the_admin_python_when_it_exists(
+    _patches_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli_root = tmp_path / "pilot"
+    admin_python = cli_root / ".admin-venv" / "bin" / "python"
+    admin_python.parent.mkdir(parents=True)
+    admin_python.touch()
+
+    assert _capture_python(_patches_dir, monkeypatch, cli_root)[0] == str(admin_python)
+
+
+def test_run_patches_uses_the_cli_python_without_an_admin_venv(
+    _patches_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _capture_python(_patches_dir, monkeypatch, tmp_path / "pilot")[0] == sys.executable
