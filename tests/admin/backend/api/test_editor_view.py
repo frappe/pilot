@@ -134,6 +134,20 @@ def test_only_a_name_the_file_system_refuses_is_the_clients_error(
         assert {response.get_json()["error"]["code"] for response in responses} == {"invalid_name"}
 
 
+def test_a_name_that_is_too_long_is_refused_in_a_folder_that_does_not_exist_yet(tmp_path: Path) -> None:
+    client = _client(_bench(tmp_path))
+    client.application.config["TESTING"] = False
+
+    response = client.post(
+        "/api/v1/editor/create",
+        query_string={"app": "widgets"},
+        json={"path": f"drafts/{'a' * 300}", "type": "file"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["error"]["code"] == "invalid_name"
+
+
 def test_write_routes_reject_escaping_paths(tmp_path: Path) -> None:
     bench_root = _bench(tmp_path)
     client = _client(bench_root)

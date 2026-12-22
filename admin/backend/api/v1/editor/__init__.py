@@ -139,8 +139,8 @@ def _exists_error(_):
 
 @editor_bp.errorhandler(OSError)
 def _name_error(error: OSError):
-    """Answer 400 for a name the file system refuses, as macOS does for some Unicode characters."""
-    if error.errno != errno.EILSEQ:
+    """Answer 400 for a name the file system refuses: too long or, on macOS, some Unicode characters."""
+    if error.errno not in (errno.EILSEQ, errno.ENAMETOOLONG):
         raise error
     return error_response("invalid_name", "The file system does not allow this name.", 400)
 
