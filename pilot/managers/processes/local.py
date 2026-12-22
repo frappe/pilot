@@ -178,7 +178,7 @@ class ProcessManager:
             try:
                 self.write_config()
                 self.bench.write_common_site_config()
-                self._stop_orphans()
+                self.clear_leftovers()
                 self._run_processes(self._process_definitions())
             finally:
                 self.launched_file.unlink(missing_ok=True)
@@ -195,6 +195,8 @@ class ProcessManager:
                 stack.enter_context(locked_directory(self.bench.path, timeout))
             except TimeoutError as error:
                 raise BenchError(f"Bench '{self.bench.config.name}' is already running.") from error
+            except FileNotFoundError as error:
+                raise BenchError(f"Bench '{self.bench.config.name}' was deleted.") from error
             if not self.bench.path.exists():
                 raise BenchError(f"Bench '{self.bench.config.name}' was deleted.")
             self.bench.pids_path.mkdir(exist_ok=True)
@@ -230,13 +232,19 @@ class ProcessManager:
         """The pid of pilot start while it runs."""
         return PidFile(self.pid_file).pid
 
+    def is_runner(self, record: tuple[int, str] | None) -> bool:
+        """Whether the runner that this record names, and not a later one, still runs."""
+        pid_file = PidFile(self.pid_file)
+        return record is not None and pid_file.pid is not None and pid_file.record == record
+
     def ensure_no_legacy_runner(self) -> None:
         """Raise while a runner that an older Pilot started may still be there."""
         pid = PidFile(self.pid_file).legacy_pid
         if pid is not None:
             raise BenchError(
                 f"Process {pid} looks like a 'pilot start' of an older Pilot. "
-                f"Stop it with Ctrl-C or 'kill {pid}', then retry."
+                f"Check it, stop it with Ctrl-C or 'kill {pid}', then retry. "
+                f"If it is something else, delete {self.pid_file} instead."
             )
 
     @property
@@ -256,13 +264,17 @@ class ProcessManager:
             return False
         try:
             with self.claim(timeout=1):
-                return self._stop_orphans()
+                is_any_stopped = self._stop_orphans()
+                for message in self._leftover_messages:
+                    print(message, file=sys.stderr)
+                return is_any_stopped
         except BenchError:
             return False
 
     def _stop_orphans(self) -> bool:
         """Stop the leftover processes; the caller holds the runner lock."""
         orphans = {}
+        remaining: list[int] = []
         for path in self._child_pid_files:
             pid_file = PidFile(path)
             group = pid_file.group
@@ -270,16 +282,15 @@ class ProcessManager:
                 path.unlink(missing_ok=True)
             elif pid_file.is_group_of(self.bench.path):
                 orphans[path] = group
-            else:
-                print(self._get_unproven_message(path.stem, group), file=sys.stderr)
         for is_datastore in (False, True):
             groups = [
                 group for path, group in orphans.items() if (path.stem in self.datastores) is is_datastore
             ]
-            stop_groups(groups, self.stop_grace_seconds)
-        for path in orphans:
-            print(f"[{path.stem}] stopped a leftover process of an earlier run", file=sys.stderr)
-            path.unlink(missing_ok=True)
+            remaining += stop_groups(groups, self.stop_grace_seconds)
+        for path, group in orphans.items():
+            if group not in remaining:
+                print(f"[{path.stem}] stopped a leftover process of an earlier run", file=sys.stderr)
+                path.unlink(missing_ok=True)
         return bool(orphans)
 
     @property
@@ -287,18 +298,22 @@ class ProcessManager:
         """The pid files of the processes that a runner started."""
         return [path for path in self.bench.pids_path.glob("*.pid") if path != self.pid_file]
 
-    def _get_unproven_message(self, name: str, group: int) -> str:
-        """What to do about a process that may be a leftover."""
-        return (
-            f"[{name}] process group {group} may be left over from an earlier run, but Pilot cannot "
-            f"prove it. Check it, then stop it with: kill -- -{group}"
-        )
+    @property
+    def _leftover_messages(self) -> list[str]:
+        """What to do about each process that may be left over and was not stopped."""
+        return [
+            f"[{path.stem}] process group {group} may be left over from an earlier run, and Pilot could "
+            f"not stop it safely. Check it, then stop it with: kill -9 -- -{group}\n"
+            f"If it is something else, delete {path} instead."
+            for path in self._child_pid_files
+            if (group := PidFile(path).group)
+        ]
 
-    def ensure_no_leftovers(self) -> None:
-        """Raise while a process that may be left over from an earlier run is there."""
-        groups = {path.stem: PidFile(path).group for path in self._child_pid_files}
-        messages = [self._get_unproven_message(name, group) for name, group in groups.items() if group]
-        if messages:
+    def clear_leftovers(self) -> None:
+        """Stop the leftover processes, and raise when one is still there. A new process would
+        take over its pid file, and a deleted bench would lose it. The caller holds the claim."""
+        self._stop_orphans()
+        if messages := self._leftover_messages:
             raise BenchError("\n".join(messages))
 
     def stop_admin(self) -> None:
@@ -444,7 +459,7 @@ class ProcessManager:
             print(f"[{name}] exited with code {proc.returncode}; continuing without it", file=sys.stderr)
             del self._procs[name]
             stop_groups([proc.pid], self.stop_grace_seconds)
-            (self.bench.pids_path / f"{name}.pid").unlink(missing_ok=True)
+            self._forget_ended(name)
         return None
 
     def _stream(self, name: str, proc: subprocess.Popen, color: str) -> None:
@@ -477,7 +492,13 @@ class ProcessManager:
     def _cleanup_proc_pid_files(self) -> None:
         """Remove the process PID files."""
         for name in self._procs:
-            (self.bench.pids_path / f"{name}.pid").unlink(missing_ok=True)
+            self._forget_ended(name)
+
+    def _forget_ended(self, name: str) -> None:
+        """Remove the PID file, unless a process that not even SIGKILL ended is still there."""
+        path = self.bench.pids_path / f"{name}.pid"
+        if PidFile(path).group is None:
+            path.unlink(missing_ok=True)
 
     @property
     def process_definitions(self) -> list[ProcessDefinition]:

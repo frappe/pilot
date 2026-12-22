@@ -181,6 +181,7 @@ class Workspace:
         else:
             self.create_site(on_progress)
         self.configure_site()
+        self.bench.pids_path.mkdir(exist_ok=True)
         return self.site
 
     def initialize_bench(self, on_progress: Callable[[str], None]) -> None:
@@ -372,10 +373,11 @@ class Workspace:
         if self.is_running:
             raise BenchError(f"Bench '{self.bench.config.name}' is running. Run: pilot dev stop")
         manager = self.background.process_manager
-        manager.stop_orphans()
+        # A setup that failed removes this directory, which the start lock is on.
+        self.bench.pids_path.mkdir(exist_ok=True)
         # Held to the end, so that no start can use the bench while it is deleted.
         with self.background.claim_start(timeout=1), manager.claim(timeout=1):
-            manager.ensure_no_leftovers()
+            manager.clear_leftovers()
             if self.site.exists:
                 self.site.drop(on_progress, no_backup=True)
             self.bench.drop(on_progress)

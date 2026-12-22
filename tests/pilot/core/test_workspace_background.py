@@ -327,7 +327,10 @@ def test_drop_refuses_while_a_leftover_cannot_be_identified(workspace: Workspace
     # Written by an older Pilot, without the start of the process.
     (pids / "web.pid").write_text(str(leftover.pid))
 
-    with patch.object(Site, "drop") as drop_site, pytest.raises(BenchError, match=f"kill -- -{leftover.pid}"):
+    with (
+        patch.object(Site, "drop") as drop_site,
+        pytest.raises(BenchError, match=f"kill -9 -- -{leftover.pid}"),
+    ):
         workspace.drop()
 
     drop_site.assert_not_called()
@@ -348,6 +351,32 @@ def test_a_runner_of_an_older_pilot_is_named_instead_of_waited_for(workspace: Wo
     assert runner.poll() is None
     runner.kill()
     runner.wait()
+
+
+def test_a_bench_whose_setup_failed_can_be_dropped(workspace: Workspace, pids: Path) -> None:
+    """A failed setup removes the directories that it created."""
+    pids.rmdir()
+
+    with patch.object(Site, "drop"), patch.object(Bench, "drop") as drop:
+        workspace.drop()
+
+    drop.assert_called_once()
+
+
+def test_stop_does_not_kill_a_later_runner_with_the_same_pid(
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
+    process = spawn_runner(workspace, "ignore")
+    earlier = (process.pid, "an earlier start")
+
+    assert workspace.background.wait_until_gone(earlier) is True
+    current = PidFile(pids / "bench.pid").record
+    assert current is not None
+    assert workspace.background.wait_until_gone(current) is False
+
+    process.kill()
+    process.wait()
 
 
 def test_log_lines_are_filtered_and_uncolored(workspace: Workspace) -> None:

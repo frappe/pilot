@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import ANY
 
 import pytest
@@ -23,6 +26,7 @@ from pilot.managers.processes.spawned import (
     PidFile,
     parse_elapsed_time,
     read_ps,
+    read_start,
     stop_groups,
 )
 from tests.pilot.managers.test_managers_extra import make_bench
@@ -443,6 +447,93 @@ def test_a_file_of_an_older_pilot_counts_only_for_an_older_process(tmp_path: Pat
     assert manager.is_running() is False
     process.kill()
     process.wait()
+
+
+def test_a_start_keeps_the_record_of_a_leftover_it_cannot_identify(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(manager, "write_config", lambda: None)
+    monkeypatch.setattr(manager.bench, "write_common_site_config", lambda: None)
+    web = ProcessDefinition(name="web", argv=["true"], log_file=Path("/dev/null"))
+    monkeypatch.setattr(manager, "_process_definitions", lambda: [web])
+    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    pid_file = manager.bench.pids_path / "web.pid"
+    pid_file.write_text(str(leftover.pid))
+
+    with pytest.raises(BenchError, match=f"kill -9 -- -{leftover.pid}"):
+        manager.start()
+
+    assert pid_file.read_text() == str(leftover.pid)
+    assert leftover.poll() is None
+    leftover.kill()
+    leftover.wait()
+
+
+def test_the_group_of_an_older_pilot_is_kept_after_its_leader_ended(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    leader = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo $!"], stdout=subprocess.PIPE, start_new_session=True
+    )
+    assert leader.stdout is not None
+    member = int(leader.stdout.readline())
+    leader.wait()
+    pid_file = manager.bench.pids_path / "web.pid"
+    pid_file.write_text(str(leader.pid))
+
+    assert manager.stop_orphans() is False
+    assert pid_file.exists()
+
+    os.kill(member, signal.SIGKILL)
+    _wait_until_gone(member)
+    manager.stop_orphans()
+    assert not pid_file.exists()
+
+
+def _wait_until_gone(pid: int) -> None:
+    deadline = time.monotonic() + 5
+    while (state := read_ps(pid, "stat")) and not state.startswith("Z"):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def test_a_leftover_that_sigkill_does_not_end_keeps_its_record(tmp_path: Path, monkeypatch) -> None:
+    """A process in uninterruptible I/O outlives SIGKILL."""
+    manager = _manager(tmp_path, monkeypatch)
+    process = _leftover(manager, "web")
+    monkeypatch.setattr("pilot.managers.processes.local.stop_groups", lambda groups, *_: list(groups))
+
+    with pytest.raises(BenchError, match="could not stop it"):
+        manager.clear_leftovers()
+
+    assert (manager.bench.pids_path / "web.pid").exists()
+    process.kill()
+    process.wait()
+
+
+def test_stop_groups_names_the_groups_that_did_not_end(monkeypatch) -> None:
+    monkeypatch.setattr("pilot.managers.processes.spawned.signal_group", lambda group, number: True)
+    monkeypatch.setattr("pilot.managers.processes.spawned.is_group_running", lambda group: group == 7)
+
+    assert stop_groups([6, 7], 0.1) == [7]
+
+
+def test_a_deleted_bench_cannot_be_claimed(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(manager.bench, "path", tmp_path / "gone")
+
+    with pytest.raises(BenchError, match="was deleted"), manager.claim(0):
+        pass
+
+
+def test_the_macos_start_has_microseconds(monkeypatch) -> None:
+    def fill(pid: int, flavor: int, argument: object, buffer: ctypes.Array, size: int) -> int:
+        struct.pack_into("=QQ", buffer, size - 16, 1700000000, 42)
+        return size if pid == 5 else 0
+
+    monkeypatch.setattr("pilot.managers.processes.spawned.sys.platform", "darwin")
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: SimpleNamespace(proc_pidinfo=fill))
+
+    assert read_start(5) == "1700000000.000042"
+    assert read_start(6) == ""
 
 
 def test_an_unreaped_leader_does_not_hide_its_group(tmp_path: Path, monkeypatch) -> None:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import os
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -29,8 +31,11 @@ def read_ps(pid: int, *fields: str) -> str:
 
 
 def read_start(pid: int) -> str:
-    """When the process started, exact enough to tell it from a later one with the same pid.
-    On Linux, ps derives the time from the clock, which can be adjusted, so this reads the ticks."""
+    """When the process started, exact enough to tell it from a later one with the same pid, or an
+    empty string when it is gone. On Linux, ps derives the time from the clock, which can be
+    adjusted, so this reads the ticks. On macOS, ps leaves out the microseconds."""
+    if sys.platform == "darwin":
+        return _read_macos_start(pid)
     if sys.platform != "linux":
         return " ".join(read_ps(pid, "lstart").split())
     try:
@@ -38,6 +43,20 @@ def read_start(pid: int) -> str:
         return f"{Path('/proc/sys/kernel/random/boot_id').read_text().strip()} {ticks}"
     except OSError:
         return ""
+
+
+def _read_macos_start(pid: int) -> str:
+    """The start from proc_pidinfo, whose struct proc_bsdinfo ends with the seconds and
+    microseconds. See bsd/sys/proc_info.h in xnu."""
+    process_info, include_zombies = 3, 1
+    information = ctypes.create_string_buffer(136)
+    size = ctypes.CDLL(None).proc_pidinfo(
+        pid, process_info, ctypes.c_uint64(include_zombies), information, len(information)
+    )
+    if size != len(information):
+        return ""
+    seconds, microseconds = struct.unpack_from("=QQ", information, 120)
+    return f"{seconds}.{microseconds:06}"
 
 
 def is_running(pid: int) -> bool:
@@ -97,13 +116,14 @@ class PidFile:
 
     @property
     def group(self) -> int | None:
-        """The process group that the recorded process leads, while it can still have members."""
+        """The process group that the recorded process leads, while a member of it runs."""
         pid, start = self.record or (0, "")
-        if not start:
-            return self.legacy_pid
-        # Another start means that the pid was reused, which needs the old group to be empty.
-        is_reused = read_start(pid) not in ("", start)
-        return pid if pid and not is_reused and signal_group(pid, 0) else None
+        # A pid is reused only once its old group is empty.
+        if start:
+            is_reused = read_start(pid) not in ("", start)
+        else:
+            is_reused = pid > 0 and is_running(pid) and self.legacy_pid is None
+        return pid if pid and not is_reused and is_group_running(pid) else None
 
     def is_group_of(self, bench_root: Path) -> bool:
         """Whether the group certainly belongs to the bench: its leader is the recorded process, or
@@ -158,22 +178,35 @@ def signal_group(group: int, number: int) -> bool:
     return True
 
 
+def is_group_running(group: int) -> bool:
+    """Whether a process in the group runs. Zombies that nothing collects do not count."""
+    if not signal_group(group, 0):
+        return False
+    try:
+        result = subprocess.run(["ps", "-A", "-o", "pgid=", "-o", "stat="], capture_output=True, text=True)
+    except FileNotFoundError:
+        return True
+    rows = [line.split() for line in result.stdout.splitlines()]
+    return any(int(process_group) == group and state[0] != "Z" for process_group, state in rows)
+
+
 def stop_groups(
     groups: Iterable[int], grace_seconds: float, reap: Callable[[], object] = lambda: None
-) -> None:
+) -> list[int]:
     """SIGTERM process groups, then SIGKILL those with a member left after the grace
     period. A leader can exit before its children, so the whole group counts. `reap`
-    collects exited children, which would otherwise keep their group alive."""
+    collects exited children. Return the groups that even SIGKILL did not end."""
     remaining = list(groups)
     for number in (signal.SIGTERM, signal.SIGKILL):
         remaining = [group for group in remaining if signal_group(group, number)]
         deadline = time.monotonic() + grace_seconds
         while remaining and time.monotonic() < deadline:
             reap()
-            remaining = [group for group in remaining if signal_group(group, 0)]
+            remaining = [group for group in remaining if is_group_running(group)]
             if remaining:
                 time.sleep(0.05)
     reap()
+    return remaining
 
 
 @contextmanager

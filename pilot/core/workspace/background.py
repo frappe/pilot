@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from pilot.exceptions import BenchError
 from pilot.internal.host_resources import LocalPort
-from pilot.managers.processes.spawned import locked_directory
+from pilot.managers.processes.spawned import PidFile, locked_directory
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -102,7 +102,10 @@ class BackgroundRunner:
             try:
                 stack.enter_context(locked_directory(self.bench.pids_path, timeout))
             except FileNotFoundError as error:
-                raise BenchError(f"Bench '{self.bench.config.name}' is being deleted.") from error
+                raise BenchError(
+                    f"Bench '{self.bench.config.name}' is being deleted, or its setup is incomplete. "
+                    "Run: pilot dev setup"
+                ) from error
             except TimeoutError as error:
                 raise BenchError(f"Another start did not finish within {timeout} seconds.") from error
             yield
@@ -167,22 +170,22 @@ class BackgroundRunner:
         """Stop the bench and wait until it is gone. False when it was not running."""
         manager = self.process_manager
         manager.ensure_no_legacy_runner()
-        pid = manager.running_pid
-        if pid is not None:
-            # Not manager.stop(), which would signal a runner that started since.
+        runner = PidFile(manager.pid_file).record
+        if runner is None or not manager.is_runner(runner):
+            return manager.stop_orphans()
+        # Not manager.stop(), which would signal a runner that started since.
+        for number in (signal.SIGTERM, signal.SIGKILL):
             with suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGTERM)
-            if not self.wait_until_gone(pid):
-                with suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
-                if not self.wait_until_gone(pid):
-                    raise BenchError(f"Process {pid} could not be killed.")
-        return manager.stop_orphans() or pid is not None
+                os.kill(runner[0], number)
+            if self.wait_until_gone(runner):
+                manager.stop_orphans()
+                return True
+        raise BenchError(f"Process {runner[0]} could not be killed.")
 
-    def wait_until_gone(self, pid: int) -> bool:
-        """Whether the runner with this pid ends within the timeout."""
+    def wait_until_gone(self, runner: tuple[int, str]) -> bool:
+        """Whether this runner ends within the timeout. A later one can have the same pid."""
         deadline = time.monotonic() + self.stop_timeout_seconds
-        while self.process_manager.running_pid == pid:
+        while self.process_manager.is_runner(runner):
             if time.monotonic() > deadline:
                 return False
             time.sleep(0.2)
