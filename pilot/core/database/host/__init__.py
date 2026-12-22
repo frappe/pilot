@@ -5,12 +5,24 @@ from typing import TYPE_CHECKING
 from pilot.core.database.host import actions
 from pilot.core.peer import LocalPeer, Peer
 from pilot.core.peer.action import NoRequest, ProgressReporter
+from pilot.core.peer.wire import InvalidRequestError
+from pilot.exceptions import DatabaseError
 
 if TYPE_CHECKING:
+    from datetime import datetime
     from pathlib import Path
 
     from pilot.config import BenchConfig
+    from pilot.core.database.base import (
+        BinlogFile,
+        DatabaseProcess,
+        DatabaseSize,
+        LockWaitRow,
+        PerformanceSection,
+    )
     from pilot.core.database.configurations import DatabaseConfigurationChange
+    from pilot.core.database.deadlocks import DeadlockReport
+    from pilot.core.database.slow_log import SlowQueryReport
 
 
 class DatabaseHost:
@@ -97,3 +109,59 @@ class DatabaseHost:
     def set_configuration(self, name: str, value: actions.VariableValue) -> bool:
         """Set a server variable; return whether a restart is needed."""
         return self.peer.call(actions.SET_CONFIGURATION, actions.VariableAssignment(name, value))
+
+    def get_diagnostics(self) -> actions.DatabaseDiagnostics:
+        """Open connections, lock waits, the binary log and the Performance Schema state."""
+        return self.peer.call(actions.GET_DIAGNOSTICS, NoRequest())
+
+    def get_processes(self, database: str | None = None) -> list[DatabaseProcess]:
+        """The connections to one database, or to the whole server."""
+        return self.peer.call(actions.GET_PROCESSES, actions.DatabaseScope(database))
+
+    def kill_process(self, process_id: int) -> None:
+        """Drop a connection and roll back what it was running."""
+        self.peer.call(actions.KILL_PROCESS, actions.ProcessId(process_id))
+
+    def get_lock_wait_rows(self, database: str | None = None) -> list[LockWaitRow]:
+        """The lock waits in one database, or in the whole server."""
+        return self.peer.call(actions.GET_LOCK_WAIT_ROWS, actions.DatabaseScope(database))
+
+    def get_deadlocks(
+        self, database: str | None = None, since: datetime | None = None, until: datetime | None = None
+    ) -> DeadlockReport:
+        """The recent deadlocks in one database, or in the whole server, between two moments."""
+        request = actions.DeadlockFilter(
+            database, since.isoformat() if since else None, until.isoformat() if until else None
+        )
+        return self.peer.call(actions.GET_DEADLOCKS, request)
+
+    def get_slow_queries(self, database: str | None = None) -> SlowQueryReport:
+        """The slow query report for one database, or for the whole server."""
+        return self.peer.call(actions.GET_SLOW_QUERIES, actions.DatabaseScope(database))
+
+    def get_performance_section(
+        self, kind: actions.PerformanceSectionKind, database: str | None, limit: int, offset: int
+    ) -> PerformanceSection:
+        """One page of a performance report section, for one database or the whole server."""
+        page = actions.PerformanceSectionPage(kind, database, limit, offset)
+        return self.peer.call(actions.GET_PERFORMANCE_SECTION, page)
+
+    def get_size(self) -> DatabaseSize:
+        """The size of every database on the server."""
+        return self.peer.call(actions.GET_SIZE, NoRequest())
+
+    def get_free_disk_bytes(self) -> int | None:
+        """Free space on the data directory's disk, or None when it cannot be measured."""
+        return self.peer.call(actions.GET_FREE_DISK_BYTES, NoRequest())
+
+    def get_binlog_files(self) -> list[BinlogFile]:
+        """The binary log files; empty when the binary log is off."""
+        return self.peer.call(actions.GET_BINLOG_FILES, NoRequest())
+
+    def purge_binlogs(self, up_to: str) -> None:
+        """Purge the binary logs before a file and keep that file. A name that no binary log can
+        have is unknown, as the server would answer."""
+        try:
+            self.peer.call(actions.PURGE_BINLOGS, actions.BinlogPurge(up_to))
+        except InvalidRequestError as error:
+            raise DatabaseError(f"Unknown binlog file: {up_to}") from error

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from datetime import datetime
+from typing import TYPE_CHECKING, TypeVar
 
+from pilot.core.database import make_database
 from pilot.core.database.configurations import DatabaseConfigurationChange, DatabaseConfigurations
 from pilot.core.database.host import actions
 from pilot.core.database.quick_actions import DatabaseQuickActions
@@ -12,11 +14,23 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pilot.config import BenchConfig
+    from pilot.core.database.base import (
+        BinlogFile,
+        DatabaseProcess,
+        DatabaseSize,
+        LockWaitRow,
+        PerformanceSection,
+    )
+    from pilot.core.database.deadlocks import DeadlockReport
+    from pilot.core.database.slow_log import SlowQueryReport
+
+Value = TypeVar("Value")
 
 
 class DatabaseActionHandlers:
     """Runs the database actions. It runs on the host that runs the database server, so it is the
-    only caller of the database managers that the rest of Pilot reaches through DatabaseHost."""
+    only caller of the admin engine and the database managers that the rest of Pilot reaches
+    through DatabaseHost."""
 
     def __init__(self, config: BenchConfig, benches_root: Path) -> None:
         self.config = config
@@ -41,6 +55,17 @@ class DatabaseActionHandlers:
         registry.register(actions.GET_CONFIGURATIONS, self.get_configurations)
         registry.register(actions.PREPARE_CONFIGURATION_CHANGE, self.prepare_configuration_change)
         registry.register(actions.SET_CONFIGURATION, self.set_configuration)
+        registry.register(actions.GET_DIAGNOSTICS, self.get_diagnostics)
+        registry.register(actions.GET_PROCESSES, self.get_processes)
+        registry.register(actions.KILL_PROCESS, self.kill_process)
+        registry.register(actions.GET_LOCK_WAIT_ROWS, self.get_lock_wait_rows)
+        registry.register(actions.GET_DEADLOCKS, self.get_deadlocks)
+        registry.register(actions.GET_SLOW_QUERIES, self.get_slow_queries)
+        registry.register(actions.GET_PERFORMANCE_SECTION, self.get_performance_section)
+        registry.register(actions.GET_SIZE, self.get_size)
+        registry.register(actions.GET_FREE_DISK_BYTES, self.get_free_disk_bytes)
+        registry.register(actions.GET_BINLOG_FILES, self.get_binlog_files)
+        registry.register(actions.PURGE_BINLOGS, self.purge_binlogs)
         return registry
 
     def get_status(self, request: NoRequest) -> actions.DatabaseStatus:
@@ -112,3 +137,62 @@ class DatabaseActionHandlers:
 
     def set_configuration(self, request: actions.VariableAssignment) -> bool:
         return DatabaseConfigurations(self.config).set(request.name, request.value)
+
+    def get_diagnostics(self, request: NoRequest) -> actions.DatabaseDiagnostics:
+        """A section the engine has no concept of stays empty, so it does not fail the summary."""
+        database = make_database(self.config)
+        binlog = get_if_supported(database.get_binlog_status)
+        return actions.DatabaseDiagnostics(
+            active_connections=database.get_active_connections(),
+            lock_waits=database.get_lock_waits(),
+            binlog=binlog,
+            performance_schema_enabled=get_if_supported(lambda: database.is_performance_schema_enabled)
+            or False,
+        )
+
+    def get_processes(self, request: actions.DatabaseScope) -> list[DatabaseProcess]:
+        return make_database(self.config).get_process_list(request.database or "")
+
+    def kill_process(self, request: actions.ProcessId) -> None:
+        make_database(self.config).kill_process(request.process_id)
+
+    def get_lock_wait_rows(self, request: actions.DatabaseScope) -> list[LockWaitRow]:
+        return make_database(self.config).get_lock_wait_rows(request.database or "")
+
+    def get_deadlocks(self, request: actions.DeadlockFilter) -> DeadlockReport:
+        since = datetime.fromisoformat(request.since) if request.since else None
+        until = datetime.fromisoformat(request.until) if request.until else None
+        return make_database(self.config).get_deadlocks(request.database or "", since=since, until=until)
+
+    def get_slow_queries(self, request: actions.DatabaseScope) -> SlowQueryReport:
+        return make_database(self.config).get_slow_queries(request.database or "")
+
+    def get_performance_section(self, request: actions.PerformanceSectionPage) -> PerformanceSection:
+        database = make_database(self.config)
+        read = {
+            actions.PerformanceSectionKind.TIME_CONSUMING_QUERIES: database.get_time_consuming_queries,
+            actions.PerformanceSectionKind.FULL_TABLE_SCAN_QUERIES: database.get_full_table_scan_queries,
+            actions.PerformanceSectionKind.UNUSED_INDEXES: database.get_unused_indexes,
+            actions.PerformanceSectionKind.REDUNDANT_INDEXES: database.get_redundant_indexes,
+        }[request.kind]
+        return read(request.database or "", request.limit, request.offset)
+
+    def get_size(self, request: NoRequest) -> DatabaseSize:
+        return make_database(self.config).get_database_size()
+
+    def get_free_disk_bytes(self, request: NoRequest) -> int | None:
+        return make_database(self.config).get_free_disk_bytes()
+
+    def get_binlog_files(self, request: NoRequest) -> list[BinlogFile]:
+        return make_database(self.config).get_binlog_files()
+
+    def purge_binlogs(self, request: actions.BinlogPurge) -> None:
+        make_database(self.config).purge_binlogs(request.up_to)
+
+
+def get_if_supported(read: Callable[[], Value]) -> Value | None:
+    """The value, or None when the engine has no such section."""
+    try:
+        return read()
+    except NotImplementedError:
+        return None
