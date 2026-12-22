@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import os
-import shutil
 import signal
 import socket
 import struct
@@ -352,13 +351,14 @@ def _free_port() -> int:
         return server.getsockname()[1]
 
 
-@pytest.mark.skipif(shutil.which("ss") is None, reason="needs ss")
 def test_stop_without_a_runner_only_stops_its_own_wizard(tmp_path: Path, monkeypatch) -> None:
     manager = _manager(tmp_path, monkeypatch)
     config = manager.bench.config
     config.http_port, config.admin.port = _free_port(), _free_port()
     web = _listen(config.http_port)
-    other = _listen(config.admin.port, "admin.backend.run_server", "--bench-root", "/elsewhere", "--port")
+    other = _listen(
+        config.admin.port, "-m", "admin.backend.run_server", "--bench-root", "/elsewhere", "--wizard"
+    )
 
     with pytest.raises(BenchError, match="not running"):
         manager.stop()
@@ -369,7 +369,7 @@ def test_stop_without_a_runner_only_stops_its_own_wizard(tmp_path: Path, monkeyp
     other.wait()
 
     root = str(manager.bench.path)
-    wizard = _listen(config.admin.port, "admin.backend.run_server", "--bench-root", root, "--port")
+    wizard = _listen(config.admin.port, "-m", "admin.backend.run_server", "--bench-root", root, "--wizard")
     manager.stop()
     assert wizard.wait(timeout=5) == -signal.SIGTERM
 

@@ -154,6 +154,17 @@ def get_members(group: int) -> list[int]:
     return [int(pid) for pid, process_group in rows if int(process_group) == group]
 
 
+def find_pids(*parts: str) -> set[int]:
+    """The processes of this user whose command line contains every part."""
+    try:
+        command = ["ps", "-ww", "-U", str(os.getuid()), "-o", "pid=", "-o", "args="]
+        result = subprocess.run(command, capture_output=True, text=True)
+    except FileNotFoundError:
+        return set()
+    rows = [line.strip().partition(" ") for line in result.stdout.splitlines()]
+    return {int(pid) for pid, _, arguments in rows if all(part in arguments for part in parts)}
+
+
 def has_variable(pid: int, assignment: str) -> bool:
     """Whether the process started with this NAME=value in its environment."""
     if sys.platform != "linux":

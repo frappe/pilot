@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shlex
 import signal
 import subprocess
@@ -17,7 +16,13 @@ from pilot.exceptions import BenchError
 from pilot.managers.environment import AdminEnvManager
 from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.processes.definitions import ProcessDefinition, ProcessDefinitionBuilder, ProcessState
-from pilot.managers.processes.spawned import RUNNER_VARIABLE, PidFile, locked_directory, read_ps, stop_groups
+from pilot.managers.processes.spawned import (
+    RUNNER_VARIABLE,
+    PidFile,
+    find_pids,
+    locked_directory,
+    stop_groups,
+)
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
@@ -32,19 +37,6 @@ def _tcp_port_open(port: int, host: str = "127.0.0.1") -> bool:
             return True
     except OSError:
         return False
-
-
-def _wizard_pids(port: int, bench_root: Path) -> set[int]:
-    """Pids of this bench's setup wizard on the port. It has no pid file."""
-    try:
-        listeners = subprocess.run(
-            ["ss", "-H", "-ltnp", f"sport = :{port}"], capture_output=True, text=True, timeout=5
-        )
-    except (FileNotFoundError, subprocess.SubprocessError):
-        return set()
-    marker = f"admin.backend.run_server --bench-root {bench_root} "
-    pids = {int(pid) for pid in re.findall(r"pid=(\d+)", listeners.stdout)}
-    return {pid for pid in pids if marker in read_ps(pid, "args")}
 
 
 class ProcessManager:
@@ -216,7 +208,8 @@ class ProcessManager:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
             return
-        wizard_pids = _wizard_pids(self.bench.config.admin.port, self.bench.path)
+        # The setup wizard has no pid file.
+        wizard_pids = find_pids(f"-m admin.backend.run_server --bench-root {self.bench.path} ", "--wizard")
         for pid in wizard_pids:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
