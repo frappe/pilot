@@ -171,7 +171,8 @@ def test_cancel_force_kills_a_term_resistant_task_group(tmp_path: Path) -> None:
 
     try:
         deadline = time.monotonic() + 5
-        while not child_pid_path.exists() and time.monotonic() < deadline:
+        # The file exists for a moment before the pid is in it.
+        while not (child_pid_path.exists() and child_pid_path.read_text()) and time.monotonic() < deadline:
             time.sleep(0.01)
         child_pid = int(child_pid_path.read_text())
 
