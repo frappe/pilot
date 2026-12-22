@@ -104,15 +104,16 @@ def test_process_identity_rejects_mismatched_ownership(
 
 
 def test_missing_process_identity_is_dead() -> None:
-    argv = [sys.executable, "-c", "pass"]
+    argv = [sys.executable, "-c", "input()"]
     inspector = ProcessInspector()
     process = subprocess.Popen(
         argv,
+        stdin=subprocess.PIPE,
         start_new_session=True,
         env={**os.environ, "BENCH_TASK_LAUNCH_ID": "gone"},
     )
     identity = inspector.capture(process.pid, argv, "gone")
-    process.wait(timeout=5)
+    process.communicate(b"\n", timeout=5)
 
     assert inspector.inspect(identity, argv) == ProcessOwnership.DEAD
 
