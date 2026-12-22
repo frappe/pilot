@@ -39,7 +39,7 @@ Moment = Annotated[
         42,
     ),
 ]
-BinlogFileName = Annotated[str, Pattern(r"[^\x00-\x1f\x7f/]+", 255)]
+BinlogFileName = Annotated[str, Pattern(r"[A-Za-z0-9_.-]+", 255)]
 
 
 @dataclass

@@ -83,7 +83,7 @@ class DatabaseHost:
 
     def set_performance_schema(self, is_enabled: bool, on_progress: ProgressReporter | None = None) -> bool:
         """Turn the Performance Schema on or off; return whether it changed. A change restarts the
-        server between restart_started and restart_finished."""
+        server between restart_started and restart_finished, or restart_failed."""
         return self.peer.call(
             actions.SET_PERFORMANCE_SCHEMA, actions.PerformanceSchemaState(is_enabled), on_progress
         )

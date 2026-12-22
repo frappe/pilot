@@ -89,6 +89,7 @@ def apply_performance_schema(outcome: str):
         try:
             restart_executor(restart)
         except DatabaseError as error:
+            print("rollback")
             raise DatabaseError("Could not apply the Performance Schema change.") from error
         return True
 
@@ -113,6 +114,7 @@ def apply_performance_schema(outcome: str):
                 "STEP configure Enabling Performance Schema",
                 "STEP restart,lucide-refresh-cw Restarting MariaDB",
                 "STEP-FAILED restart",
+                "rollback",
                 "STEP-FAILED configure",
                 "Error: Could not apply the Performance Schema change.",
             ],

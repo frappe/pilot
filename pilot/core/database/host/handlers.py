@@ -114,11 +114,15 @@ class DatabaseActionHandlers:
     def set_performance_schema(
         self, request: actions.PerformanceSchemaState, report: ProgressReporter
     ) -> bool:
-        """Report the restart as it starts and finishes, so the caller can show it as its own step."""
+        """Report the restart as it starts and ends, so the caller can show it as its own step."""
 
         def restart(run_restart: Callable[[], None]) -> None:
             report("restart_started")
-            run_restart()
+            try:
+                run_restart()
+            except Exception:
+                report("restart_failed")
+                raise
             report("restart_finished")
 
         return DatabaseQuickActions(self.config).set_performance_schema(

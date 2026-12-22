@@ -37,6 +37,8 @@ class SetPerformanceSchemaTask(Task):
                     restart_step.enter_context(
                         self.step("restart", "Restarting MariaDB", "lucide-refresh-cw")
                     )
+                elif progress == "restart_failed":
+                    self.mark_step_failed("restart")
                 else:
                     restart_step.close()
 
