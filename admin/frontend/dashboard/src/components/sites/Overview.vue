@@ -828,9 +828,9 @@ onMounted(load)
               <div
                 v-for="fact in siteFacts"
                 :key="fact.label"
-                class="flex justify-between items-center gap-8 h-9 text-base"
+                class="flex justify-between items-center gap-4 h-9 text-base"
               >
-                <dt class="text-ink-gray-6">{{ fact.label }}</dt>
+                <dt class="shrink-0 text-ink-gray-6">{{ fact.label }}</dt>
 
                 <dd v-if="fact.label === 'Apps'" class="flex items-center gap-1">
                   <AppIcon
@@ -853,7 +853,12 @@ onMounted(load)
                   </RouterLink>
                 </dd>
 
-                <dd v-else class="tabular-nums" :class="fact.tone || 'text-ink-gray-8'">
+                <dd
+                  v-else
+                  class="min-w-0 tabular-nums truncate"
+                  :class="fact.tone || 'text-ink-gray-8'"
+                  :title="fact.value"
+                >
                   {{ fact.value }}
                 </dd>
               </div>

@@ -62,5 +62,6 @@ test('Checks for app updates from site actions', async ({ page }) => {
   await page.getByRole('menuitem', { name: 'Check for updates' }).click()
 
   await expect(page.getByText('Updates are available')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Update available' })).toBeVisible()
+  await page.getByRole('button', { name: 'Update available' }).click()
+  await expect(page.getByText('Updates every site on this bench')).toBeVisible()
 })

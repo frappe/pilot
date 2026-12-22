@@ -233,12 +233,13 @@ const submit = async () => {
           />
         </div>
 
-        <div v-else class="gap-1 grid sm:grid-cols-2 auto-rows-min -mx-2 h-64 overflow-y-auto">
+        <div v-else class="gap-x-1 gap-y-2 grid sm:grid-cols-2 auto-rows-min -mx-2 h-64 overflow-y-auto">
           <Button
             v-for="app in restApps"
             :key="app.name"
             class="justify-start"
             variant="ghost"
+            size="md"
             :label="app.title || app.name"
             @click="toggleApp(app.name)"
           >
@@ -263,7 +264,7 @@ const submit = async () => {
         <Button label="Cancel" @click="close" />
         <Button
           variant="solid"
-          :label="newSiteName ? `Create ${newSiteName}` : 'Create site'"
+          label="Create"
           :loading="creating"
           :disabled="!newSiteName || loading"
           @click="submit"
