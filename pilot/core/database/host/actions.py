@@ -162,7 +162,7 @@ SET_PERFORMANCE_SCHEMA = Action[PerformanceSchemaState, bool](
     name="database.set_performance_schema",
     request=PerformanceSchemaState,
     response=bool,
-    progress=("restart_started", "restart_finished"),
+    progress=("restart_started", "restart_failed", "restart_finished"),
 )
 SET_INNODB_BUFFER_POOL_SIZE = Action[InnoDBBufferPoolSize, bool](
     name="database.set_innodb_buffer_pool_size", request=InnoDBBufferPoolSize, response=bool

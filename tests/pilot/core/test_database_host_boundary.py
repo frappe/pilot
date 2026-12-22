@@ -7,7 +7,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 ENGINE_NAMES = frozenset(
-    {"MariaDBManager", "PostgresManager", "DatabaseQuickActions", "DatabaseConfigurations", "make_database"}
+    {
+        "MariaDBManager",
+        "PostgresManager",
+        "DatabaseQuickActions",
+        "DatabaseConfigurations",
+        "make_database",
+        "MariaDB",
+        "PostgreSQL",
+    }
 )
 
 # A path names one module; a path that ends in "/" names a package and every module in it.
