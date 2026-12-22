@@ -118,7 +118,11 @@ class BackgroundRunner:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-        self.process_manager.stop_orphans()
+        try:
+            self.process_manager.stop_orphans()
+        except BenchError as error:
+            # The caller raises why the start failed.
+            print(error, file=sys.stderr)
 
     def spawn(self, watch: bool) -> subprocess.Popen:
         """Run the foreground start in its own session, so it outlives this command."""
@@ -167,11 +171,12 @@ class BackgroundRunner:
         return "\n".join([*self.get_log_lines(self.failure_log_lines), f"Full log: {self.log_file}"])
 
     def stop(self) -> bool:
-        """Stop the bench and wait until it is gone. False when it was not running."""
+        """Stop the bench and wait until it is gone. False when it was not running. Raise when a
+        process is still there."""
         manager = self.process_manager
         manager.ensure_no_legacy_runner()
-        runner = PidFile(manager.pid_file).record
-        if runner is None or not manager.is_runner(runner):
+        runner = self.wait_for_runner()
+        if runner is None:
             return manager.stop_orphans()
         # Not manager.stop(), which would signal a runner that started since.
         for number in (signal.SIGTERM, signal.SIGKILL):
@@ -181,6 +186,36 @@ class BackgroundRunner:
                 manager.stop_orphans()
                 return True
         raise BenchError(f"Process {runner[0]} could not be killed.")
+
+    def wait_for_runner(self) -> tuple[int, str] | None:
+        """The pid and start of the runner. A background start has none for its first moments, so
+        this waits for it. None when the bench neither runs nor starts."""
+        manager = self.process_manager
+        deadline = time.monotonic() + self.stop_timeout_seconds
+        while True:
+            # Checked first: a start could finish between the two checks.
+            is_starting = self.is_starting
+            runner = PidFile(manager.pid_file).record
+            if manager.is_runner(runner):
+                return runner
+            if not is_starting:
+                return None
+            if time.monotonic() > deadline:
+                raise BenchError(
+                    f"Bench '{self.bench.config.name}' is being started or deleted. Try again later."
+                )
+            time.sleep(0.1)
+
+    @property
+    def is_starting(self) -> bool:
+        """Whether a background start is at work, or a drop, which holds the same lock."""
+        try:
+            with locked_directory(self.bench.pids_path, 0):
+                return False
+        except TimeoutError:
+            return True
+        except FileNotFoundError:
+            return False
 
     def wait_until_gone(self, runner: tuple[int, str]) -> bool:
         """Whether this runner ends within the timeout. A later one can have the same pid."""

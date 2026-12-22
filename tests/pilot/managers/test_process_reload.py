@@ -22,7 +22,9 @@ from pilot.managers.processes.definitions import ProcessDefinition
 from pilot.managers.processes.local import ProcessManager
 from pilot.managers.processes.spawned import (
     RUNNER_VARIABLE,
+    WIZARD_VARIABLE,
     PidFile,
+    find_pids,
     parse_elapsed_time,
     read_ps,
     read_start,
@@ -67,7 +69,7 @@ def test_reload_request_restarts_web_but_not_admin(tmp_path: Path, monkeypatch) 
     originals = {name: proc.pid for name, proc in manager._procs.items()}
 
     terminated: list[int] = []
-    monkeypatch.setattr(manager, "_terminate", lambda proc: terminated.append(proc.pid))
+    monkeypatch.setattr(manager, "_terminate", lambda proc: not terminated.append(proc.pid))
     monkeypatch.setattr(manager, "_spawn", lambda pd: manager._procs.__setitem__(pd.name, "restarted"))
 
     manager.reload_request_file.write_text("web")
@@ -90,7 +92,7 @@ def test_workload_reload_skips_admin_and_redis(tmp_path: Path, monkeypatch) -> N
     manager._procs = dict.fromkeys(definitions, "running")
 
     restarted: list[str] = []
-    monkeypatch.setattr(manager, "_terminate", lambda proc: None)
+    monkeypatch.setattr(manager, "_terminate", lambda proc: True)
     monkeypatch.setattr(manager, "_spawn", lambda pd: restarted.append(pd.name))
 
     manager.reload_request_file.write_text("workload")
@@ -333,14 +335,18 @@ def test_a_second_runner_leaves_the_first_ones_processes_alone(tmp_path: Path, m
     web.kill()
 
 
-def _listen(port: int, *arguments: str) -> subprocess.Popen:
+def _listen(port: int, *arguments: str, **environment: str) -> subprocess.Popen:
     script = f"""
 import socket, time
 server = socket.create_server(("127.0.0.1", {port}))
 print("ready", flush=True)
 time.sleep(60)
 """
-    process = subprocess.Popen([sys.executable, "-c", script, *arguments], stdout=subprocess.PIPE)
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, *arguments],
+        stdout=subprocess.PIPE,
+        env={**os.environ, **environment},
+    )
     assert process.stdout is not None
     assert process.stdout.readline()
     return process
@@ -355,23 +361,50 @@ def test_stop_without_a_runner_only_stops_its_own_wizard(tmp_path: Path, monkeyp
     manager = _manager(tmp_path, monkeypatch)
     config = manager.bench.config
     config.http_port, config.admin.port = _free_port(), _free_port()
-    web = _listen(config.http_port)
-    other = _listen(
-        config.admin.port, "-m", "admin.backend.run_server", "--bench-root", "/elsewhere", "--wizard"
-    )
+    root = str(manager.bench.path)
+    command = ["-m", "admin.backend.run_server", "--bench-root"]
+    others = [
+        _listen(config.http_port),
+        _listen(_free_port(), *command, "/elsewhere", "--wizard", **{WIZARD_VARIABLE: "/elsewhere"}),
+        # For example a shell whose script mentions the wizard.
+        _listen(_free_port(), *command, root, "--wizard"),
+    ]
 
     with pytest.raises(BenchError, match="not running"):
         manager.stop()
-    assert web.poll() is None
-    assert other.poll() is None
-    web.kill()
-    other.kill()
-    other.wait()
 
-    root = str(manager.bench.path)
-    wizard = _listen(config.admin.port, "-m", "admin.backend.run_server", "--bench-root", root, "--wizard")
+    wizard = _listen(config.admin.port, *command, root, "--wizard", **{WIZARD_VARIABLE: root})
     manager.stop()
     assert wizard.wait(timeout=5) == -signal.SIGTERM
+    assert [other.poll() for other in others] == [None] * 3
+    for other in others:
+        other.kill()
+        other.wait()
+
+
+def test_a_command_line_that_is_not_text_does_not_hide_the_others(tmp_path: Path, monkeypatch) -> None:
+    ps = tmp_path / "ps"
+    ps.write_text("#!/bin/sh\nprintf '  41 other \\377\\n  42 find-me\\nfind-me on a second line\\n'\n")
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+
+    assert find_pids("find-me") == {42}
+
+
+def test_a_reload_does_not_replace_a_process_that_cannot_be_stopped(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    process = _leftover(manager, "web")
+    manager._procs["web"] = process
+    record = (manager.bench.pids_path / "web.pid").read_text()
+    manager.reload_request_file.write_text("web")
+    monkeypatch.setattr("pilot.managers.processes.local.stop_groups", lambda groups, *_, **__: list(groups))
+
+    manager._apply_reload_request({"web": _definition("web")})
+
+    assert manager._procs["web"] is process
+    assert (manager.bench.pids_path / "web.pid").read_text() == record
+    process.kill()
+    process.wait()
 
 
 def test_a_group_member_that_outlives_its_leader_is_killed() -> None:
@@ -490,7 +523,8 @@ def test_the_group_of_an_older_pilot_is_kept_after_its_leader_ended(tmp_path: Pa
     pid_file = manager.bench.pids_path / "web.pid"
     pid_file.write_text(str(leader.pid))
 
-    assert manager.stop_orphans() is False
+    with pytest.raises(BenchError, match="could not stop it"):
+        manager.stop_orphans()
     assert pid_file.exists()
 
     os.kill(member, signal.SIGKILL)
@@ -512,8 +546,9 @@ def test_a_leftover_that_sigkill_does_not_end_keeps_its_record(tmp_path: Path, m
     process = _leftover(manager, "web")
     monkeypatch.setattr("pilot.managers.processes.local.stop_groups", lambda groups, *_: list(groups))
 
-    with pytest.raises(BenchError, match="could not stop it"):
-        manager.clear_leftovers()
+    for stop in (manager.clear_leftovers, manager.stop_orphans, manager.stop):
+        with pytest.raises(BenchError, match="could not stop it"):
+            stop()
 
     assert (manager.bench.pids_path / "web.pid").exists()
     process.kill()
@@ -588,7 +623,11 @@ def test_a_leftover_group_without_its_leader_needs_the_marker(
     leader.stdin.close()
     leader.wait(timeout=5)
 
-    assert manager.stop_orphans() is is_ours
+    if is_ours:
+        assert manager.stop_orphans() is True
+    else:
+        with pytest.raises(BenchError, match="could not stop it"):
+            manager.stop_orphans()
 
     # An unproven leftover is reported again next time.
     assert (manager.bench.pids_path / "web.pid").exists() is not is_ours

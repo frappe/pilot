@@ -14,6 +14,8 @@ from pathlib import Path
 
 # Names the bench in the environment of every process its development runner starts.
 RUNNER_VARIABLE = "PILOT_RUNNER_BENCH"
+# Names the bench in the environment of its setup wizard, which has no pid file.
+WIZARD_VARIABLE = "PILOT_WIZARD_BENCH"
 
 
 def read_ps(pid: int, *fields: str) -> str:
@@ -158,11 +160,13 @@ def find_pids(*parts: str) -> set[int]:
     """The processes of this user whose command line contains every part."""
     try:
         command = ["ps", "-ww", "-U", str(os.getuid()), "-o", "pid=", "-o", "args="]
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
     except FileNotFoundError:
         return set()
     rows = [line.strip().partition(" ") for line in result.stdout.splitlines()]
-    return {int(pid) for pid, _, arguments in rows if all(part in arguments for part in parts)}
+    return {
+        int(pid) for pid, _, arguments in rows if pid.isdigit() and all(part in arguments for part in parts)
+    }
 
 
 def has_variable(pid: int, assignment: str) -> bool:
@@ -170,7 +174,7 @@ def has_variable(pid: int, assignment: str) -> bool:
     if sys.platform != "linux":
         try:
             command = ["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)]
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = subprocess.run(command, capture_output=True, text=True, errors="replace")
         except FileNotFoundError:
             return False
         return f" {assignment} " in f"{result.stdout.strip()} "

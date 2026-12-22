@@ -18,8 +18,10 @@ from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.processes.definitions import ProcessDefinition, ProcessDefinitionBuilder, ProcessState
 from pilot.managers.processes.spawned import (
     RUNNER_VARIABLE,
+    WIZARD_VARIABLE,
     PidFile,
     find_pids,
+    has_variable,
     locked_directory,
     stop_groups,
 )
@@ -208,13 +210,18 @@ class ProcessManager:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
             return
-        # The setup wizard has no pid file.
-        wizard_pids = find_pids(f"-m admin.backend.run_server --bench-root {self.bench.path} ", "--wizard")
+        wizard_pids = self._find_wizard()
         for pid in wizard_pids:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
         if not self.stop_orphans() and not wizard_pids:
             raise BenchError("Bench is not running.")
+
+    def _find_wizard(self) -> list[int]:
+        """The setup wizard, which has no pid file. Another program can hold the same text in its
+        command line, so the environment has to name the bench too."""
+        candidates = find_pids(f"-m admin.backend.run_server --bench-root {self.bench.path} ", "--wizard")
+        return [pid for pid in candidates if has_variable(pid, f"{WIZARD_VARIABLE}={self.bench.path}")]
 
     def is_running(self) -> bool:
         """Whether pilot start runs."""
@@ -252,17 +259,16 @@ class ProcessManager:
 
     def stop_orphans(self) -> bool:
         """Stop processes a killed pilot start left behind, which still hold the bench's
-        ports. True when there were any. Does nothing while a runner owns the processes."""
+        ports. True when there were any; raise when one is still there. Does nothing while a
+        runner owns the processes."""
         if not any(self.bench.pids_path.glob("*.pid")):
             return False
-        try:
-            with self.claim(timeout=1):
-                is_any_stopped = self._stop_orphans()
-                for message in self._leftover_messages:
-                    print(message, file=sys.stderr)
-                return is_any_stopped
-        except BenchError:
-            return False
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(self.claim(timeout=1))
+            except BenchError:
+                return False
+            return self.clear_leftovers()
 
     def _stop_orphans(self) -> bool:
         """Stop the leftover processes; the caller holds the runner lock."""
@@ -302,12 +308,14 @@ class ProcessManager:
             if (group := PidFile(path).group)
         ]
 
-    def clear_leftovers(self) -> None:
+    def clear_leftovers(self) -> bool:
         """Stop the leftover processes, and raise when one is still there. A new process would
-        take over its pid file, and a deleted bench would lose it. The caller holds the claim."""
-        self._stop_orphans()
+        take over its pid file, and a deleted bench would lose it. True when there were any. The
+        caller holds the claim."""
+        is_any_stopped = self._stop_orphans()
         if messages := self._leftover_messages:
             raise BenchError("\n".join(messages))
+        return is_any_stopped
 
     def stop_admin(self) -> None:
         """Do nothing; pilot start runs the Admin with the workload."""
@@ -370,12 +378,15 @@ class ProcessManager:
             if definition is None or name not in self._procs:
                 continue
             print(f"[{name}] reloading", file=sys.stderr)
-            self._terminate(self._procs[name])
-            self._spawn(definition)
+            if self._terminate(self._procs[name]):
+                self._spawn(definition)
+            else:
+                # A new process would take over the pid file, and the old one would be lost.
+                print(f"[{name}] could not be stopped, so it was not reloaded", file=sys.stderr)
 
-    def _terminate(self, proc: subprocess.Popen) -> None:
-        """Stop a process group, and kill it when it does not stop."""
-        stop_groups([proc.pid], self.stop_grace_seconds, reap=proc.poll)
+    def _terminate(self, proc: subprocess.Popen) -> bool:
+        """Stop a process group, and kill it when it does not stop. False when a member is left."""
+        return not stop_groups([proc.pid], self.stop_grace_seconds, reap=proc.poll)
 
     def _spawn(self, pd: ProcessDefinition) -> None:
         """Start a process and stream its output."""

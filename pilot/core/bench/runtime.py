@@ -254,6 +254,7 @@ class BenchRuntime:
         from admin.backend.frontend import ensure_admin_frontend, is_admin_frontend_built
         from pilot.core.server import Server
         from pilot.managers.environment import AdminEnvManager
+        from pilot.managers.processes.spawned import WIZARD_VARIABLE
 
         root = Server().root
         admin_mgr = AdminEnvManager(root)
@@ -267,7 +268,7 @@ class BenchRuntime:
         on_progress(f"  Open http://localhost:{port}/?sid={self.bench.issue_setup_link()} in your browser")
         on_progress("  The link signs you in and expires in an hour.\n")
 
-        env = {**os.environ, "PYTHONPATH": str(root)}
+        env = {**os.environ, "PYTHONPATH": str(root), WIZARD_VARIABLE: str(self.bench.path)}
         subprocess.run(
             [
                 str(admin_mgr.python),

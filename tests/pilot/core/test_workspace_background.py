@@ -282,6 +282,46 @@ def test_stop_kills_a_runner_that_ignores_sigterm(
     assert process.wait(timeout=5) == -signal.SIGKILL
 
 
+def test_stop_waits_for_the_runner_of_a_start_that_just_began(workspace: Workspace, pids: Path) -> None:
+    stopped: list[bool] = []
+    stop = threading.Thread(target=lambda: stopped.append(Workspace(workspace.root).background.stop()))
+
+    with locked_directory(pids, 0):
+        stop.start()
+        time.sleep(0.5)
+        assert stop.is_alive()
+        process = spawn_runner(workspace)
+        stop.join(timeout=10)
+
+    assert stopped == [True]
+    assert process.wait(timeout=5) == -signal.SIGTERM
+
+
+def test_stop_does_not_claim_success_while_a_start_has_no_runner(
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 0.2)
+
+    with locked_directory(pids, 0), pytest.raises(BenchError, match="being started or deleted"):
+        workspace.background.stop()
+
+
+def test_stop_raises_when_a_process_outlives_its_runner(
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = spawn_runner(workspace)
+    web = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    PidFile(pids / "web.pid").write(web.pid)
+    monkeypatch.setattr("pilot.managers.processes.local.stop_groups", lambda groups, *_: list(groups))
+
+    with pytest.raises(BenchError, match="could not stop it"):
+        workspace.background.stop()
+
+    assert runner.wait(timeout=5) == -signal.SIGTERM
+    web.kill()
+    web.wait()
+
+
 def test_waiting_for_another_start_counts_towards_the_timeout(workspace: Workspace, pids: Path) -> None:
     with (
         locked_directory(pids, 0),
