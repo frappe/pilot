@@ -181,24 +181,31 @@ def has_variable(pid: int, assignment: str) -> bool:
 
 
 def signal_group(group: int, number: int) -> bool:
-    """Signal a process group. False when none of our processes is left in it."""
+    """Signal a process group. False when it is gone. On macOS, a group whose last process is
+    exiting refuses a signal as if it were another user's, so a refusal does not mean gone."""
     try:
         os.killpg(group, number)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        pass
     return True
 
 
 def is_group_running(group: int) -> bool:
-    """Whether a process in the group runs. Zombies that nothing collects do not count."""
+    """Whether a process of this user in the group runs. Zombies that nothing collects do not count."""
     if not signal_group(group, 0):
         return False
+    command = ["ps", "-A", "-o", "pgid=", "-o", "uid=", "-o", "stat="]
     try:
-        result = subprocess.run(["ps", "-A", "-o", "pgid=", "-o", "stat="], capture_output=True, text=True)
+        result = subprocess.run(command, capture_output=True, text=True)
     except FileNotFoundError:
         return True
     rows = [line.split() for line in result.stdout.splitlines()]
-    return any(int(process_group) == group and state[0] != "Z" for process_group, state in rows)
+    return any(
+        int(process_group) == group and int(user) == os.getuid() and state[0] != "Z"
+        for process_group, user, state in rows
+    )
 
 
 def stop_groups(

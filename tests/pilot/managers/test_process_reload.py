@@ -383,12 +383,23 @@ def test_a_group_member_that_outlives_its_leader_is_killed() -> None:
     stop_groups([leader.pid], 0.5, reap=leader.poll)
 
     assert leader.returncode == -signal.SIGTERM
-    # An orphan that was killed stays in the group until init reaps it.
-    deadline = time.monotonic() + 5
-    with pytest.raises(ProcessLookupError):
-        while time.monotonic() < deadline:
-            os.killpg(leader.pid, 0)
-            time.sleep(0.05)
+    command = ["ps", "-A", "-o", "pgid=", "-o", "stat="]
+    rows = [line.split() for line in subprocess.check_output(command, text=True).splitlines()]
+    # An orphan that was killed stays in the group as a zombie until init reaps it.
+    assert all(state.startswith("Z") for group, state in rows if int(group) == leader.pid)
+
+
+def test_a_refused_signal_does_not_end_the_wait_for_a_group(monkeypatch) -> None:
+    """macOS refuses to signal a group whose last process is exiting."""
+    process = subprocess.Popen(["sleep", "0.5"], start_new_session=True)
+
+    def refuse(group: int, number: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr("pilot.managers.processes.spawned.os.killpg", refuse)
+
+    assert stop_groups([process.pid], 5, reap=process.poll) == []
+    assert process.returncode == 0
 
 
 def test_a_stop_while_processes_start_is_not_a_crash(tmp_path: Path, monkeypatch) -> None:
@@ -561,8 +572,10 @@ def test_a_leftover_group_without_its_leader_needs_the_marker(
 ) -> None:
     manager = _manager(tmp_path, monkeypatch)
     root = str(manager.bench.path) if is_ours else "/elsewhere"
+    # macOS hides the environment of its own programs, such as sleep.
+    script = '"$0" -c "import time; time.sleep(60)" & echo $!; read line'
     leader = subprocess.Popen(
-        ["sh", "-c", "sleep 60 & echo $!; read line"],
+        ["sh", "-c", script, sys.executable],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         start_new_session=True,
