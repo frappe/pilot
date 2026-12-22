@@ -1,9 +1,12 @@
 """Tests for the cached per-site storage report."""
 
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
+
+import pytest
 
 from pilot.config import BenchConfig
 from pilot.core.bench import Bench
@@ -26,19 +29,25 @@ def _make_site(bench: Bench, name: str, db_name: str = "site1_db") -> Path:
     return site_path
 
 
-def _collector(bench: Bench, schema_sizes: dict[str, int]) -> SiteStorageCollector:
-    bench._db = Mock()
-    bench._db.get_schema_sizes.return_value = schema_sizes
+@pytest.fixture
+def engine() -> Iterator[Mock]:
+    """The admin engine behind the bench's database host."""
+    with patch("pilot.core.database.host.handlers.make_database") as make_database:
+        yield make_database.return_value
+
+
+def _collector(bench: Bench, engine: Mock, schema_sizes: dict[str, int]) -> SiteStorageCollector:
+    engine.get_schema_sizes.return_value = schema_sizes
     return bench.site_storage
 
 
-def test_collect_splits_private_public_and_database(tmp_path: Path) -> None:
+def test_collect_splits_private_public_and_database(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     site_path = _make_site(bench, "site1.local")
     (site_path / "private" / "files" / "a.pdf").write_bytes(b"x" * 40960)
     (site_path / "public" / "files" / "b.jpg").write_bytes(b"x" * 20480)
 
-    report = _collector(bench, {"site1_db": 500}).collect()
+    report = _collector(bench, engine, {"site1_db": 500}).collect()
 
     usage = report.sites[0]
     assert usage.name == "site1.local"
@@ -48,12 +57,12 @@ def test_collect_splits_private_public_and_database(tmp_path: Path) -> None:
     assert usage.total_bytes == usage.private_bytes + usage.public_bytes + 500
 
 
-def test_collect_writes_one_file_per_bench(tmp_path: Path) -> None:
+def test_collect_writes_one_file_per_bench(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
     _make_site(bench, "site2.local", db_name="site2_db")
 
-    collector = _collector(bench, {"site1_db": 500, "site2_db": 700})
+    collector = _collector(bench, engine, {"site1_db": 500, "site2_db": 700})
     collector.collect()
 
     payload = json.loads(collector.path.read_text())
@@ -62,10 +71,10 @@ def test_collect_writes_one_file_per_bench(tmp_path: Path) -> None:
     assert payload["collected_at"]
 
 
-def test_get_report_serves_the_file_without_measuring_again(tmp_path: Path) -> None:
+def test_get_report_serves_the_file_without_measuring_again(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
-    collector = _collector(bench, {"site1_db": 500})
+    collector = _collector(bench, engine, {"site1_db": 500})
     collector.collect()
 
     with patch.object(SiteStorageCollector, "collect") as collect:
@@ -75,23 +84,23 @@ def test_get_report_serves_the_file_without_measuring_again(tmp_path: Path) -> N
     assert report.sites[0].database_bytes == 500
 
 
-def test_get_report_measures_when_the_file_is_missing(tmp_path: Path) -> None:
+def test_get_report_measures_when_the_file_is_missing(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
-    collector = _collector(bench, {"site1_db": 500})
+    collector = _collector(bench, engine, {"site1_db": 500})
 
     assert not collector.path.exists()
     assert collector.get_report().sites[0].database_bytes == 500
     assert collector.path.exists()
 
 
-def test_an_old_report_is_served_rather_than_measured_again(tmp_path: Path) -> None:
+def test_an_old_report_is_served_rather_than_measured_again(tmp_path: Path, engine: Mock) -> None:
     """Reading never measures: refreshing belongs to the timer and the
     refresh-storage-usage task, so a page load stays fast however old the
     numbers are."""
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
-    collector = _collector(bench, {"site1_db": 500})
+    collector = _collector(bench, engine, {"site1_db": 500})
     collector.collect()
 
     aged = datetime.now(UTC) - timedelta(days=30)
@@ -99,29 +108,29 @@ def test_an_old_report_is_served_rather_than_measured_again(tmp_path: Path) -> N
     payload["collected_at"] = aged.isoformat()
     collector.path.write_text(json.dumps(payload))
 
-    bench._db.get_schema_sizes.return_value = {"site1_db": 900}
+    engine.get_schema_sizes.return_value = {"site1_db": 900}
     report = collector.get_report()
 
     assert report.sites[0].database_bytes == 500
     assert report.collected_at == aged.isoformat()
 
 
-def test_collect_replaces_the_stored_report(tmp_path: Path) -> None:
+def test_collect_replaces_the_stored_report(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
-    collector = _collector(bench, {"site1_db": 500})
+    collector = _collector(bench, engine, {"site1_db": 500})
     collector.collect()
 
-    bench._db.get_schema_sizes.return_value = {"site1_db": 900}
+    engine.get_schema_sizes.return_value = {"site1_db": 900}
     collector.collect()
 
     assert collector.get_report().sites[0].database_bytes == 900
 
 
-def test_a_corrupt_file_is_measured_again_rather_than_raising(tmp_path: Path) -> None:
+def test_a_corrupt_file_is_measured_again_rather_than_raising(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
-    collector = _collector(bench, {"site1_db": 500})
+    collector = _collector(bench, engine, {"site1_db": 500})
     collector.path.parent.mkdir(parents=True, exist_ok=True)
     collector.path.write_text("{ truncated")
 
@@ -191,13 +200,13 @@ def test_a_timer_pass_removes_abandoned_backup_uploads(tmp_path: Path) -> None:
     assert recent.exists()
 
 
-def test_collect_keeps_one_total_per_site_per_day(tmp_path: Path) -> None:
+def test_collect_keeps_one_total_per_site_per_day(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
-    collector = _collector(bench, {"site1_db": 500})
+    collector = _collector(bench, engine, {"site1_db": 500})
 
     collector.collect()
-    bench._db.get_schema_sizes.return_value = {"site1_db": 900}
+    engine.get_schema_sizes.return_value = {"site1_db": 900}
     report = collector.collect()
 
     history = collector.get_history("site1.local")
@@ -205,10 +214,10 @@ def test_collect_keeps_one_total_per_site_per_day(tmp_path: Path) -> None:
     assert history[0].total_bytes == report.sites[0].total_bytes
 
 
-def test_history_drops_days_past_the_window(tmp_path: Path) -> None:
+def test_history_drops_days_past_the_window(tmp_path: Path, engine: Mock) -> None:
     bench = _bench(tmp_path)
     _make_site(bench, "site1.local")
-    collector = _collector(bench, {"site1_db": 500})
+    collector = _collector(bench, engine, {"site1_db": 500})
     start = datetime(2026, 1, 1, tzinfo=UTC)
     bench.logs_path.mkdir(parents=True, exist_ok=True)
     old_days = {

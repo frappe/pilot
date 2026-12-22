@@ -12,6 +12,7 @@ from pilot.core.database.base import (
     LockWaitRow,
     LockWaitStatus,
     PerformanceSection,
+    StorageComponent,
 )
 from pilot.core.database.configurations import DatabaseConfigurationChange
 from pilot.core.database.deadlocks import DeadlockReport
@@ -196,3 +197,12 @@ GET_BINLOG_FILES = Action[NoRequest, list[BinlogFile]](
     name="database.get_binlog_files", request=NoRequest, response=list[BinlogFile]
 )
 PURGE_BINLOGS = Action[BinlogPurge, None](name="database.purge_binlogs", request=BinlogPurge, response=None)
+GET_STORAGE_COMPONENTS = Action[NoRequest, list[StorageComponent]](
+    name="database.get_storage_components", request=NoRequest, response=list[StorageComponent]
+)
+GET_SCHEMA_SIZES = Action[NoRequest, dict[str, int]](
+    name="database.get_schema_sizes", request=NoRequest, response=dict[str, int]
+)
+GET_DATA_DIRECTORY = Action[NoRequest, str | None](
+    name="database.get_data_directory", request=NoRequest, response=str | None
+)

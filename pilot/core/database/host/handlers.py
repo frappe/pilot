@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         DatabaseSize,
         LockWaitRow,
         PerformanceSection,
+        StorageComponent,
     )
     from pilot.core.database.deadlocks import DeadlockReport
     from pilot.core.database.slow_log import SlowQueryReport
@@ -66,6 +67,9 @@ class DatabaseActionHandlers:
         registry.register(actions.GET_FREE_DISK_BYTES, self.get_free_disk_bytes)
         registry.register(actions.GET_BINLOG_FILES, self.get_binlog_files)
         registry.register(actions.PURGE_BINLOGS, self.purge_binlogs)
+        registry.register(actions.GET_STORAGE_COMPONENTS, self.get_storage_components)
+        registry.register(actions.GET_SCHEMA_SIZES, self.get_schema_sizes)
+        registry.register(actions.GET_DATA_DIRECTORY, self.get_data_directory)
         return registry
 
     def get_status(self, request: NoRequest) -> actions.DatabaseStatus:
@@ -188,6 +192,15 @@ class DatabaseActionHandlers:
 
     def purge_binlogs(self, request: actions.BinlogPurge) -> None:
         make_database(self.config).purge_binlogs(request.up_to)
+
+    def get_storage_components(self, request: NoRequest) -> list[StorageComponent]:
+        return make_database(self.config).get_storage_components()
+
+    def get_schema_sizes(self, request: NoRequest) -> dict[str, int]:
+        return make_database(self.config).get_schema_sizes()
+
+    def get_data_directory(self, request: NoRequest) -> str | None:
+        return make_database(self.config).get_data_directory()
 
 
 def get_if_supported(read: Callable[[], Value]) -> Value | None:

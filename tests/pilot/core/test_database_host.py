@@ -17,6 +17,7 @@ from pilot.core.database.base import (
     LockWaitStatus,
     PerformanceSection,
     RedundantIndex,
+    StorageComponent,
     TableSize,
     TimeConsumingQuery,
     UnusedIndex,
@@ -156,6 +157,22 @@ ROUND_TRIPS = [
         lambda host: host.get_binlog_files(),
         id="binlog files",
     ),
+    pytest.param(
+        "get_storage_components",
+        [StorageComponent("binlog", "binary log", 50), StorageComponent("slow_log", "slow query log", 0)],
+        lambda host: host.get_storage_components(),
+        id="storage components",
+    ),
+    pytest.param(
+        "get_schema_sizes",
+        {"_8703c0ab425e4c70": 500, "mysql": 100},
+        lambda host: host.get_schema_sizes(),
+        id="schema sizes",
+    ),
+    pytest.param(
+        "get_data_directory", "/var/lib/mysql/", lambda host: host.get_data_directory(), id="data directory"
+    ),
+    pytest.param("get_data_directory", None, lambda host: host.get_data_directory(), id="remote server"),
 ]
 
 

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         DatabaseSize,
         LockWaitRow,
         PerformanceSection,
+        StorageComponent,
     )
     from pilot.core.database.configurations import DatabaseConfigurationChange
     from pilot.core.database.deadlocks import DeadlockReport
@@ -165,3 +166,15 @@ class DatabaseHost:
             self.peer.call(actions.PURGE_BINLOGS, actions.BinlogPurge(up_to))
         except InvalidRequestError as error:
             raise DatabaseError(f"Unknown binlog file: {up_to}") from error
+
+    def get_storage_components(self) -> list[StorageComponent]:
+        """The disk use of the server's own files, such as its logs."""
+        return self.peer.call(actions.GET_STORAGE_COMPONENTS, NoRequest())
+
+    def get_schema_sizes(self) -> dict[str, int]:
+        """The bytes each database holds on disk, by database name."""
+        return self.peer.call(actions.GET_SCHEMA_SIZES, NoRequest())
+
+    def get_data_directory(self) -> str | None:
+        """The server's data directory, or None when the server is not on this host."""
+        return self.peer.call(actions.GET_DATA_DIRECTORY, NoRequest())
