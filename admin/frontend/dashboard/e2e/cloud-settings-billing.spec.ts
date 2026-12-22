@@ -689,7 +689,7 @@ test('a card network that Central routes to Stripe opens its card field in the p
   })
 
   await chooseTrialPlan(page)
-  await expect(page.getByText('Visa, RuPay')).toBeVisible()
+  await expect(page.getByText('Visa, RuPay', { exact: true })).toBeVisible()
   await page.getByText('Mastercard', { exact: true }).click()
   await page.getByRole('button', { name: 'Continue with Stripe' }).click()
 
@@ -713,4 +713,96 @@ test('Razorpay names a US$1 setup payment for a card billed in USD', async ({ pa
 
   await chooseTrialPlan(page)
   await expect(page.getByText('Razorpay shows a high limit. We charge only your monthly bill and refund the US$1 setup payment.')).toBeVisible()
+})
+
+const cardGateway = (name: string, networks: string[]) => ({
+  name, label: name, adapter_key: name, method_types: ['Card'], card_setup: 'in_app', networks,
+})
+
+// `confirm` is the body of confirmCardSetup in the Stripe.js stub.
+async function openStripeCard(page: Page, confirm: string, responses: Responses = {}) {
+  await page.route('https://js.stripe.com/v3/', (route) =>
+    route.fulfill({
+      contentType: 'application/javascript',
+      body: `let attempts = 0
+        window.Stripe = () => ({
+          elements: () => ({ create: (type, options) => {
+            document.body.dataset.cardColor = options.style.base.color
+            return { mount() {}, destroy() {} }
+          } }),
+          confirmCardSetup: async () => { attempts++; ${confirm} },
+        })`,
+    }),
+  )
+  const calls = await openBilling(page, {
+    get_billing: () => ({ message: billing() }),
+    get_account_url: accountLinks,
+    ...upgrade,
+    get_payment_gateways: () => ({ message: [cardGateway('Razorpay', ['visa', 'rupay']), cardGateway('Stripe', ['mastercard'])] }),
+    add_payment_method: () => ({ message: { payment_method: 'pm-2', client_secret: 'seti_1_secret', publishable_key: 'pk_test_1' } }),
+    confirm_payment_method: () => ({ message: { payment_method: 'pm-2', status: 'Active' } }),
+    ...responses,
+  })
+
+  await chooseTrialPlan(page)
+  await page.getByText('Mastercard', { exact: true }).click()
+  await page.getByRole('button', { name: 'Continue with Stripe' }).click()
+  await expect(page.getByText('Card details')).toBeVisible()
+  return calls
+}
+
+const callCount = (calls: { method: string }[], method: string) => calls.filter((call) => call.method === method).length
+
+test('the Stripe card field takes its text colour from the page', async ({ page }) => {
+  await openStripeCard(page, 'return {}')
+
+  const color = await page.getByText('Card details').locator('xpath=following-sibling::div').evaluate((node) => getComputedStyle(node).color)
+  await expect(page.locator('body')).toHaveAttribute('data-card-color', color)
+  expect(color).not.toBe('rgb(0, 0, 0)')
+})
+
+test('a Stripe card whose confirmation was lost is confirmed again without a new setup', async ({ page }) => {
+  let answers = 0
+  const calls = await openStripeCard(
+    page,
+    `return attempts === 1 ? {} : { error: { message: 'A processing error occurred.', setup_intent: { status: 'succeeded' } } }`,
+    { confirm_payment_method: () => (++answers === 1 ? { status: 500, body: {} } : { message: { payment_method: 'pm-2', status: 'Active' } }) },
+  )
+  await page.getByRole('button', { name: 'Save card' }).click()
+  await expect(page.getByText('Something went wrong. Please try again.')).toBeVisible()
+  await page.getByRole('button', { name: 'Save card' }).click()
+
+  await expect.poll(() => callCount(calls, 'confirm_payment_method')).toBe(2)
+  expect(callCount(calls, 'add_payment_method')).toBe(1)
+})
+
+test('a closed Stripe setup says so and offers a fresh start', async ({ page }) => {
+  const calls = await openStripeCard(page, `return { error: { message: 'A processing error occurred.', setup_intent: { status: 'canceled' } } }`)
+  await page.getByRole('button', { name: 'Save card' }).click()
+
+  await expect(page.getByText('This attempt was closed. Start again to add your card.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Continue with Stripe' })).toBeEnabled()
+  expect(callCount(calls, 'confirm_payment_method')).toBe(0)
+})
+
+test('an expired setup shows the reason from Central and offers a fresh start', async ({ page }) => {
+  await openStripeCard(page, 'return {}', {
+    confirm_payment_method: () => ({ message: { payment_method: 'pm-2', status: 'Expired', message: 'This setup expired. Start again to add it.' } }),
+  })
+  await page.getByRole('button', { name: 'Save card' }).click()
+
+  await expect(page.getByText('This setup expired. Start again to add it.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Continue with Stripe' })).toBeEnabled()
+})
+
+test('the Card choice names only the networks a gateway takes now', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => ({ message: billing() }),
+    get_account_url: accountLinks,
+    ...upgrade,
+    get_payment_gateways: () => ({ message: [cardGateway('Razorpay', []), cardGateway('Stripe', ['visa', 'mastercard'])] }),
+  })
+
+  await chooseTrialPlan(page)
+  await expect(page.getByText('Visa, Mastercard', { exact: true })).toBeVisible()
 })

@@ -77,11 +77,15 @@ const visibleGateways = computed(() =>
 
 const NETWORK_LABELS: Record<string, string> = { visa: 'Visa', mastercard: 'Mastercard', rupay: 'RuPay', amex: 'Amex' }
 
+const formatNetworks = (networks: string[]) => networks.map((network) => NETWORK_LABELS[network] || network).join(', ')
+
 // Central routes each network to one gateway, so the tile names the networks it takes now.
 const gatewayHint = (option: PaymentGateway) =>
   method.value === 'Card' && option.networks?.length
-    ? option.networks.map((network) => NETWORK_LABELS[network] || network).join(', ')
+    ? formatNetworks(option.networks)
     : option.subtitle
+
+const cardHint = computed(() => formatNetworks([...new Set((gateways.value || []).flatMap((g) => g.networks || []))]))
 
 const gateway = computed(() => visibleGateways.value.find((g) => g.name === selected.value))
 
@@ -89,7 +93,7 @@ const gateway = computed(() => visibleGateways.value.find((g) => g.name === sele
 const methods = computed(() =>
   METHODS.filter(
     (option) => option.value !== 'UPI Autopay' || (gateways.value || []).some((g) => g.adapter_key === 'Razorpay'),
-  ),
+  ).map((option) => (option.value === 'Card' && cardHint.value ? { ...option, hint: cardHint.value } : option)),
 )
 
 const paymentNote = computed(() => {
@@ -279,7 +283,7 @@ const finishConfirm = async (result: PaymentStatus) => {
   }
 
   // A failed setup is final: Central says why, so show it and let the customer start again.
-  if (result.status === 'Failed') {
+  if (['Failed', 'Expired', 'Cancelled'].includes(result.status)) {
     stripeSetup.value = null
     error.value = result.message || __('We could not verify this card. Try another card.')
     return
