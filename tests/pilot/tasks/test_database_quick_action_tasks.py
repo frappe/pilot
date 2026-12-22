@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from pilot.core.database.host import DatabaseHost
 from pilot.exceptions import DatabaseError
 from pilot.tasks.restart_database import RestartDatabaseTask
 from pilot.tasks.set_innodb_buffer_pool_size import SetInnoDBBufferPoolSizeTask
@@ -20,11 +21,11 @@ def test_database_mutation_tasks_cannot_be_cancelled_while_running() -> None:
 
 
 def test_restart_task_revalidates_and_runs_quick_action(tmp_path: Path) -> None:
-    bench = Mock()
+    bench = Mock(database_host=DatabaseHost.for_config(Mock()))
     actions = Mock()
     task = RestartDatabaseTask(bench=bench, bench_root=tmp_path)
 
-    with patch("pilot.tasks.restart_database.DatabaseQuickActions", return_value=actions):
+    with patch("pilot.core.database.host.handlers.DatabaseQuickActions", return_value=actions):
         task.run()
 
     actions.restart.assert_called_once()
