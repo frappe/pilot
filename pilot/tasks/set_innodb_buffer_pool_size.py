@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.exceptions import DatabaseError
 from pilot.tasks import Task, step
 
@@ -26,7 +25,7 @@ class SetInnoDBBufferPoolSizeTask(Task):
         """Set the InnoDB buffer pool size."""
         if type(self.size_mb) is not int:
             raise DatabaseError("InnoDB Buffer Pool size must be a whole number.")
-        DatabaseQuickActions(self.bench.config).set_innodb_buffer_pool_size(self.size_mb)
+        self.bench.database_host.set_innodb_buffer_pool_size(self.size_mb)
 
 
 if __name__ == "__main__":
