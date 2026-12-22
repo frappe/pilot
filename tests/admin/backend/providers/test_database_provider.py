@@ -235,6 +235,17 @@ def test_get_table_sizes_requires_a_site() -> None:
         _provider().get_table_sizes("")
 
 
+def test_a_request_the_database_host_refuses_is_a_database_error(db: Mock) -> None:
+    import pytest
+
+    from pilot.exceptions import DatabaseError
+
+    with pytest.raises(DatabaseError, match="process_id"):
+        _provider().kill_process(2**64)
+
+    db.kill_process.assert_not_called()
+
+
 def test_unsupported_operation_surfaces_generic_message(db: Mock) -> None:
     import pytest
 

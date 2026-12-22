@@ -8,6 +8,7 @@ from pilot.config import BenchConfig
 from pilot.core.database import Database, make_site_database, site_database_name
 from pilot.core.database.host import DatabaseHost
 from pilot.core.database.host.actions import PerformanceSectionKind
+from pilot.core.peer.wire import InvalidRequestError
 from pilot.exceptions import DatabaseError
 
 NO_DATABASE_SERVER = "SQLite is a per-site database file, not a shared server"
@@ -152,8 +153,11 @@ class DatabaseDiagnosticsProvider:
     def _call(fn, *args):
         """Engines that don't implement an operation raise NotImplementedError
         (see Database's defaults); surface that as a generic, engine-agnostic
-        message the UI can key off of, without leaking engine internals."""
+        message the UI can key off of, without leaking engine internals. A request
+        the database host refuses is a database error too."""
         try:
             return fn(*args)
         except NotImplementedError as exc:
             raise DatabaseError(NOT_SUPPORTED) from exc
+        except InvalidRequestError as exc:
+            raise DatabaseError(str(exc)) from exc
