@@ -25,6 +25,7 @@ from pilot.managers.nginx.waf_render import ModSecurityRenderer
 from pilot.managers.packages import get_package_manager
 from pilot.managers.platform import HostPlatform, Privileges, SystemService
 from pilot.managers.python_assets import previous_bundles_root
+from pilot.managers.standby import Standby
 from pilot.managers.sudoers import has_passwordless_sudo_for, install_sudoers_grant, stage_and_copy
 from pilot.managers.waf import WafManager
 
@@ -378,9 +379,9 @@ class NginxConfigRenderer:
                 nginx.client_max_body_size, ADMIN_CLIENT_MAX_BODY_SIZE, key=parse_nginx_size
             ),
             "realtime_socket": (socket := self.bench.realtime_socket_path),
-            "realtime_port": self.bench.realtime_port,
+            "realtime_port": (realtime_port := Standby(self.bench).realtime_port),
             "socketio_upstream": (
-                f"http://realtime-{config.name}" if socket else f"http://127.0.0.1:{self.bench.realtime_port}"
+                f"http://realtime-{config.name}" if socket else f"http://127.0.0.1:{realtime_port}"
             ),
             "sites_root": f"{self.bench.path}/sites",
             "bench_root": str(self.bench.path),

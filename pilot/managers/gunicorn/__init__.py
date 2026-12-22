@@ -48,5 +48,7 @@ class GunicornManager:
 
     @property
     def upstream_server(self) -> str:
-        """The address nginx proxies to."""
-        return self._bind()
+        """The address nginx proxies to: the standby's during an online update."""
+        from pilot.managers.standby import Standby
+
+        return Standby(self.bench).upstream_server or self._bind()
