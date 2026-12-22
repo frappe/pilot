@@ -126,6 +126,24 @@ def test_forward_unwraps_message_and_targets_method_path() -> None:
     assert "tok-7" in captured["headers"].values()
 
 
+def test_forward_sends_the_query_on_a_get() -> None:
+    _stage_credentials("https://central.test", "tok-7")
+    captured: dict = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        return _FakeResponse({"message": []})
+
+    with patch("pilot.integrations.central.client.urllib.request.urlopen", side_effect=fake_urlopen):
+        CentralClient().forward(
+            "central.billing.api.billing_api.get_payment_gateways", "GET", query={"in_app_card": "1"}
+        )
+
+    assert captured["url"] == (
+        "https://central.test/api/method/central.billing.api.billing_api.get_payment_gateways?in_app_card=1"
+    )
+
+
 def test_datum_token_unwraps_message_and_targets_method_path() -> None:
     _stage_credentials("https://central.test", "tok-8")
     captured: dict = {}
@@ -241,6 +259,27 @@ def test_proxy_forwards_allowlisted_billing_method(tmp_path: Path) -> None:
     assert forward.call_args.args[1] == "GET"
 
 
+def test_proxy_asks_central_for_an_in_app_card_gateway_list(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value=[]) as forward:
+        response = client.get(
+            "/api/v1/sites/s1.localhost/central/central.billing.api.billing_api.get_payment_gateways"
+        )
+
+    assert response.status_code == 200
+    assert forward.call_args.args[3] == {"in_app_card": "1"}
+
+
+def test_proxy_sends_no_query_for_other_methods(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value={}) as forward:
+        client.get(
+            "/api/v1/sites/s1.localhost/central/central.billing.api.billing_api.get_billing_summary?x=1"
+        )
+
+    assert forward.call_args.args[3] is None
+
+
 def test_proxy_answers_at_once_on_a_server_without_central(tmp_path: Path) -> None:
     from admin.backend.api.v1.sites.central import NOT_CONNECTED_MESSAGE
 
@@ -272,7 +311,7 @@ def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body)
+    forward.assert_called_once_with(method, "POST", body, None)
 
 
 @pytest.mark.parametrize(
@@ -292,7 +331,7 @@ def test_proxy_forwards_the_mailbox_connect_calls(tmp_path: Path, method: str) -
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body)
+    forward.assert_called_once_with(method, "POST", body, None)
 
 
 @pytest.mark.parametrize("providers", [["microsoft", "yandex"], []])
@@ -304,7 +343,7 @@ def test_proxy_returns_the_active_providers_list(tmp_path: Path, providers: list
 
     assert response.status_code == 200
     assert response.get_json() == providers
-    forward.assert_called_once_with(method, "POST", {})
+    forward.assert_called_once_with(method, "POST", {}, None)
 
 
 def test_proxy_rejects_the_mailbox_callback(tmp_path: Path) -> None:
