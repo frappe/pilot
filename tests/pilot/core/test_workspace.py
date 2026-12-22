@@ -19,6 +19,7 @@ from pilot.exceptions import BenchError, ConfigError
 from pilot.internal.cli.dispatch import CliContext, find_bench_root
 from pilot.internal.patch_state import is_applied
 from pilot.managers.environment import PythonEnvManager
+from pilot.managers.processes.spawned import PidFile
 from pilot.managers.redis import RedisManager
 from tests.pilot.commands.test_commands import make_bench
 
@@ -397,7 +398,7 @@ def test_start_and_drop_wait_for_the_bench_to_stop(tmp_path: Path, benches: Path
         workspace.start()
     (bench.path / ".initializing").unlink()
     bench.pids_path.mkdir(parents=True, exist_ok=True)
-    (bench.pids_path / "bench.pid").write_text(str(os.getpid()))
+    PidFile(bench.pids_path / "bench.pid").write(os.getpid())
 
     with pytest.raises(BenchError, match="already running"):
         workspace.start()

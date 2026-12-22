@@ -18,7 +18,13 @@ import pytest
 from pilot.exceptions import BenchError
 from pilot.managers.processes.definitions import ProcessDefinition
 from pilot.managers.processes.local import ProcessManager
-from pilot.managers.processes.spawned import parse_elapsed_time, stop_groups
+from pilot.managers.processes.spawned import (
+    RUNNER_VARIABLE,
+    PidFile,
+    parse_elapsed_time,
+    read_ps,
+    stop_groups,
+)
 from tests.pilot.managers.test_managers_extra import make_bench
 
 
@@ -198,7 +204,7 @@ from types import SimpleNamespace
 from pilot.managers.processes.definitions import ProcessDefinition
 from pilot.managers.processes.local import ProcessManager
 
-bench = SimpleNamespace(config=SimpleNamespace(watch_admin_js=False), pids_path=Path(sys.argv[1]))
+bench = SimpleNamespace(config=SimpleNamespace(watch_admin_js=False), pids_path=Path(sys.argv[1]), path=Path(sys.argv[1]))
 manager = ProcessManager(bench)
 definition = ProcessDefinition(
     name="probe",
@@ -249,9 +255,15 @@ def test_failed_critical_launch_stops_the_running_processes(tmp_path: Path, monk
     assert signal.getsignal(signal.SIGTERM) is sigterm
 
 
+def _pretend_reuse(pid_file: Path) -> None:
+    """Record another start, as if the pid had belonged to an earlier process a moment ago."""
+    pid = pid_file.read_text().splitlines()[0]
+    pid_file.write_text(f"{pid}\nan earlier start\n")
+
+
 def _leftover(manager: ProcessManager, name: str) -> subprocess.Popen:
     process = subprocess.Popen(["sleep", "30"], start_new_session=True)
-    (manager.bench.pids_path / f"{name}.pid").write_text(str(process.pid))
+    PidFile(manager.bench.pids_path / f"{name}.pid").write(process.pid)
     return process
 
 
@@ -272,8 +284,7 @@ def test_processes_of_a_killed_runner_are_stopped(tmp_path: Path, monkeypatch) -
 def test_an_unrelated_process_that_reused_a_pid_is_left_alone(tmp_path: Path, monkeypatch) -> None:
     manager = _manager(tmp_path, monkeypatch)
     process = _leftover(manager, "web")
-    # The file is older than the process, so the runner cannot have spawned it.
-    os.utime(manager.bench.pids_path / "web.pid", (0, 0))
+    _pretend_reuse(manager.bench.pids_path / "web.pid")
 
     assert manager.stop_orphans() is False
 
@@ -284,7 +295,7 @@ def test_an_unrelated_process_that_reused_a_pid_is_left_alone(tmp_path: Path, mo
 def test_a_reused_runner_pid_is_neither_running_nor_stopped(tmp_path: Path, monkeypatch) -> None:
     manager = _manager(tmp_path, monkeypatch)
     process = _leftover(manager, "bench")
-    os.utime(manager.pid_file, (0, 0))
+    _pretend_reuse(manager.pid_file)
 
     assert manager.is_running() is False
     with pytest.raises(BenchError, match="not running"):
@@ -308,8 +319,8 @@ def test_a_second_runner_leaves_the_first_ones_processes_alone(tmp_path: Path, m
     second.claim_timeout_seconds = 0
     monkeypatch.setattr(second, "is_configured", lambda: True)
 
-    with first._claim(0):
-        first.pid_file.write_text(str(os.getpid()))
+    with first.claim(0):
+        PidFile(first.pid_file).write(os.getpid())
         web = _leftover(first, "web")
         with pytest.raises(BenchError, match="already running"):
             second.start()
@@ -417,3 +428,78 @@ def test_a_stop_while_exits_are_checked_is_not_a_crash(tmp_path: Path, monkeypat
 )
 def test_elapsed_time_of_ps_is_read(value: str, seconds: int) -> None:
     assert parse_elapsed_time(value) == seconds
+
+
+def _runner_of_an_older_pilot(manager: ProcessManager, *arguments: str) -> subprocess.Popen:
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *arguments])
+    manager.pid_file.write_text(str(process.pid))
+    return process
+
+
+def test_a_runner_of_an_older_pilot_is_recognized(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    runner = _runner_of_an_older_pilot(manager, "/opt/pilot/bin/pilot", "start")
+    assert manager.running_pid == runner.pid
+
+    # The process started after the file was written, so it reused the pid.
+    os.utime(manager.pid_file, (time.time() - 60, time.time() - 60))
+    assert manager.running_pid is None
+    runner.kill()
+
+    other = _runner_of_an_older_pilot(manager, "something-else")
+    assert manager.running_pid is None
+    other.kill()
+
+
+@pytest.mark.parametrize("is_ours", [True, False])
+def test_a_leftover_group_without_its_leader_needs_the_marker(
+    tmp_path: Path, monkeypatch, is_ours: bool
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    root = str(manager.bench.path) if is_ours else "/elsewhere"
+    leader = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo $!; read line"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+        env={**os.environ, RUNNER_VARIABLE: root},
+    )
+    assert leader.stdout is not None
+    member = int(leader.stdout.readline())
+    PidFile(manager.bench.pids_path / "web.pid").write(leader.pid)
+    assert leader.stdin is not None
+    leader.stdin.close()
+    leader.wait(timeout=5)
+
+    assert manager.stop_orphans() is is_ours
+
+    state = read_ps(member, "stat")
+    assert (not state or state.startswith("Z")) is is_ours
+    if not is_ours:
+        os.kill(member, signal.SIGKILL)
+
+
+def test_spawned_processes_carry_the_marker(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    output = tmp_path / "bench"
+    argv = ["sh", "-c", f'printf %s "${RUNNER_VARIABLE}" > "$0"', str(output)]
+    manager._spawn(ProcessDefinition(name="probe", argv=argv, log_file=Path("/dev/null")))
+
+    manager._procs["probe"].wait(timeout=5)
+
+    assert output.read_text() == str(manager.bench.path)
+
+
+def test_each_ps_field_has_its_own_option(monkeypatch) -> None:
+    """BSD ps reads `-o stat=,etime=` as one field with a header."""
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "S 00:01\n", "")
+
+    monkeypatch.setattr("pilot.managers.processes.spawned.subprocess.run", run)
+
+    read_ps(1, "stat", "etime")
+
+    assert commands[0][2:6] == ["-o", "stat=", "-o", "etime="]

@@ -371,9 +371,12 @@ class Workspace:
         """Delete the bench and its site. The repository is left untouched."""
         if self.is_running:
             raise BenchError(f"Bench '{self.bench.config.name}' is running. Run: pilot dev stop")
-        self.background.process_manager.stop_orphans()
-        if self.site.exists:
-            self.site.drop(on_progress, no_backup=True)
-        self.bench.drop(on_progress)
+        manager = self.background.process_manager
+        manager.stop_orphans()
+        # Held to the end, so that no start can use the bench while it is deleted.
+        with manager.claim(timeout=1):
+            if self.site.exists:
+                self.site.drop(on_progress, no_backup=True)
+            self.bench.drop(on_progress)
         if self.bench_record:
             self.bench_record.unlink(missing_ok=True)

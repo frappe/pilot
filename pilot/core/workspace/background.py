@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import time
 import urllib.request
 from collections import deque
+from contextlib import ExitStack, suppress
 from functools import cached_property
 from http.client import HTTPException
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.exceptions import BenchError
-from pilot.internal.atomic_file import exclusive_file_lock
 from pilot.internal.host_resources import LocalPort
+from pilot.managers.processes.spawned import locked_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,7 +52,7 @@ class BackgroundRunner:
 
     @property
     def is_healthy(self) -> bool:
-        """Whether Frappe answers a ping, realtime accepts connections and no critical process died."""
+        """Whether Frappe answers a ping, realtime accepts connections and the runner's own processes are up."""
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.bench.config.http_port}/api/method/ping",
             headers={"Host": self.workspace.site.config.name},
@@ -65,25 +68,31 @@ class BackgroundRunner:
         return (
             answer == {"message": "pong"}
             and LocalPort(self.bench.realtime_port).is_listening
-            and not self.process_manager.has_dead_process
+            and self.process_manager.is_launched
         )
 
     def start(self, timeout: int, on_progress: "Callable[[str], None]", watch: bool = True) -> None:
         """Start the bench and return once it is healthy. A start that fails or takes too long is
         stopped. A second start waits for the first one."""
         self.workspace.ensure_ready()
-        self.bench.pids_path.mkdir(parents=True, exist_ok=True)
-        with exclusive_file_lock(self.bench.pids_path / "dev-start"):
+        self.bench.pids_path.mkdir(exist_ok=True)
+        began = time.monotonic()
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(locked_file(self.bench.pids_path / "dev-start.lock", timeout))
+            except TimeoutError as error:
+                raise BenchError(f"Another start did not finish within {timeout} seconds.") from error
+            waited = time.monotonic() - began
             if self.process_manager.is_running():
                 on_progress(
                     f"Bench '{self.bench.config.name}' is already running. Waiting for {self.workspace.site_url}"
                 )
-                self.wait_until_healthy(None, timeout)
+                self.wait_until_healthy(None, timeout, waited)
                 return
             on_progress(f"Starting {self.workspace.site_url} (log: {self.log_file})")
             process = self.spawn(watch)
             try:
-                self.wait_until_healthy(process, timeout)
+                self.wait_until_healthy(process, timeout, waited)
             except BaseException:
                 self.abort(process)
                 raise
@@ -120,18 +129,20 @@ class BackgroundRunner:
                 start_new_session=True,
             )
 
-    def wait_until_healthy(self, process: subprocess.Popen | None, timeout: int) -> None:
-        """Wait for the site; raise with the end of the log when it does not come up."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def wait_until_healthy(self, process: subprocess.Popen | None, timeout: int, waited: float = 0) -> None:
+        """Wait for the site; raise with the end of the log when it does not come up.
+        `waited` is the part of the timeout that is already used."""
+        deadline = time.monotonic() + timeout - waited
+        while True:
             if process and process.poll() is not None:
                 raise BenchError(f"The bench stopped while starting.\n{self.failure_log}")
-            # Before the runner writes its pid file, a ping could reach a leftover process.
             is_running = self.process_manager.is_running()
             if is_running and self.is_healthy:
                 return
             if process is None and not is_running:
                 raise BenchError(f"The bench stopped while starting.\n{self.failure_log}")
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.5)
         raise BenchError(
             f"{self.workspace.site_url} did not answer within {timeout} seconds.\n{self.failure_log}"
@@ -148,14 +159,21 @@ class BackgroundRunner:
         pid = manager.running_pid
         if pid is not None:
             manager.stop()
-            deadline = time.monotonic() + self.stop_timeout_seconds
-            while manager.running_pid == pid:
-                if time.monotonic() > deadline:
-                    raise BenchError(
-                        f"Process {pid} did not stop within {self.stop_timeout_seconds} seconds."
-                    )
-                time.sleep(0.2)
+            if not self.wait_until_gone(pid):
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+                if not self.wait_until_gone(pid):
+                    raise BenchError(f"Process {pid} could not be killed.")
         return manager.stop_orphans() or pid is not None
+
+    def wait_until_gone(self, pid: int) -> bool:
+        """Whether the runner with this pid ends within the timeout."""
+        deadline = time.monotonic() + self.stop_timeout_seconds
+        while self.process_manager.running_pid == pid:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.2)
+        return True
 
     def get_log_lines(self, count: int, pattern: str = "") -> list[str]:
         """The last lines of the log without colors, only those matching the regular expression when given."""

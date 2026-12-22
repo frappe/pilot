@@ -24,6 +24,8 @@ from pilot.core.workspace.background import BackgroundRunner
 from pilot.exceptions import BenchError
 from pilot.internal.cli.command import command_from_args
 from pilot.internal.cli.registry import build_parser
+from pilot.managers.processes.local import ProcessManager
+from pilot.managers.processes.spawned import PidFile, locked_file
 from tests.pilot.core.test_workspace import benches, make_linked_bench, make_repo
 
 __all__ = ["benches"]
@@ -88,19 +90,21 @@ def test_a_leftover_process_answering_the_ping_does_not_count_as_started(workspa
     process.kill()
 
 
-def spawn_runner(workspace: Workspace) -> subprocess.Popen:
+def spawn_runner(workspace: Workspace, *arguments: str) -> subprocess.Popen:
     """A process that holds the bench as the development runner does."""
     script = """
-import fcntl, os, pathlib, sys, time
+import os, pathlib, signal, sys, time
+from pilot.managers.processes.spawned import PidFile, locked_file
 pids = pathlib.Path(sys.argv[1])
-lock = (pids / "bench.lock").open("a")
-fcntl.flock(lock, fcntl.LOCK_EX)
-(pids / "bench.pid").write_text(str(os.getpid()))
-print("ready", flush=True)
-time.sleep(60)
+if len(sys.argv) > 2:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with locked_file(pids / "bench.lock", 5):
+    PidFile(pids / "bench.pid").write(os.getpid())
+    print("ready", flush=True)
+    time.sleep(60)
 """
     process = subprocess.Popen(
-        [sys.executable, "-c", script, str(workspace.bench.pids_path)], stdout=subprocess.PIPE
+        [sys.executable, "-c", script, str(workspace.bench.pids_path), *arguments], stdout=subprocess.PIPE
     )
     assert process.stdout is not None
     process.stdout.readline()
@@ -175,7 +179,7 @@ def test_a_failed_start_that_ignores_sigterm_is_killed(
         runner, "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
     )
     leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    (pids / "web.pid").write_text(str(leftover.pid))
+    PidFile(pids / "web.pid").write(leftover.pid)
     threading.Thread(target=leftover.wait, daemon=True).start()
 
     with (
@@ -190,7 +194,7 @@ def test_a_failed_start_that_ignores_sigterm_is_killed(
 
 def test_drop_stops_what_a_killed_runner_left_behind(workspace: Workspace, pids: Path) -> None:
     leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    (pids / "web.pid").write_text(str(leftover.pid))
+    PidFile(pids / "web.pid").write(leftover.pid)
     threading.Thread(target=leftover.wait, daemon=True).start()
 
     with patch.object(Site, "drop"), patch.object(Bench, "drop"):
@@ -226,6 +230,7 @@ def test_only_the_ping_of_a_frappe_site_is_healthy(
     workspace: Workspace, web_server: HTTPServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setattr(ProcessManager, "is_launched", True)
     assert workspace.background.is_healthy is True
 
     web_server.answer = b"<h1>Another server</h1>"  # type: ignore[attr-defined]
@@ -237,7 +242,8 @@ def test_a_bench_with_a_dead_critical_process_is_not_healthy(
 ) -> None:
     # Not waited for, so it stays a zombie, as it does until the runner polls it.
     redis = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    (pids / "redis_cache.pid").write_text(str(redis.pid))
+    PidFile(pids / "redis_cache.pid").write(redis.pid)
+    (pids / "bench.launched").touch()
     assert workspace.background.is_healthy is True
 
     redis.kill()
@@ -245,6 +251,64 @@ def test_a_bench_with_a_dead_critical_process_is_not_healthy(
 
     assert workspace.background.is_healthy is False
     redis.wait()
+
+
+def test_leftovers_that_answer_do_not_make_a_new_runner_ready(
+    workspace: Workspace, web_server: HTTPServer, pids: Path
+) -> None:
+    """The new runner stops them before it launches its own processes."""
+    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    PidFile(pids / "web.pid").write(leftover.pid)
+    runner = spawn_runner(workspace)
+    assert workspace.is_running is True
+
+    assert workspace.background.is_healthy is False
+
+    for process in (runner, leftover):
+        process.kill()
+        process.wait()
+
+
+def test_stop_kills_a_runner_that_ignores_sigterm(
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
+    process = spawn_runner(workspace, "ignore")
+
+    assert workspace.background.stop() is True
+
+    assert process.wait(timeout=5) == -signal.SIGKILL
+
+
+def test_waiting_for_another_start_counts_towards_the_timeout(workspace: Workspace, pids: Path) -> None:
+    with (
+        locked_file(pids / "dev-start.lock", 0),
+        pytest.raises(BenchError, match="did not finish within 1 seconds"),
+    ):
+        workspace.background.start(1, lambda message: None)
+
+
+def test_a_bench_that_is_being_started_is_not_dropped(workspace: Workspace, pids: Path) -> None:
+    manager = ProcessManager(workspace.bench)
+    with (
+        manager.claim(0),
+        patch.object(Site, "drop") as drop_site,
+        pytest.raises(BenchError, match="already running"),
+    ):
+        workspace.drop()
+
+    drop_site.assert_not_called()
+
+
+def test_a_bench_that_is_being_dropped_cannot_start(workspace: Workspace, pids: Path) -> None:
+    def start_during_drop(*_: object, **__: object) -> None:
+        with pytest.raises(BenchError, match="already running"), ProcessManager(workspace.bench).claim(0):
+            pass
+
+    with patch.object(Site, "drop", side_effect=start_during_drop) as drop_site, patch.object(Bench, "drop"):
+        workspace.drop()
+
+    drop_site.assert_called_once()
 
 
 def test_log_lines_are_filtered_and_uncolored(workspace: Workspace) -> None:
