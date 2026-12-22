@@ -29,12 +29,12 @@ CI (`.github/workflows/task-queue-spec.yml`) translates the model again with TLA
 
 | Config | Checks | States |
 | --- | --- | --- |
-| `Safety.cfg` | All invariants, shared resource, no wrapper crash | 2,118,771 |
-| `WrapperCrash.cfg` | Invariants and liveness with a wrapper crash | 1,257,668 |
-| `Disjoint.cfg` | Invariants and liveness with separate resources | 1,300,107 |
-| `Liveness.cfg` | Every task settles, every callback runs and every secret is removed | 2,216,765 |
-| `Drain.cfg` | Stop intent and drain: no claim while stopped or draining, and every task still settles | 6,405,000 |
-| `ProcBlind.cfg` | The `/proc` scan fails, then the UNKNOWN grace period ends: invariants and liveness | 1,072,965 |
+| `Safety.cfg` | All invariants, shared resource, no wrapper crash | 8,389,755 |
+| `WrapperCrash.cfg` | Invariants and liveness with a wrapper crash | 3,458,115 |
+| `Disjoint.cfg` | Invariants and liveness with separate resources | 3,569,529 |
+| `Liveness.cfg` | Every task settles, every callback runs and every secret is removed | 8,164,913 |
+| `Drain.cfg` | Stop intent and drain: no claim while stopped or draining, and every task still settles | 21,811,104 |
+| `ProcBlind.cfg` | The `/proc` scan fails, then the UNKNOWN grace period ends: invariants and liveness | 2,629,301 |
 
 `EveryTaskSettles` is the main liveness rule: each task ends in a terminal status with no live process, no `process.json` and no `callbacks.json`, so no task can block the queue forever.
 
@@ -48,6 +48,8 @@ The break has a strict `xfail` test in the Hypothesis file.
 
 - A finished task's callback ran on each reconcile while the `/proc` scan failed. `_recover_finished_task` now checks ownership before it runs the callback.
 - After the grace period, a running task whose process could not be inspected stayed RUNNING, and reconcile claimed the next task. Reconcile now returns that task, so it blocks the queue.
+- The time limit killed the command before the wrapper. The wrapper could then record `command_failed` and start the failure callback, and the worker could run that callback again. The worker must kill the wrapper first (`TimeoutEndsTheTask`).
+- Killing the wrapper first and only then checking the command can leave the command running: if that `/proc` check fails, a cancel can drop the task's record. The worker must check every process before its first signal.
 
 ## Not in the model
 
