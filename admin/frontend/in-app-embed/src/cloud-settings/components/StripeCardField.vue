@@ -19,11 +19,11 @@ interface StripeCardElement {
 }
 
 interface StripeInstance {
-  elements: () => { create: (type: 'card') => StripeCardElement }
+  elements: () => { create: (type: 'card', options: { style: { base: { color: string } } }) => StripeCardElement }
   confirmCardSetup: (
     clientSecret: string,
     data: { payment_method: { card: StripeCardElement } },
-  ) => Promise<{ error?: { message?: string } }>
+  ) => Promise<{ error?: { message?: string; setup_intent?: { status: string } } }>
 }
 
 declare global {
@@ -70,7 +70,7 @@ onMounted(async () => {
     await loadStripe()
     if (!window.Stripe || !host.value) throw new Error(__('Could not load the Stripe card field.'))
     stripe = window.Stripe(props.publishableKey)
-    card = stripe.elements().create('card')
+    card = stripe.elements().create('card', { style: { base: { color: getComputedStyle(host.value).color } } })
     card.mount(getMountNode(host.value))
   } catch (exception) {
     emit('failed', exception instanceof Error ? exception.message : String(exception))
@@ -86,7 +86,16 @@ onBeforeUnmount(() => {
 const confirm = async (): Promise<string> => {
   if (!stripe || !card) return __('The card field is not ready yet. Try again in a moment.')
   const { error } = await stripe.confirmCardSetup(props.clientSecret, { payment_method: { card } })
-  return error ? error.message || __('Your bank did not approve this. Try again or use another card.') : ''
+  // A retry after a lost answer finds the card already saved.
+  if (!error || error.setup_intent?.status === 'succeeded') return ''
+
+  if (error.setup_intent?.status === 'canceled') {
+    const reason = __('This attempt was closed. Start again to add your card.')
+    emit('failed', reason)
+    return reason
+  }
+
+  return error.message || __('Your bank did not approve this. Try again or use another card.')
 }
 
 defineExpose({ confirm })
@@ -95,6 +104,6 @@ defineExpose({ confirm })
 <template>
   <div class="space-y-2">
     <p class="text-p-sm text-ink-gray-5">{{ __("Card details") }}</p>
-    <div ref="host" class="rounded border border-outline-gray-2 bg-surface-white px-3 py-2.5" />
+    <div ref="host" class="rounded border border-outline-gray-2 bg-surface-white px-3 py-2.5 text-ink-gray-8" />
   </div>
 </template>
