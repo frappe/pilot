@@ -317,7 +317,6 @@ def test_a_second_runner_leaves_the_first_ones_processes_alone(tmp_path: Path, m
     first = _manager(tmp_path, monkeypatch)
     second = ProcessManager(first.bench)
     second.claim_timeout_seconds = 0
-    monkeypatch.setattr(second, "is_configured", lambda: True)
 
     with first.claim(0):
         PidFile(first.pid_file).write(os.getpid())
@@ -430,25 +429,39 @@ def test_elapsed_time_of_ps_is_read(value: str, seconds: int) -> None:
     assert parse_elapsed_time(value) == seconds
 
 
-def _runner_of_an_older_pilot(manager: ProcessManager, *arguments: str) -> subprocess.Popen:
-    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *arguments])
-    manager.pid_file.write_text(str(process.pid))
-    return process
-
-
-def test_a_runner_of_an_older_pilot_is_recognized(tmp_path: Path, monkeypatch) -> None:
+def test_a_file_of_an_older_pilot_counts_only_for_an_older_process(tmp_path: Path, monkeypatch) -> None:
     manager = _manager(tmp_path, monkeypatch)
-    runner = _runner_of_an_older_pilot(manager, "/opt/pilot/bin/pilot", "start")
-    assert manager.running_pid == runner.pid
+    process = subprocess.Popen(["sleep", "60"])
+    manager.pid_file.write_text(str(process.pid))
+    assert manager.is_running() is True
+    with pytest.raises(BenchError, match="older Pilot"):
+        manager.stop()
+    assert process.poll() is None
 
     # The process started after the file was written, so it reused the pid.
     os.utime(manager.pid_file, (time.time() - 60, time.time() - 60))
-    assert manager.running_pid is None
-    runner.kill()
+    assert manager.is_running() is False
+    process.kill()
+    process.wait()
 
-    other = _runner_of_an_older_pilot(manager, "something-else")
-    assert manager.running_pid is None
-    other.kill()
+
+def test_an_unreaped_leader_does_not_hide_its_group(tmp_path: Path, monkeypatch) -> None:
+    """A container without an init process never reaps a leftover leader."""
+    manager = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(manager, "stop_grace_seconds", 0.2)
+    leader = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo $!"], stdout=subprocess.PIPE, start_new_session=True
+    )
+    PidFile(manager.bench.pids_path / "web.pid").write(leader.pid)
+    assert leader.stdout is not None
+    member = int(leader.stdout.readline())
+    os.waitid(os.P_PID, leader.pid, os.WEXITED | os.WNOWAIT)
+
+    assert manager.stop_orphans() is True
+
+    state = read_ps(member, "stat")
+    assert not state or state.startswith("Z")
+    leader.wait()
 
 
 @pytest.mark.parametrize("is_ours", [True, False])
@@ -473,6 +486,8 @@ def test_a_leftover_group_without_its_leader_needs_the_marker(
 
     assert manager.stop_orphans() is is_ours
 
+    # An unproven leftover is reported again next time.
+    assert (manager.bench.pids_path / "web.pid").exists() is not is_ours
     state = read_ps(member, "stat")
     assert (not state or state.startswith("Z")) is is_ours
     if not is_ours:

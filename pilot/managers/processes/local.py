@@ -17,7 +17,7 @@ from pilot.exceptions import BenchError
 from pilot.managers.environment import AdminEnvManager
 from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.processes.definitions import ProcessDefinition, ProcessDefinitionBuilder, ProcessState
-from pilot.managers.processes.spawned import RUNNER_VARIABLE, PidFile, locked_file, read_ps, stop_groups
+from pilot.managers.processes.spawned import RUNNER_VARIABLE, PidFile, locked_directory, read_ps, stop_groups
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
@@ -125,11 +125,6 @@ class ProcessManager:
         return self.bench.pids_path / "bench.pid"
 
     @property
-    def runner_lock_file(self) -> Path:
-        """The file that pilot start keeps locked while it runs."""
-        return self.bench.pids_path / "bench.lock"
-
-    @property
     def launched_file(self) -> Path:
         """Exists once pilot start has launched its processes, so what answers on the
         bench's ports is no longer a leftover of an earlier run."""
@@ -177,13 +172,12 @@ class ProcessManager:
         return self.procfile_path.exists()
 
     def start(self) -> None:
-        """Run the processes in the foreground; raise when there is no Procfile."""
-        if not self.is_configured():
-            raise BenchError(f"Procfile not found at {self.procfile_path}. Run 'pilot init' first.")
+        """Run the processes in the foreground."""
         with self.claim(self.claim_timeout_seconds):
             PidFile(self.pid_file).write(os.getpid())
             try:
                 self.write_config()
+                self.bench.write_common_site_config()
                 self._stop_orphans()
                 self._run_processes(self._process_definitions())
             finally:
@@ -193,15 +187,17 @@ class ProcessManager:
 
     @contextlib.contextmanager
     def claim(self, timeout: float) -> Iterator[None]:
-        """Be the only process that runs or changes the bench's processes. Raise when another
-        one still does after the timeout."""
-        self.bench.pids_path.mkdir(exist_ok=True)
+        """Be the only process that runs, changes or deletes the bench's processes. Raise when
+        another one still does after the timeout."""
+        self.ensure_no_legacy_runner()
         with contextlib.ExitStack() as stack:
             try:
-                # A runner from before the lock existed has only a pid file.
-                stack.enter_context(locked_file(self.runner_lock_file, timeout, self.is_running))
+                stack.enter_context(locked_directory(self.bench.path, timeout))
             except TimeoutError as error:
                 raise BenchError(f"Bench '{self.bench.config.name}' is already running.") from error
+            if not self.bench.path.exists():
+                raise BenchError(f"Bench '{self.bench.config.name}' was deleted.")
+            self.bench.pids_path.mkdir(exist_ok=True)
             self.launched_file.unlink(missing_ok=True)
             self.pid_file.unlink(missing_ok=True)
             yield
@@ -212,6 +208,7 @@ class ProcessManager:
 
     def stop(self) -> None:
         """Stop pilot start and its processes, or what a killed one left behind."""
+        self.ensure_no_legacy_runner()
         pid = self.running_pid
         if pid is not None:
             with contextlib.suppress(ProcessLookupError):
@@ -226,13 +223,21 @@ class ProcessManager:
 
     def is_running(self) -> bool:
         """Whether pilot start runs."""
-        return self.running_pid is not None
+        return self.running_pid is not None or PidFile(self.pid_file).legacy_pid is not None
 
     @property
     def running_pid(self) -> int | None:
         """The pid of pilot start while it runs."""
-        pid_file = PidFile(self.pid_file)
-        return pid_file.pid or pid_file.legacy_runner_pid
+        return PidFile(self.pid_file).pid
+
+    def ensure_no_legacy_runner(self) -> None:
+        """Raise while a runner that an older Pilot started may still be there."""
+        pid = PidFile(self.pid_file).legacy_pid
+        if pid is not None:
+            raise BenchError(
+                f"Process {pid} looks like a 'pilot start' of an older Pilot. "
+                f"Stop it with Ctrl-C or 'kill {pid}', then retry."
+            )
 
     @property
     def is_launched(self) -> bool:
@@ -257,16 +262,44 @@ class ProcessManager:
 
     def _stop_orphans(self) -> bool:
         """Stop the leftover processes; the caller holds the runner lock."""
-        pid_files = [path for path in self.bench.pids_path.glob("*.pid") if path != self.pid_file]
-        orphans = {path.stem: pid for path in pid_files if (pid := PidFile(path).get_group(self.bench.path))}
+        orphans = {}
+        for path in self._child_pid_files:
+            pid_file = PidFile(path)
+            group = pid_file.group
+            if group is None:
+                path.unlink(missing_ok=True)
+            elif pid_file.is_group_of(self.bench.path):
+                orphans[path] = group
+            else:
+                print(self._get_unproven_message(path.stem, group), file=sys.stderr)
         for is_datastore in (False, True):
-            groups = [pid for name, pid in orphans.items() if (name in self.datastores) is is_datastore]
+            groups = [
+                group for path, group in orphans.items() if (path.stem in self.datastores) is is_datastore
+            ]
             stop_groups(groups, self.stop_grace_seconds)
-        for name in orphans:
-            print(f"[{name}] stopped a leftover process of an earlier run", file=sys.stderr)
-        for path in pid_files:
+        for path in orphans:
+            print(f"[{path.stem}] stopped a leftover process of an earlier run", file=sys.stderr)
             path.unlink(missing_ok=True)
         return bool(orphans)
+
+    @property
+    def _child_pid_files(self) -> list[Path]:
+        """The pid files of the processes that a runner started."""
+        return [path for path in self.bench.pids_path.glob("*.pid") if path != self.pid_file]
+
+    def _get_unproven_message(self, name: str, group: int) -> str:
+        """What to do about a process that may be a leftover."""
+        return (
+            f"[{name}] process group {group} may be left over from an earlier run, but Pilot cannot "
+            f"prove it. Check it, then stop it with: kill -- -{group}"
+        )
+
+    def ensure_no_leftovers(self) -> None:
+        """Raise while a process that may be left over from an earlier run is there."""
+        groups = {path.stem: PidFile(path).group for path in self._child_pid_files}
+        messages = [self._get_unproven_message(name, group) for name, group in groups.items() if group]
+        if messages:
+            raise BenchError("\n".join(messages))
 
     def stop_admin(self) -> None:
         """Do nothing; pilot start runs the Admin with the workload."""
@@ -383,7 +416,8 @@ class ProcessManager:
                 if self._stopping:
                     break
                 self._spawn(pd)
-            self.launched_file.touch()
+            if not self._stopping:
+                self.launched_file.touch()
 
             while not self._stopping:
                 crashed = self._reap_exited(is_critical)

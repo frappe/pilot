@@ -50,7 +50,6 @@ def test_dev_start_warns_when_a_selector_pins_a_multi_site_bench(
     with (
         patch("pilot.managers.processes.local.ProcessManager.stop"),
         patch("pilot.managers.processes.local.ProcessManager.start") as start,
-        patch.object(BenchRuntime, "_rebuild_manager_config"),
         patch.object(BenchRuntime, "_ensure_admin_dist"),
     ):
         BenchRuntime(bench).start(messages.append)

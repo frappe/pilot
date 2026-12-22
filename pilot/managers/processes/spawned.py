@@ -71,9 +71,7 @@ class PidFile:
     @property
     def pid(self) -> int | None:
         """The pid while the recorded process runs."""
-        if self.record is None:
-            return None
-        pid, start = self.record
+        pid, start = self.record or (0, "")
         return pid if start and read_start(pid) == start and is_running(pid) else None
 
     @property
@@ -82,34 +80,39 @@ class PidFile:
         return self.path.exists() and self.pid is None
 
     @property
-    def legacy_runner_pid(self) -> int | None:
-        """The pid of a runner that an older Pilot started, which recorded no start. It is a pilot
-        command that started before the file was written; a process with a reused pid started later."""
-        if self.record is None or self.record[1] or not is_running(self.record[0]):
+    def legacy_pid(self) -> int | None:
+        """The live pid in a file of an older Pilot, which recorded no start, unless the process
+        started after the file was written. It is probably the recorded process, but that is not
+        certain enough to signal it."""
+        pid, start = self.record or (0, "")
+        if not pid or start or not is_running(pid):
             return None
-        pid = self.record[0]
         elapsed = read_ps(pid, "etime")
-        if not elapsed or "pilot" not in [Path(word).name for word in read_ps(pid, "args").split()]:
-            return None
         try:
             offset = time.time() - parse_elapsed_time(elapsed) - self.path.stat().st_mtime
-        except FileNotFoundError:
+        except (FileNotFoundError, ValueError):
             return None
         # ps leaves out the fraction of a second.
         return pid if offset <= 1 else None
 
-    def get_group(self, bench_root: Path) -> int | None:
-        """The process group of the recorded process while it has members. When its leader is
-        gone, a member must carry the bench in its environment."""
-        if self.pid:
-            return self.pid
-        if self.record is None or not self.record[1]:
-            return None
-        group = self.record[0]
-        if read_start(group) or not signal_group(group, 0):
-            return None
+    @property
+    def group(self) -> int | None:
+        """The process group that the recorded process leads, while it can still have members."""
+        pid, start = self.record or (0, "")
+        if not start:
+            return self.legacy_pid
+        # Another start means that the pid was reused, which needs the old group to be empty.
+        is_reused = read_start(pid) not in ("", start)
+        return pid if pid and not is_reused and signal_group(pid, 0) else None
+
+    def is_group_of(self, bench_root: Path) -> bool:
+        """Whether the group certainly belongs to the bench: its leader is the recorded process, or
+        a member carries the bench in its environment."""
+        pid, start = self.record or (0, "")
+        if not start:
+            return False
         marker = f"{RUNNER_VARIABLE}={bench_root}"
-        return group if any(has_variable(pid, marker) for pid in get_members(group)) else None
+        return read_start(pid) == start or any(has_variable(member, marker) for member in get_members(pid))
 
 
 def parse_elapsed_time(value: str) -> int:
@@ -134,9 +137,11 @@ def get_members(group: int) -> list[int]:
 def has_variable(pid: int, assignment: str) -> bool:
     """Whether the process started with this NAME=value in its environment."""
     if sys.platform != "linux":
-        result = subprocess.run(
-            ["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
-        )
+        try:
+            command = ["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)]
+            result = subprocess.run(command, capture_output=True, text=True)
+        except FileNotFoundError:
+            return False
         return f" {assignment} " in f"{result.stdout.strip()} "
     try:
         return assignment.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
@@ -172,20 +177,23 @@ def stop_groups(
 
 
 @contextmanager
-def locked_file(path: Path, timeout: float, is_blocked: Callable[[], bool] = lambda: False) -> Iterator[None]:
-    """Hold an exclusive lock on the file. Raise TimeoutError when another process still has
-    it, or `is_blocked` still holds, after the timeout."""
-    with path.open("a") as lock:
+def locked_directory(path: Path, timeout: float) -> Iterator[None]:
+    """Hold an exclusive lock on the directory itself, so that the lock outlives its deletion.
+    Raise TimeoutError when another process still has it after the timeout."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
         deadline = time.monotonic() + timeout
-        while is_blocked() or not _try_lock(lock.fileno()):
+        while not _try_lock(descriptor):
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"{path} is locked")
             time.sleep(0.05)
         yield
+    finally:
+        os.close(descriptor)
 
 
 def _try_lock(descriptor: int) -> bool:
-    """Lock the file now, or return False."""
+    """Lock it now, or return False."""
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

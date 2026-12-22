@@ -374,7 +374,8 @@ class Workspace:
         manager = self.background.process_manager
         manager.stop_orphans()
         # Held to the end, so that no start can use the bench while it is deleted.
-        with manager.claim(timeout=1):
+        with self.background.claim_start(timeout=1), manager.claim(timeout=1):
+            manager.ensure_no_leftovers()
             if self.site.exists:
                 self.site.drop(on_progress, no_backup=True)
             self.bench.drop(on_progress)

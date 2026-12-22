@@ -9,7 +9,7 @@ import sys
 import time
 import urllib.request
 from collections import deque
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import cached_property
 from http.client import HTTPException
 from pathlib import Path
@@ -17,10 +17,10 @@ from typing import TYPE_CHECKING
 
 from pilot.exceptions import BenchError
 from pilot.internal.host_resources import LocalPort
-from pilot.managers.processes.spawned import locked_file
+from pilot.managers.processes.spawned import locked_directory
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from pilot.core.workspace import Workspace
     from pilot.managers.processes.local import ProcessManager
@@ -75,13 +75,11 @@ class BackgroundRunner:
         """Start the bench and return once it is healthy. A start that fails or takes too long is
         stopped. A second start waits for the first one."""
         self.workspace.ensure_ready()
-        self.bench.pids_path.mkdir(exist_ok=True)
         began = time.monotonic()
-        with ExitStack() as stack:
-            try:
-                stack.enter_context(locked_file(self.bench.pids_path / "dev-start.lock", timeout))
-            except TimeoutError as error:
-                raise BenchError(f"Another start did not finish within {timeout} seconds.") from error
+        with self.claim_start(timeout):
+            # A drop could have finished during the wait.
+            self.workspace.ensure_ready()
+            self.process_manager.ensure_no_legacy_runner()
             waited = time.monotonic() - began
             if self.process_manager.is_running():
                 on_progress(
@@ -96,6 +94,18 @@ class BackgroundRunner:
             except BaseException:
                 self.abort(process)
                 raise
+
+    @contextmanager
+    def claim_start(self, timeout: float) -> "Iterator[None]":
+        """Be the only background start, or keep one from beginning."""
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(locked_directory(self.bench.pids_path, timeout))
+            except FileNotFoundError as error:
+                raise BenchError(f"Bench '{self.bench.config.name}' is being deleted.") from error
+            except TimeoutError as error:
+                raise BenchError(f"Another start did not finish within {timeout} seconds.") from error
+            yield
 
     def abort(self, process: subprocess.Popen) -> None:
         """Stop a start that failed, with everything it started."""
@@ -156,9 +166,12 @@ class BackgroundRunner:
     def stop(self) -> bool:
         """Stop the bench and wait until it is gone. False when it was not running."""
         manager = self.process_manager
+        manager.ensure_no_legacy_runner()
         pid = manager.running_pid
         if pid is not None:
-            manager.stop()
+            # Not manager.stop(), which would signal a runner that started since.
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGTERM)
             if not self.wait_until_gone(pid):
                 with suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)

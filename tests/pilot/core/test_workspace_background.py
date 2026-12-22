@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from pilot.exceptions import BenchError
 from pilot.internal.cli.command import command_from_args
 from pilot.internal.cli.registry import build_parser
 from pilot.managers.processes.local import ProcessManager
-from pilot.managers.processes.spawned import PidFile, locked_file
+from pilot.managers.processes.spawned import PidFile, locked_directory
 from tests.pilot.core.test_workspace import benches, make_linked_bench, make_repo
 
 __all__ = ["benches"]
@@ -40,6 +41,7 @@ def workspace(tmp_path: Path, benches: Path, monkeypatch: pytest.MonkeyPatch) ->
     site = workspace.site.path
     site.mkdir(parents=True)
     (site / "site_config.json").write_text("{}")
+    workspace.bench.pids_path.mkdir(parents=True, exist_ok=True)
     workspace.bench.python.parent.mkdir(parents=True, exist_ok=True)
     workspace.bench.python.touch()
     monkeypatch.chdir(repo)
@@ -94,11 +96,11 @@ def spawn_runner(workspace: Workspace, *arguments: str) -> subprocess.Popen:
     """A process that holds the bench as the development runner does."""
     script = """
 import os, pathlib, signal, sys, time
-from pilot.managers.processes.spawned import PidFile, locked_file
+from pilot.managers.processes.spawned import PidFile, locked_directory
 pids = pathlib.Path(sys.argv[1])
 if len(sys.argv) > 2:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-with locked_file(pids / "bench.lock", 5):
+with locked_directory(pids.parent, 5):
     PidFile(pids / "bench.pid").write(os.getpid())
     print("ready", flush=True)
     time.sleep(60)
@@ -282,7 +284,7 @@ def test_stop_kills_a_runner_that_ignores_sigterm(
 
 def test_waiting_for_another_start_counts_towards_the_timeout(workspace: Workspace, pids: Path) -> None:
     with (
-        locked_file(pids / "dev-start.lock", 0),
+        locked_directory(pids, 0),
         pytest.raises(BenchError, match="did not finish within 1 seconds"),
     ):
         workspace.background.start(1, lambda message: None)
@@ -301,14 +303,51 @@ def test_a_bench_that_is_being_started_is_not_dropped(workspace: Workspace, pids
 
 
 def test_a_bench_that_is_being_dropped_cannot_start(workspace: Workspace, pids: Path) -> None:
-    def start_during_drop(*_: object, **__: object) -> None:
-        with pytest.raises(BenchError, match="already running"), ProcessManager(workspace.bench).claim(0):
-            pass
+    """Also not after the files in the bench are gone, while its directory is still there."""
 
-    with patch.object(Site, "drop", side_effect=start_during_drop) as drop_site, patch.object(Bench, "drop"):
+    def start_during_drop(bench: Bench, *_: object) -> None:
+        shutil.rmtree(pids)
+        with pytest.raises(BenchError, match="already running"), ProcessManager(bench).claim(0):
+            pass
+        with pytest.raises(BenchError, match="being deleted"):
+            Workspace(workspace.root).background.start(1, lambda message: None)
+
+    with (
+        patch.object(Site, "drop"),
+        patch.object(Bench, "drop", autospec=True, side_effect=start_during_drop) as drop,
+    ):
         workspace.drop()
 
-    drop_site.assert_called_once()
+    drop.assert_called_once()
+    assert not pids.exists()
+
+
+def test_drop_refuses_while_a_leftover_cannot_be_identified(workspace: Workspace, pids: Path) -> None:
+    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    # Written by an older Pilot, without the start of the process.
+    (pids / "web.pid").write_text(str(leftover.pid))
+
+    with patch.object(Site, "drop") as drop_site, pytest.raises(BenchError, match=f"kill -- -{leftover.pid}"):
+        workspace.drop()
+
+    drop_site.assert_not_called()
+    assert leftover.poll() is None
+    leftover.kill()
+    leftover.wait()
+
+
+def test_a_runner_of_an_older_pilot_is_named_instead_of_waited_for(workspace: Workspace, pids: Path) -> None:
+    runner = subprocess.Popen(["sleep", "60"])
+    (pids / "bench.pid").write_text(str(runner.pid))
+
+    assert workspace.is_running is True
+    for action in (lambda: workspace.background.start(30, lambda message: None), workspace.background.stop):
+        with pytest.raises(BenchError, match=f"kill {runner.pid}"):
+            action()
+
+    assert runner.poll() is None
+    runner.kill()
+    runner.wait()
 
 
 def test_log_lines_are_filtered_and_uncolored(workspace: Workspace) -> None:
