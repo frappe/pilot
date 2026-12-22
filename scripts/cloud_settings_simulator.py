@@ -53,8 +53,22 @@ SAMPLE_PDF = (
 
 # Central's gateway per billing currency, with the hint it sends for each.
 GATEWAYS = {
-    "USD": {"name": "Stripe", "adapter_key": "Stripe", "label": "Stripe", "subtitle": "Secure redirect"},
-    "INR": {"name": "Razorpay", "adapter_key": "Razorpay", "label": "Razorpay", "subtitle": "Opens here"},
+    "USD": {
+        "name": "Stripe",
+        "adapter_key": "Stripe",
+        "label": "Stripe",
+        "subtitle": "Secure redirect",
+        "card_setup": "hosted",
+        "networks": ["visa", "mastercard"],
+    },
+    "INR": {
+        "name": "Razorpay",
+        "adapter_key": "Razorpay",
+        "label": "Razorpay",
+        "subtitle": "Opens here",
+        "card_setup": "in_app",
+        "networks": ["visa", "mastercard", "rupay"],
+    },
 }
 
 
