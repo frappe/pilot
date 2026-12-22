@@ -388,6 +388,29 @@ def test_git_pathspec_magic_cannot_reach_outside_the_app(tmp_path: Path) -> None
     assert _git(apps, "diff", "--cached", "--name-only") == ""
 
 
+def test_discarding_an_untracked_folder_is_refused(tmp_path: Path, monkeypatch) -> None:
+    app_dir = _bench(tmp_path) / "apps" / "widgets"
+    _commit_all(app_dir)
+    (app_dir / "drafts").mkdir()
+    client = _client(app_dir.parent.parent)
+    unlink = Path.unlink
+
+    def unlink_as_macos(path: Path, missing_ok: bool = False) -> None:
+        if path.is_dir() and not path.is_symlink():
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_as_macos)
+
+    response = client.post(
+        "/api/v1/editor/git/discard", query_string={"app": "widgets"}, json={"path": "drafts"}
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["error"]["code"] == "wrong_kind"
+    assert (app_dir / "drafts").is_dir()
+
+
 def test_dot_files_cannot_be_opened_or_changed(tmp_path: Path) -> None:
     bench_root = _bench(tmp_path)
     app_dir = bench_root / "apps" / "widgets"
