@@ -10,10 +10,7 @@ from quart.typing import ResponseReturnValue
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import accepted_task_response, error_response
 from pilot.core.bench import Bench
-from pilot.core.database.configurations import (
-    DatabaseConfigurationChange,
-    DatabaseConfigurations,
-)
+from pilot.core.database.configurations import DatabaseConfigurationChange
 from pilot.core.database.host import DatabaseHost
 from pilot.exceptions import DatabaseError, TaskConflictError
 from pilot.tasks.restart_database import RestartDatabaseTask
@@ -29,11 +26,6 @@ database_bp = Blueprint("database", __name__)
 def _database_host() -> DatabaseHost:
     """The host that runs the bench's database server."""
     return ApiRequest.get_bench().database_host
-
-
-def _configurations() -> DatabaseConfigurations:
-    """The database configurations."""
-    return DatabaseConfigurations(ApiRequest.get_bench().config)
 
 
 def _queue_configuration_change(
@@ -185,7 +177,7 @@ def get_quick_actions():
 def get_database_configurations():
     """Show the database variables."""
     try:
-        return jsonify(_configurations().snapshot())
+        return jsonify(_database_host().get_configurations())
     except DatabaseError as exc:
         return error_response("database_configurations_unavailable", str(exc), 422)
     except Exception:
@@ -208,8 +200,7 @@ def set_database_configuration(variable: str):
         )
 
     try:
-        configurations = _configurations()
-        change = configurations.prepare_change(variable, data["value"])
+        change = _database_host().prepare_configuration_change(variable, data["value"])
         if not change["changed"]:
             return error_response(
                 "database_configuration_unchanged",

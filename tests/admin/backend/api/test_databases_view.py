@@ -130,11 +130,11 @@ def test_database_configurations_returns_catalog_payload(tmp_path: Path) -> None
             }
         ],
     }
-    configurations = Mock()
-    configurations.snapshot.return_value = payload
+    host = Mock()
+    host.get_configurations.return_value = payload
     with patch(
-        "admin.backend.api.v1.databases._configurations",
-        return_value=configurations,
+        "admin.backend.api.v1.databases._database_host",
+        return_value=host,
     ):
         response = client.get("/api/v1/database/configurations")
 
@@ -144,8 +144,8 @@ def test_database_configurations_returns_catalog_payload(tmp_path: Path) -> None
 
 def test_database_configuration_queues_typed_guarded_task(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    configurations = Mock()
-    configurations.prepare_change.return_value = {
+    host = Mock()
+    host.prepare_configuration_change.return_value = {
         "action": "configuration",
         "name": "connect_timeout",
         "value": 20,
@@ -154,8 +154,8 @@ def test_database_configuration_queues_typed_guarded_task(tmp_path: Path) -> Non
     }
     with (
         patch(
-            "admin.backend.api.v1.databases._configurations",
-            return_value=configurations,
+            "admin.backend.api.v1.databases._database_host",
+            return_value=host,
         ),
         patch(
             "admin.backend.api.v1.databases.SetMariaDBConfigurationTask.queue",
@@ -173,7 +173,7 @@ def test_database_configuration_queues_typed_guarded_task(tmp_path: Path) -> Non
         )
 
     assert response.status_code == 202
-    configurations.prepare_change.assert_called_once_with("connect_timeout", 20)
+    host.prepare_configuration_change.assert_called_once_with("connect_timeout", 20)
     assert queue.call_args.kwargs == {
         "variable": "connect_timeout",
         "value_json": "20",
@@ -220,8 +220,8 @@ def test_database_configuration_routes_guarded_variables_to_specialized_tasks(
     task_argument: dict,
 ) -> None:
     client = _client(tmp_path / "benches" / "current")
-    configurations = Mock()
-    configurations.prepare_change.return_value = {
+    host = Mock()
+    host.prepare_configuration_change.return_value = {
         "action": action,
         "name": variable,
         "value": value,
@@ -230,8 +230,8 @@ def test_database_configuration_routes_guarded_variables_to_specialized_tasks(
     }
     with (
         patch(
-            "admin.backend.api.v1.databases._configurations",
-            return_value=configurations,
+            "admin.backend.api.v1.databases._database_host",
+            return_value=host,
         ),
         patch(
             f"admin.backend.api.v1.databases.{task}.queue",
@@ -249,7 +249,7 @@ def test_database_configuration_routes_guarded_variables_to_specialized_tasks(
         )
 
     assert response.status_code == 202
-    configurations.prepare_change.assert_called_once_with(variable, value)
+    host.prepare_configuration_change.assert_called_once_with(variable, value)
     assert queue.call_args.kwargs == {
         **task_argument,
         "idempotency_key": "config-guarded-variable",
@@ -276,8 +276,8 @@ def test_database_configuration_requires_exact_value_payload(
 
 def test_unchanged_database_configuration_does_not_queue_task(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    configurations = Mock()
-    configurations.prepare_change.return_value = {
+    host = Mock()
+    host.prepare_configuration_change.return_value = {
         "name": "connect_timeout",
         "value": 10,
         "current": 10,
@@ -285,8 +285,8 @@ def test_unchanged_database_configuration_does_not_queue_task(tmp_path: Path) ->
     }
     with (
         patch(
-            "admin.backend.api.v1.databases._configurations",
-            return_value=configurations,
+            "admin.backend.api.v1.databases._database_host",
+            return_value=host,
         ),
         patch("admin.backend.api.v1.databases.SetMariaDBConfigurationTask.queue") as queue,
     ):
@@ -302,13 +302,13 @@ def test_unchanged_database_configuration_does_not_queue_task(tmp_path: Path) ->
 
 def test_database_configuration_validation_error_is_unprocessable(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    configurations = Mock()
-    configurations.prepare_change.side_effect = ValueError(
+    host = Mock()
+    host.prepare_configuration_change.side_effect = ValueError(
         "Connection handshake timeout must be at least 2 seconds."
     )
     with patch(
-        "admin.backend.api.v1.databases._configurations",
-        return_value=configurations,
+        "admin.backend.api.v1.databases._database_host",
+        return_value=host,
     ):
         response = client.post(
             "/api/v1/database/configurations/connect_timeout",
@@ -323,13 +323,13 @@ def test_database_configuration_validation_error_is_unprocessable(tmp_path: Path
 
 def test_database_configuration_policy_error_is_conflict(tmp_path: Path) -> None:
     client = _client(tmp_path / "benches" / "current")
-    configurations = Mock()
-    configurations.prepare_change.side_effect = DatabaseError(
+    host = Mock()
+    host.prepare_configuration_change.side_effect = DatabaseError(
         "External MariaDB configurations are read-only."
     )
     with patch(
-        "admin.backend.api.v1.databases._configurations",
-        return_value=configurations,
+        "admin.backend.api.v1.databases._database_host",
+        return_value=host,
     ):
         response = client.post(
             "/api/v1/database/configurations/connect_timeout",
@@ -633,11 +633,9 @@ def test_database_settings_queue_without_bench_management(
     host.check_performance_schema.return_value = {"enabled": False}
     host.check_innodb_buffer_pool_size.return_value = {"current_mb": 128}
     host.check_max_connections.return_value = {"current": 50}
-    configurations = Mock()
-    configurations.prepare_change.return_value = {"changed": True}
+    host.prepare_configuration_change.return_value = {"changed": True}
     with (
         patch("admin.backend.api.v1.databases._database_host", return_value=host),
-        patch("admin.backend.api.v1.databases._configurations", return_value=configurations),
         patch(f"admin.backend.api.v1.databases.{queue_target}", return_value="task-1") as queue,
         patch(
             "admin.backend.api.requests.accepted_task_response",
