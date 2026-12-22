@@ -244,10 +244,10 @@ class _DarwinPsBackend:
         return [pid for pid, _, command in listing if all(marker in command for marker in markers)]
 
     def _list_commands(self, *options: str) -> list[tuple[int, int, str]]:
-        """The pid, group and command of every process. One undecodable command does not fail the rest."""
+        """The pid, group and command of every process."""
         argv = ["ps", "-A", *options, "-ww", "-o", "pid=", "-o", "pgid=", "-o", "command="]
         try:
-            listing = self._run(argv, errors="replace")
+            listing = self._run(argv)
         except (subprocess.SubprocessError, OSError) as error:
             raise OSError(str(error)) from error
         rows = re.findall(r"^ *(\d+) +(\d+) (.*)$", listing, re.MULTILINE)
@@ -280,13 +280,13 @@ class _DarwinPsBackend:
         return int.from_bytes(hashlib.sha256(token.encode()).digest()[:8], "big")
 
     @staticmethod
-    def _run(argv: list[str], errors: str = "strict") -> str:
-        """Stdout of a ps or sysctl command run in the C locale."""
+    def _run(argv: list[str]) -> str:
+        """Stdout of a ps or sysctl command run in the C locale. A command line need not be text."""
         result = subprocess.run(
             argv,
             capture_output=True,
             text=True,
-            errors=errors,
+            errors="replace",
             env={**os.environ, "LC_ALL": "C"},
         )
         if result.returncode != 0 or not result.stdout.strip():

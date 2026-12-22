@@ -256,8 +256,7 @@ def test_macos_reads_past_a_command_that_is_not_text(macos_host: FakePs, monkeyp
     run = macos_host.run
 
     def run_with_bytes(argv: list[str], **options: object) -> subprocess.CompletedProcess:
-        if "-A" in argv:
-            b"\xff".decode(errors=str(options.get("errors") or "strict"))
+        b"\xff".decode(errors=str(options.get("errors") or "strict"))
         return run(argv, **options)
 
     monkeypatch.setattr("pilot.internal.tasks.process_identity.subprocess.run", run_with_bytes)
