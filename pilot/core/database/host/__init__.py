@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pilot.config import BenchConfig
+    from pilot.core.database.configurations import DatabaseConfigurationChange
 
 
 class DatabaseHost:
@@ -82,3 +83,17 @@ class DatabaseHost:
     def set_memory_share(self, memory_share: float) -> None:
         """Save the database's share of host memory for every bench and size the server for it."""
         self.peer.call(actions.SET_MEMORY_SHARE, actions.MemoryShare(memory_share))
+
+    def get_configurations(self) -> dict:
+        """The server variables with their values and edit rules."""
+        return self.peer.call(actions.GET_CONFIGURATIONS, NoRequest())
+
+    def prepare_configuration_change(
+        self, name: str, value: actions.VariableValue
+    ) -> DatabaseConfigurationChange:
+        """Validate a variable change and describe it, without applying it."""
+        return self.peer.call(actions.PREPARE_CONFIGURATION_CHANGE, actions.VariableAssignment(name, value))
+
+    def set_configuration(self, name: str, value: actions.VariableValue) -> bool:
+        """Set a server variable; return whether a restart is needed."""
+        return self.peer.call(actions.SET_CONFIGURATION, actions.VariableAssignment(name, value))

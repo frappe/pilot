@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pilot.core.database.configurations import DatabaseConfigurationChange, DatabaseConfigurations
 from pilot.core.database.host import actions
 from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.core.peer.action import ActionRegistry, NoRequest, ProgressReporter
@@ -37,6 +38,9 @@ class DatabaseActionHandlers:
         registry.register(actions.SET_INNODB_BUFFER_POOL_SIZE, self.set_innodb_buffer_pool_size)
         registry.register(actions.SET_MAX_CONNECTIONS, self.set_max_connections)
         registry.register(actions.SET_MEMORY_SHARE, self.set_memory_share)
+        registry.register(actions.GET_CONFIGURATIONS, self.get_configurations)
+        registry.register(actions.PREPARE_CONFIGURATION_CHANGE, self.prepare_configuration_change)
+        registry.register(actions.SET_CONFIGURATION, self.set_configuration)
         return registry
 
     def get_status(self, request: NoRequest) -> actions.DatabaseStatus:
@@ -97,3 +101,14 @@ class DatabaseActionHandlers:
 
     def set_memory_share(self, request: actions.MemoryShare) -> None:
         DatabaseQuickActions(self.config).set_memory_share(request.memory_share, self.benches_root)
+
+    def get_configurations(self, request: NoRequest) -> dict:
+        return DatabaseConfigurations(self.config).snapshot()
+
+    def prepare_configuration_change(
+        self, request: actions.VariableAssignment
+    ) -> DatabaseConfigurationChange:
+        return DatabaseConfigurations(self.config).prepare_change(request.name, request.value)
+
+    def set_configuration(self, request: actions.VariableAssignment) -> bool:
+        return DatabaseConfigurations(self.config).set(request.name, request.value)
