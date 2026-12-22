@@ -161,12 +161,7 @@ const runUpdate = async () => {
 
     <template #actions>
       <div class="flex items-center gap-2">
-        <Checkbox
-          v-if="selected.size"
-          v-model="safeguard"
-          label="Backup sites"
-          :disabled="!isMigrating"
-        />
+        <Checkbox v-if="isMigrating" v-model="safeguard" label="Backup sites" />
 
         <Button class="ml-auto" variant="subtle" @click="open = false">
           {{ appNames.length || checking ? 'Cancel' : 'Close' }}
