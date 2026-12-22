@@ -51,4 +51,12 @@ def _run_one(name: str, on_progress: Progress) -> None:
     # sys.path inside this already-running process - a fresh subprocess needs
     # it via PYTHONPATH to import anything from the runtime.
     env = {**os.environ, "PYTHONPATH": str(_CLI_ROOT)}
-    subprocess.run([sys.executable, str(patch_file)], check=True, env=env)
+    subprocess.run([str(get_patch_python()), str(patch_file)], check=True, env=env)
+
+
+def get_patch_python() -> Path:
+    """The Admin Python when the Admin venv exists, so patches can import its packages; else the CLI Python."""
+    from pilot.managers.environment import AdminEnvManager
+
+    admin_python = AdminEnvManager(_CLI_ROOT).python
+    return admin_python if admin_python.exists() else Path(sys.executable)
