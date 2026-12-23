@@ -238,6 +238,8 @@ All backups finish after the build and before `expand`, the first step that chan
 
 Pilot tries the new release while nginx still sends users to the old one (`pilot/core/bench/release_check.py`). On every site the new code first runs a job that does nothing, outside the queue, so that a broken worker does not fail real jobs. Once the bench's processes run, a guest opens the start page, the login page and the pages users open most. Then nginx switches, and Pilot watches its access log for `--watch` seconds, 60 by default. The release is broken when at least 5 requests to an endpoint fail and they are at least half of its requests, or when at least 10 requests to a site fail and they are at least a tenth of all. A `5xx` other than `503` counts as a failure, and a page or endpoint that failed before the update does not count.
 
+On a [sandboxed](sandbox.md) bench the web process and the workers start with the sandbox paths that the apps of the new release declare, and a release that goes back gets its own paths again.
+
 A broken release goes back: the standby, which still runs, serves again within seconds, and then the old code returns to the bench. What users wrote meanwhile stays in the database, but the old release does not see what the new one saved in a new place, such as a moved setting. A job that only the new release has fails on the old workers. Once the watch ends, the standby goes and there is no quick way back.
 
 A failure before the standby goes needs no restore: `expand` only adds to the database. After that, prefer a fix. Restoring closes the site and drops everything written since the backup, then migrates the restored database to the code the bench runs.

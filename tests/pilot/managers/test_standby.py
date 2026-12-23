@@ -11,6 +11,7 @@ from pilot.config.common_site_config import read_common_site_config
 from pilot.core.bench import Bench
 from pilot.exceptions import BenchError
 from pilot.managers.gunicorn import GunicornManager
+from pilot.managers.processes.systemd import SystemdProcessManager
 from pilot.managers.standby import Standby
 from tests.pilot.managers.test_managers_extra import make_bench
 
@@ -171,6 +172,53 @@ def test_requests_stay_on_the_standby_when_the_new_release_fails_its_check(bench
     assert not standby.is_in_charge
     standby.take_over()
     assert standby.is_in_charge
+
+
+@pytest.fixture
+def sandboxed(bench: Bench, monkeypatch) -> Bench:
+    monkeypatch.setattr("pilot.managers.processes.systemd.get_sandbox_error", lambda properties: "")
+    monkeypatch.setattr("pilot.managers.standby.wait_until_serving", lambda *args: None)
+    monkeypatch.setattr(SystemdProcessManager, "get_python_error", lambda self: "")
+    monkeypatch.setattr(Bench, "clear_cache", lambda self: None)
+    monkeypatch.setattr(Standby, "switch_nginx", lambda self: None)
+    bench.config.production.sandbox = True
+    return bench
+
+
+def _declare_sandbox_paths(monkeypatch, path: str) -> None:
+    monkeypatch.setattr(SystemdProcessManager, "get_sandbox_paths", lambda self: ((path,), ()))
+
+
+def _read_units(manager: SystemdProcessManager) -> dict[str, str]:
+    return {path.name: path.read_text() for path in manager.systemd_conf_dir.glob("*.service")}
+
+
+@pytest.mark.parametrize("is_lite", [False, True])
+def test_each_release_runs_with_the_sandbox_paths_its_apps_declare(
+    sandboxed: Bench, monkeypatch, is_lite: bool
+) -> None:
+    monkeypatch.setattr(Bench, "is_lite_mode", is_lite)
+    standby = Standby(sandboxed)
+    _declare_sandbox_paths(monkeypatch, "/home/old")
+    standby.manager.write_config()
+    before = _read_units(standby.manager)
+    standby.create()
+    standby.take_over()
+
+    _declare_sandbox_paths(monkeypatch, "/home/new")
+    standby.hand_back()
+
+    after = _read_units(standby.manager)
+    changed = {name for name in before if after[name] != before[name]}
+    assert changed == {name for name in before if name.endswith("-web.service") or "-worker" in name}
+    assert all("-/home/new" in after[name] and "-/home/old" not in after[name] for name in changed)
+    assert all("-/home/old" in unit.read_text() for unit in standby.units_path.iterdir())
+
+    # A release that turns out broken goes back to the sandbox it had.
+    standby.take_over()
+    _declare_sandbox_paths(monkeypatch, "/home/old")
+    standby.hand_back()
+    assert _read_units(standby.manager) == before
 
 
 def test_a_half_made_standby_can_go(bench: Bench, monkeypatch) -> None:

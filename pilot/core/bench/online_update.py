@@ -170,6 +170,7 @@ class OnlineUpdate:
         self.bench._update_apps(None, self.report)
         self.bench._reinstall_apps(None, self.report)
         self.bench.processes.get_app_definitions()  # raises for a declaration that cannot run
+        self.standby.get_sandbox_properties()  # the same for the sandbox paths
         self.migrate_sites("plan")
         self.record.has_built = True
         self.record.save()

@@ -17,6 +17,7 @@ from pilot.exceptions import BenchError
 from pilot.internal.command import run_command
 from pilot.internal.host_resources import DiskUsage
 from pilot.managers.processes.definitions import ProcessDefinitionBuilder
+from pilot.managers.processes.sandbox import PilotSandboxPaths
 from pilot.managers.processes.systemd import SystemdProcessManager
 from pilot.managers.processes.systemd_render import SystemdRenderer
 
@@ -131,7 +132,7 @@ class Standby:
     def write_units(self) -> None:
         """Write and link the units. Pilot's cleanup of stale units skips units linked from elsewhere."""
         renderer = SystemdRenderer(
-            self.bench.config.name, self.manager.database_service, self.get_sandbox_properties()
+            self.bench.config.name, self.manager.database_service, self.get_sandbox_properties(str(self.path))
         )
         port = self.get_free_port()
         (self.path / "port").write_text(str(port))
@@ -143,14 +144,27 @@ class Standby:
             link.symlink_to(unit)
         self.systemctl("daemon-reload")
 
-    def get_sandbox_properties(self) -> list[str]:
-        """The bench's sandbox, which may also read the standby's code."""
+    def get_sandbox_properties(self, *read_paths: str) -> list[str]:
+        """The sandbox that the bench's apps declare now, which may also read `read_paths`."""
         if not self.manager.is_sandboxed:
             return []
         read, write = self.manager.get_sandbox_paths()
+        PilotSandboxPaths.create_entries(self.bench, write)
         return SystemdRenderer.get_sandbox_properties(
-            self.bench.path, self.bench.path.parent, (*read, str(self.path)), write
+            self.bench.path, self.bench.path.parent, (*read, *read_paths), write
         )
+
+    def refresh_sandbox(self) -> None:
+        """Rewrite the units the bench takes over with, as the release it now holds may declare other
+        sandbox paths. The other units follow when the update finishes."""
+        if not (properties := self.get_sandbox_properties()):
+            return
+        renderer = SystemdRenderer(self.bench.config.name, self.manager.database_service, properties)
+        for definition in self.manager.process_definitions:
+            unit = self.manager._unit_name(definition.name)
+            if unit in (*self.main_web_units, *self.main_worker_units):
+                (self.manager.systemd_conf_dir / unit).write_text(renderer.render(definition))
+        self.systemctl("daemon-reload")
 
     def get_definitions(self, port: int) -> list["ProcessDefinition"]:
         """The bench's web and worker processes, run from the standby's code."""
@@ -271,6 +285,7 @@ class Standby:
         # Its socket stays open, so a session check from realtime waits instead of failing.
         self.systemctl("stop", self.manager._unit_name("web"))
         self.bench.clear_cache()
+        self.refresh_sandbox()
         self.systemctl("start", *self.main_web_units, *self.main_worker_units)
         if self.worker_units:
             self.systemctl("stop", *self.worker_units)
