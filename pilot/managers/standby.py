@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from pilot.config.common_site_config import read_common_site_config, update_common_site_config
 from pilot.exceptions import BenchError
 from pilot.internal.command import run_command
+from pilot.internal.host_resources import DiskUsage
 from pilot.managers.processes.definitions import ProcessDefinitionBuilder
 from pilot.managers.processes.systemd import SystemdProcessManager
 from pilot.managers.processes.systemd_render import SystemdRenderer
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from pilot.managers.processes.definitions import ProcessDefinition
 
 DROP_IN = "online-update.conf"
-UNCOPIED = shutil.ignore_patterns(".git", "node_modules")
+UNCOPIED = (".git", "node_modules")
 # nginx closes a kept-alive upstream connection only when its old workers exit.
 DRAIN_SECONDS = 5
 # The lite process without its jobs, which get their own process: old workers must stop before the new
@@ -76,6 +77,13 @@ class Standby:
         """The port nginx proxies realtime to. In lite mode realtime lives in the web process."""
         return self.port if self.bench.is_lite_mode and self.upstream_server else self.bench.realtime_port
 
+    @property
+    def estimated_size(self) -> int:
+        """The bytes a new copy takes. The environment is hard-linked, so it takes almost none."""
+        usage = DiskUsage(self.bench.apps_path, without=UNCOPIED)
+        usage.timeout = 120  # a cold disk reads the many small files slowly
+        return usage.bytes
+
     def create(self) -> None:
         """Copy the running release and write its units. Nothing starts yet."""
         if self.path.exists():
@@ -96,7 +104,7 @@ class Standby:
                 target.parent.mkdir(exist_ok=True)
                 target.symlink_to(app.resolve())
             elif app.is_dir():
-                shutil.copytree(app, target, symlinks=True, ignore=UNCOPIED)
+                shutil.copytree(app, target, symlinks=True, ignore=shutil.ignore_patterns(*UNCOPIED))
                 if (app / "node_modules").exists():
                     (target / "node_modules").symlink_to(app / "node_modules")
 

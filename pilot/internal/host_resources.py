@@ -10,8 +10,9 @@ class DiskUsage:
 
     timeout = 10
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, without: tuple[str, ...] = ()) -> None:
         self.path = Path(path)
+        self.without = without  # names to leave out at any depth; only GNU du can
 
     @property
     def bytes(self) -> int:
@@ -19,7 +20,8 @@ class DiskUsage:
         if not os.path.lexists(self.path):
             return 0
         # `du -sk` is POSIX; the GNU-only `-b` fails on BSD and macOS.
-        return int(self.get_output(["du", "-sk", str(self.path)]).split()[0]) * 1024
+        excludes = [f"--exclude={name}" for name in self.without]
+        return int(self.get_output(["du", "-sk", *excludes, str(self.path)]).split()[0]) * 1024
 
     def get_output(self, argv: list[str]) -> str:
         """The command's output. du exits 1 after an unreadable folder but still prints the total."""

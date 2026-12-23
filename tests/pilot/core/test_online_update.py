@@ -18,7 +18,6 @@ from pilot.core.bench.release_check import BrokenReleaseError
 from pilot.exceptions import (
     BenchError,
     CommandError,
-    InsufficientDiskSpaceError,
     OnlineUpdateActiveError,
 )
 from tests.pilot.managers.test_managers_extra import make_bench
@@ -117,16 +116,6 @@ def test_a_failed_backup_puts_the_old_code_back_with_the_database_untouched(
 
     assert "expand" not in steps
     assert steps[-5:] == ["return_to develop old", "reinstall_apps", "rebuild_assets", "hand_back", "remove"]
-
-
-def test_only_backups_kept_on_disk_need_room(update: OnlineUpdate) -> None:
-    update.backups.estimated_database_size = 10**18  # type: ignore[attr-defined]
-
-    with pytest.raises(InsufficientDiskSpaceError):
-        update.ensure_disk_space()
-
-    update.backups.is_streaming_supported = True  # type: ignore[attr-defined]
-    update.ensure_disk_space()
 
 
 def test_a_failure_after_the_switch_keeps_the_new_code(
@@ -396,6 +385,7 @@ def test_a_framework_that_shares_its_hooks_between_releases_is_refused(
     module.write_text(source)
     update = OnlineUpdate(bench)
     monkeypatch.setattr(update, "standby", MagicMock())
+    monkeypatch.setattr(update, "ensure_room", lambda: None)
 
     if is_supported:
         update.check_bench()

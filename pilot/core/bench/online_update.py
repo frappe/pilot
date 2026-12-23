@@ -16,6 +16,7 @@ from pilot.core.bench.online_update_record import (
     online_update_lock,
 )
 from pilot.core.bench.release_check import ReleaseCheck
+from pilot.core.bench.update_room import UpdateRoom
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.command import run_command
 from pilot.managers.standby import Standby
@@ -42,6 +43,7 @@ class OnlineUpdate:
     marker = "PILOT_ONLINE_UPDATE"
     stop_seconds = 30
     watch_seconds = 60
+    is_forced = False  # start even when memory is short or the server is busy
 
     def __init__(self, bench: "Bench", on_progress: Callable[[str], None] = print) -> None:
         self.bench = bench
@@ -93,7 +95,7 @@ class OnlineUpdate:
             raise BenchError("The running Framework is too old. Update it once with a maintenance update.")
         if not self.standby.manager.is_running():
             raise BenchError("Start the bench first.")
-        self.ensure_disk_space()
+        self.ensure_room()
 
     def start_record(self) -> None:
         """Save what a recovery needs. From here on the bench accepts no other task."""
@@ -132,16 +134,13 @@ class OnlineUpdate:
             if task.status.is_active and task.task_id != own_id:
                 raise BenchError(f"Wait for the task {task.command} ({task.task_id}) to end first.")
 
-    def ensure_disk_space(self) -> None:
-        """Raise when the disk cannot hold the backups the update takes."""
-        from pilot.core.site.backups import ensure_free_space
-
-        needed = sum(
-            site.backups.estimated_database_size
-            for site in self.bench.sites()
-            if not site.backups.is_streaming_supported
-        )
-        ensure_free_space(self.bench.path, needed, "the backups this update takes")
+    def ensure_room(self) -> None:
+        """Raise when the server cannot run the bench twice while it builds."""
+        room = UpdateRoom(self.standby)
+        room.ensure_disk_space()
+        if not self.is_forced:
+            room.ensure_memory()
+            room.ensure_not_busy()
 
     @property
     def has_release_cache(self) -> bool:

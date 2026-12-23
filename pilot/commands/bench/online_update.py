@@ -19,6 +19,7 @@ class OnlineUpdateCommand(Command):
     watch: Annotated[
         int, Arg(help="Seconds to watch the new release for failing requests before the old one goes.")
     ] = 60
+    force: Annotated[bool, Arg(help="Start even when memory is short or the server is busy.")] = False
 
     def run(self) -> None:
         """Update the bench, or recover an interrupted update."""
@@ -26,6 +27,7 @@ class OnlineUpdateCommand(Command):
 
         update = OnlineUpdate(self.bench, on_progress=self.report)
         update.watch_seconds = self.watch
+        update.is_forced = self.force
         if self.recover:
             update.recover()
         else:

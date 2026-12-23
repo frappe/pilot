@@ -184,3 +184,14 @@ def test_a_half_made_standby_can_go(bench: Bench, monkeypatch) -> None:
 
     assert calls == [("daemon-reload",)]
     assert not standby.path.exists()
+
+
+def test_the_estimate_counts_only_what_is_copied(bench: Bench) -> None:
+    app = bench.apps_path / "frappe"
+    before = Standby(bench).estimated_size
+    for folder in (app / ".git", app / "node_modules"):
+        (folder / "large").write_bytes(b"x" * 2 * 1024**2)
+    assert Standby(bench).estimated_size == before
+
+    (app / "frappe" / "large").write_bytes(b"x" * 2 * 1024**2)
+    assert Standby(bench).estimated_size >= before + 2 * 1024**2

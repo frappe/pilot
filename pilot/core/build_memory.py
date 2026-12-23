@@ -13,6 +13,8 @@ BUILD_MEMORY_SHARE = 0.85
 BUILD_SWAP_HELPER = Path("/usr/local/sbin/pilot-build-swap")
 # A large frontend build (Helpdesk) needs more than 2 GB.
 BUILD_SWAP_BELOW_MB = 3072
+# The size of that file. The helper adds it only when less swap than this is free.
+BUILD_SWAP_MB = 2048
 
 
 def can_read_memory(meminfo: Path = Path("/proc/meminfo")) -> bool:
