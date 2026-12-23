@@ -46,9 +46,17 @@ class FifoReader:
 class SiteBackupStream:
     """Pipes `frappe backup` through FIFOs straight into S3, writing nothing to disk."""
 
-    def __init__(self, site: "Site", offsite: OffsiteBackup) -> None:
+    def __init__(
+        self,
+        site: "Site",
+        offsite: OffsiteBackup,
+        ignore_exclusions: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> None:
         self.site = site
         self.offsite = offsite
+        self.ignore_exclusions = ignore_exclusions
+        self.env = env
 
     def run(self, with_files: bool) -> tuple[str, dict[str, int]]:
         """Return the run's timestamp and the uploaded size of each file."""
@@ -89,13 +97,15 @@ class SiteBackupStream:
         argv = [*self.site.bench.frappe_call, "frappe", "--site", self.site.config.name, "backup"]
         if "--backup-path-files" in readers:
             argv.append("--with-files")
+        if self.ignore_exclusions:
+            argv.append("--ignore-backup-conf")
         for flag, reader in readers.items():
             argv += [flag, str(reader.path)]
         holders = []
         try:
             for reader in readers.values():
                 holders.append(os.open(reader.path, os.O_WRONLY))
-            run_command(argv, cwd=self.site.bench.sites_path, stream_output=True)
+            run_command(argv, cwd=self.site.bench.sites_path, env=self.env, stream_output=True)
             for reader in readers.values():
                 reader.is_complete = True
         finally:

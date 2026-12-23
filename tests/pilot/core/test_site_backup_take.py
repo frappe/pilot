@@ -49,6 +49,25 @@ def test_a_backup_returns_its_own_run_while_another_one_is_written(tmp_path: Pat
     ]
 
 
+def test_an_updates_backup_holds_the_whole_database_and_is_recorded(tmp_path: Path, no_estimate) -> None:
+    bench, _ = _site_with_backups(tmp_path)
+    site_backups = bench.site("site1.localhost").backups
+    calls = []
+
+    def frappe_backup(argv, **kwargs):
+        calls.append((argv, kwargs["env"]))
+        staging = Path(argv[argv.index("--backup-path") + 1])
+        (staging / "20261015_020000-site1-database.sql.gz").write_text("complete")
+
+    with patch("pilot.internal.command.run_command", side_effect=frappe_backup):
+        assert site_backups.take_before_update({"FRAPPE_RELEASE": "new"}) == "20261015_020000"
+
+    argv, env = calls[0]
+    assert "--ignore-backup-conf" in argv and "--with-files" not in argv
+    assert env == {"FRAPPE_RELEASE": "new"}
+    assert site_backups.get_recent_update_timestamps() == {"20261015_020000"}
+
+
 def test_a_backup_never_overwrites_a_run_from_the_same_second(tmp_path: Path, no_estimate) -> None:
     bench, backups = _site_with_backups(tmp_path)
     (backups / "20261015_020000-site1-database.sql.gz").write_text("other run")

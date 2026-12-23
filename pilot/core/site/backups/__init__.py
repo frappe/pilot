@@ -3,7 +3,7 @@
 import json
 import re
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,6 +18,8 @@ if TYPE_CHECKING:
     from pilot.core.site import Site
 
 MAX_DAILY_FAILURES = 6
+# A problem with an update can take days to show, so retention leaves its backup alone this long.
+UPDATE_BACKUP_DAYS = 7
 # A dump grows between runs; the newest one plus this margin predicts the next.
 # Kept free after a backup, so the database and the system can still write.
 SYSTEM_RESERVED_BYTES = 500 * 1024**2
@@ -55,7 +57,9 @@ class SiteBackups:
         """Held while a run moves in or retention deletes runs."""
         return self.site.path / "backup_runs"
 
-    def take(self, with_files: bool = True) -> tuple[str, list[Path]]:
+    def take(
+        self, with_files: bool = True, ignore_exclusions: bool = False, env: dict[str, str] | None = None
+    ) -> tuple[str, list[Path]]:
         """Run `frappe backup` in its own staging directory and return the run it made."""
         import tempfile
 
@@ -75,13 +79,51 @@ class SiteBackups:
             ]
             if with_files:
                 argv.append("--with-files")
+            if ignore_exclusions:
+                argv.append("--ignore-backup-conf")
             # cwd matters: frappe's bench helper reads apps.txt from the current dir.
-            run_command(argv, cwd=self.site.bench.sites_path, stream_output=True)
+            run_command(argv, cwd=self.site.bench.sites_path, env=env, stream_output=True)
             files = self._publish(sorted(Path(staging).iterdir()))
         timestamp = parse_backup_timestamp(files[0].name) if files else None
         if not timestamp:
             raise BenchError(f"The backup of {self.site.config.name} produced no files.")
         return timestamp, files
+
+    def take_before_update(self, env: dict[str, str]) -> str:
+        """Save the whole database while the site serves, and return the run's timestamp.
+
+        Frappe dumps it in one transaction, so every table is from the same moment. `env` keeps the
+        caches of the release that takes it apart from those of the release that serves."""
+        is_offsite = self.is_streaming_supported
+        if is_offsite:
+            timestamp, files = self.stream(with_files=False, ignore_exclusions=True, env=env)
+        else:
+            timestamp, paths = self.take(with_files=False, ignore_exclusions=True, env=env)
+            files = {path.name: path.stat().st_size for path in paths}
+        self.site.bench.audit_action(
+            "backup",
+            {
+                "site": self.site.config.name,
+                "event": "backup",
+                "timestamp": timestamp,
+                "finished_at": datetime.now(UTC).isoformat(),
+                "status": "success",
+                "with_files": False,
+                "files": files,
+                "offsite": is_offsite,
+                "pruned": [],
+                "before_update": True,
+            },
+        )
+        return timestamp
+
+    def get_recent_update_timestamps(self) -> set[str]:
+        """The runs that recent online updates took, which retention keeps."""
+        from pilot.core.bench.audit_log import AuditLog
+
+        since = datetime.now(UTC) - timedelta(days=UPDATE_BACKUP_DAYS)
+        entries = AuditLog(self.site.bench).entries("backup", site=self.site.config.name, since=since)
+        return {entry["timestamp"] for entry in entries if entry.get("before_update")}
 
     def ensure_disk_space(self, with_files: bool = True) -> None:
         """Refuse a local run the backups disk cannot hold, before Frappe writes anything."""
@@ -118,12 +160,14 @@ class SiteBackups:
             return False
         return not self.site.database_state.is_backup_encryption_enabled
 
-    def stream(self, with_files: bool = True) -> tuple[str, dict[str, int]]:
+    def stream(
+        self, with_files: bool = True, ignore_exclusions: bool = False, env: dict[str, str] | None = None
+    ) -> tuple[str, dict[str, int]]:
         """Back up straight into S3 and return the run's timestamp and file sizes."""
         from pilot.core.site.backups.stream import SiteBackupStream
 
         offsite = OffsiteBackup.from_config(self.site.bench.config.s3, self.site.bench.path)
-        return SiteBackupStream(self.site, offsite).run(with_files)
+        return SiteBackupStream(self.site, offsite, ignore_exclusions, env).run(with_files)
 
     def get_files_index(self) -> dict[str, list[dict]]:
         """The site's File rows, storage v1 and v2, split by privacy. Frappe builds the index."""
@@ -176,9 +220,10 @@ class SiteBackups:
         offsite = self._offsite()
         offsite_runs = offsite.list_backups(self.site.config.name) if offsite else {}
         policy = BackupRetentionPolicy(config)
+        kept = self.get_recent_update_timestamps()
         with exclusive_file_lock(self.runs_lock_path):
             timestamps = sorted(set(self._local_timestamps()) | set(offsite_runs))
-            selected = policy.select_deletions(timestamps)
+            selected = [ts for ts in policy.select_deletions(timestamps) if ts not in kept]
 
         # Offsite deletes are network calls, so publishing does not wait on them.
         deleted = [ts for ts in selected if self._delete_offsite_run(offsite, offsite_runs, ts)]
@@ -273,12 +318,17 @@ class SiteBackups:
     def get_scheduled_backup(
         self, now: datetime, history: list[tuple[datetime, dict]] | None = None
     ) -> dict[str, bool] | None:
-        """Daily logical backup, due 23 hours after the last success so it keeps its hour. Files once a day."""
+        """Daily logical backup, due 23 hours after the last success so it keeps its hour. Files once a day.
+        The backup an update takes has no files, so it does not count."""
         if not self.is_default_schedule_enabled:
             return None
 
         backups = self.get_recent_backup_history(now) if history is None else history
-        successful = [(when, entry) for when, entry in backups if entry["status"] == "success"]
+        successful = [
+            (when, entry)
+            for when, entry in backups
+            if entry["status"] == "success" and not entry.get("before_update")
+        ]
         failures = sum(entry["status"] == "failed" for _, entry in backups)
         if failures >= MAX_DAILY_FAILURES or any(when > now - timedelta(hours=23) for when, _ in successful):
             return None

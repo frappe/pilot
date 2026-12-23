@@ -64,6 +64,18 @@ def site(tmp_path) -> Site:
     return Site(SiteConfig(name="site1.local", apps=[]), bench)
 
 
+def test_a_stream_can_ignore_the_sites_exclusions(tmp_path, monkeypatch) -> None:
+    run = MagicMock(side_effect=fake_frappe_backup())
+    monkeypatch.setattr("pilot.internal.command.run_command", run)
+
+    SiteBackupStream(site(tmp_path), FakeOffsite(), ignore_exclusions=True, env={"A": "1"}).run(
+        with_files=True
+    )
+
+    assert "--ignore-backup-conf" in run.call_args.args[0]
+    assert run.call_args.kwargs["env"] == {"A": "1"}
+
+
 def test_stream_uploads_every_file_whole_and_leaves_nothing_on_disk(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("pilot.internal.command.run_command", fake_frappe_backup())
     offsite = FakeOffsite()

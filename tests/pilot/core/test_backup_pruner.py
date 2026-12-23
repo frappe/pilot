@@ -1,7 +1,9 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from pilot.config import BackupConfig, SiteConfig
+from pilot.core.bench.audit_log import AuditLog
 from pilot.core.site import Site
 
 _RUNS = ["20260101_020000", "20260102_020000", "20260103_020000"]  # oldest → newest
@@ -9,7 +11,7 @@ _FIFO_RETENTION = BackupConfig(scheme="fifo", keep_last=1)
 
 
 def _bench(tmp_path):
-    return SimpleNamespace(sites_path=tmp_path / "sites")
+    return SimpleNamespace(sites_path=tmp_path / "sites", logs_path=tmp_path / "logs")
 
 
 def _setup_site(bench, site, retention=_FIFO_RETENTION):
@@ -147,3 +149,18 @@ def test_backup_file_names_from_a_request_stay_inside_the_site(tmp_path) -> None
     for bad in ("../../../bench.toml", "/etc/passwd", "..", ".hidden", ""):
         with pytest.raises(BenchError):
             site.backups.resolve_file(bad)
+
+
+def test_a_recent_updates_backup_outlives_the_policy(tmp_path) -> None:
+    bench = _bench(tmp_path)
+    backups = _setup_site(bench, "site1")
+    AuditLog(bench).append("backup", {"site": "site1", "timestamp": _RUNS[0], "before_update": True})
+    AuditLog(bench).append("backup", {"site": "site1", "timestamp": _RUNS[1]})
+
+    site_backups = _site_backups(bench, "site1")
+    site_backups._offsite = lambda: None
+    assert site_backups.prune() == [_RUNS[1]]
+    assert (backups / f"{_RUNS[0]}-site1-database.sql.gz").exists()
+
+    with patch("pilot.core.site.backups.UPDATE_BACKUP_DAYS", 0):
+        assert site_backups.prune() == [_RUNS[0]]

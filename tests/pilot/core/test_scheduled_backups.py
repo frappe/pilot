@@ -41,12 +41,13 @@ def _record(site: Site, when: datetime, **fields) -> None:
         (_NOW, [], {"with_files": True}),
         (_NOW, [(timedelta(hours=1), {})], None),
         (_NOW, [(timedelta(hours=22, minutes=55), {})], None),
+        (_NOW, [(timedelta(hours=1), {"with_files": False, "before_update": True})], {"with_files": True}),
         (_NOW, [(timedelta(hours=23), {})], {"with_files": True}),
         (_NOW.replace(hour=23, minute=30), [(timedelta(hours=23, minutes=1), {})], {"with_files": False}),
         (_NOW, [(timedelta(minutes=10 * n), {"status": "failed"}) for n in range(5)], {"with_files": True}),
         (_NOW, [(timedelta(minutes=10 * n), {"status": "failed"}) for n in range(6)], None),
     ],
-    ids=["first", "recent", "under-23h", "23h", "files-done-today", "5-failures", "6-failures"],
+    ids=["first", "recent", "under-23h", "before-update", "23h", "files-done-today", "5-failures", "6-failures"],
 )
 def test_when_a_scheduled_backup_is_due(tmp_path: Path, now: datetime, history: list, expected: dict | None) -> None:
     site = _site(tmp_path)
