@@ -73,11 +73,10 @@ def stop_process_group(process: subprocess.Popen) -> None:
 
 
 def pid_is_running(pid: int) -> bool:
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().split()[2]
-        return state != "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return False
+    """Asks ps, which also works on macOS."""
+    result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    state = result.stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def test_cancel_terminates_only_the_verified_task_group(tmp_path: Path) -> None:
@@ -312,6 +311,7 @@ def test_a_task_claimed_by_a_worker_that_stopped_before_starting_it_is_interrupt
     assert reported == [TASK_ID]
 
 
+# Without line breaks: ps on macOS escapes them, so the wrapper's arguments would not match.
 # Starts a child and records its pid. Options: "cleared" environment, "detached" session, "resistant" to SIGTERM.
 CHILD_CODE = (
     "import signal,sys,time; from pathlib import Path; "
@@ -322,8 +322,8 @@ PARENT_CODE = (
     "import subprocess,sys,time; from pathlib import Path; "
     "options, pid_file = sys.argv[3:], Path(sys.argv[2]); ready = pid_file.with_name('ready'); "
     "child = subprocess.Popen([sys.executable,'-c',sys.argv[1],str(ready),*(['x'] if 'resistant' in options else [])],"
-    " env={} if 'cleared' in options else None, start_new_session='detached' in options)\n"
-    "while not ready.exists(): time.sleep(0.01)\n"
+    " env={} if 'cleared' in options else None, start_new_session='detached' in options); "
+    "[time.sleep(0.01) for _ in iter(ready.exists, True)]; "
     "pid_file.write_text(str(child.pid)); child.wait()"
 )
 
