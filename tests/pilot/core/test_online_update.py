@@ -86,6 +86,15 @@ def test_the_new_code_serves_only_after_every_site_expanded(update: OnlineUpdate
     ]
 
 
+def test_a_task_shows_each_part_as_a_step(update: OnlineUpdate) -> None:
+    keys: list[str] = []
+    update.start_step = lambda key, label: keys.append(key)
+
+    update.run()
+
+    assert keys == ["check", "standby", "update", "backup", "expand", "switch", "finish"]
+
+
 def test_a_refused_release_puts_the_old_code_back(
     update: OnlineUpdate, steps: list[str], monkeypatch
 ) -> None:

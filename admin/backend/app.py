@@ -81,6 +81,7 @@ def register_blueprints(app: Quart) -> None:
     from admin.backend.api.v1.logs import logs_bp
     from admin.backend.api.v1.migrations import migrations_bp
     from admin.backend.api.v1.notifications import notifications_bp
+    from admin.backend.api.v1.online_updates import online_updates_bp
     from admin.backend.api.v1.settings import audit_bp, network_bp, settings_bp
     from admin.backend.api.v1.setup import setup_bp
     from admin.backend.api.v1.site_templates import site_templates_bp
@@ -109,6 +110,7 @@ def register_blueprints(app: Quart) -> None:
     app.register_blueprint(network_bp, url_prefix=API_V1_PREFIX)
     app.register_blueprint(updates_bp, url_prefix=API_V1_PREFIX)
     app.register_blueprint(migrations_bp, url_prefix=API_V1_PREFIX)
+    app.register_blueprint(online_updates_bp, url_prefix=f"{API_V1_PREFIX}/online-updates")
     app.register_blueprint(git_bp, url_prefix=f"{API_V1_PREFIX}/git")
     app.register_blueprint(editor_bp, url_prefix=f"{API_V1_PREFIX}/editor")
     app.register_blueprint(editor_bp, url_prefix=f"{API_V1_PREFIX}/sites/<name>/editor", name="site_editor")

@@ -119,8 +119,8 @@ class Task:
         **args,
     ) -> str:
         """Queue the task and return its ID. `resource_key` replaces the task's own `resource_keys`."""
-        bench.ensure_no_online_update()
         task = cls.get_queued_task(bench, args)
+        task.ensure_can_queue()
         task_id = bench.tasks.run_task(
             cls,
             callbacks=task.get_callbacks(callbacks),
@@ -168,6 +168,10 @@ class Task:
         return cls(
             bench=bench, bench_root=bench.path, **{key: value for key, value in args.items() if key in names}
         )
+
+    def ensure_can_queue(self) -> None:
+        """Raise when the bench cannot take this task now."""
+        self.bench.ensure_no_online_update()
 
     def get_callbacks(self, explicit: "TaskCallbacks | None") -> "TaskCallbacks | None":
         """The callbacks this task declares, with explicit ones taking precedence."""

@@ -23,7 +23,12 @@ from pilot.managers.standby import Standby
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
+    from pilot.core.bench.migration.operation import OnStep
     from pilot.core.site import Site
+
+
+def _no_step(key: str, label: str) -> None:
+    """Show no step."""
 
 
 class MaintenanceRequiredError(BenchError):
@@ -45,9 +50,12 @@ class OnlineUpdate:
     watch_seconds = 60
     is_forced = False  # start even when memory is short or the server is busy
 
-    def __init__(self, bench: "Bench", on_progress: Callable[[str], None] = print) -> None:
+    def __init__(
+        self, bench: "Bench", on_progress: Callable[[str], None] = print, on_step: "OnStep" = _no_step
+    ) -> None:
         self.bench = bench
         self.report = on_progress
+        self.start_step = on_step
         self.standby = Standby(bench)
         self.checker = ReleaseCheck(bench)
         self.record = OnlineUpdateRecord(bench.path / FILE_NAME, release=secrets.token_hex(4))
@@ -55,6 +63,7 @@ class OnlineUpdate:
     def run(self) -> None:
         """Update every app, or raise with the old release still serving."""
         with online_update_lock(self.bench.path):
+            self.start_step("check", "Checking the bench and the server")
             self.check_bench()
             self.start_record()
             try:
@@ -72,6 +81,7 @@ class OnlineUpdate:
             if record is None:
                 raise BenchError("There is no online update to recover.")
             self.record = record
+            self.start_step("recover", "Recovering the interrupted update")
             self.stop_leftover_commands()
             os.environ[self.marker] = record.release
             if record.phase in (UpdatePhase.COPYING, UpdatePhase.UPDATING):
@@ -111,13 +121,17 @@ class OnlineUpdate:
     def prepare(self) -> None:
         """Bring the bench to the new release while the standby serves."""
         self.ensure_idle()
+        self.start_step("standby", "Starting a standby on the running release")
         self.report("Copying the running release to a standby...")
         self.standby.create()
         self.standby.take_over()
         self.report("The standby serves the sites.")
         self.record.move_to(UpdatePhase.UPDATING)
+        self.start_step("update", "Updating and building the apps")
         self.update_code()
+        self.start_step("backup", "Backing up the sites")
         self.back_up_sites()
+        self.start_step("expand", "Preparing the databases for the new release")
         self.migrate_sites("expand")
         self.checker.check_jobs(self.release_env)
 
@@ -255,6 +269,7 @@ class OnlineUpdate:
 
     def complete(self) -> None:
         """Remove the standby and run the last steps, or tell the operators which part failed."""
+        self.start_step("finish", "Finishing")
         try:
             self.record.move_to(UpdatePhase.FINISHING)
             self.standby.remove()
@@ -269,6 +284,7 @@ class OnlineUpdate:
         """Serve from the bench, and raise when the new release does not work. An interrupted update may have
         done part of it."""
         self.record.move_to(UpdatePhase.SWITCHING)
+        self.start_step("switch", "Switching to the new release and watching it")
         self.report("Switching to the new release...")
         self.standby.hand_back(before_switch=self.check_release)
         self.report(f"The new release serves the sites. Watching it for {self.watch_seconds} s...")

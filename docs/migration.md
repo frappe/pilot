@@ -244,6 +244,8 @@ A failure before the standby goes needs no restore: `expand` only adds to the da
 
 The update saves its progress in `online-update.json` in the bench folder (`pilot/core/bench/online_update_record.py`). While it holds the bench, Pilot refuses every task, migration, settings change and service action, and every command that is not read-only. The Admin API answers `409 task_conflict`. The update itself refuses to start while a task is queued or running.
 
+The Admin API runs the same update as a task: `POST /online-updates`, with the optional `watch` and `force`. Its checks run in the task, so a refused update is a failed task that changed nothing. `GET /online-updates/current` shows how far the update is. Nobody can cancel the task once it runs. It may be stopped at its 24-hour limit; the standby then serves until a recovery.
+
 It also refuses to start when the server has no room to run the bench twice while it builds (`pilot/core/bench/update_room.py`). Nothing has changed by then.
 
 - **Disk:** the apps without `.git` and `node_modules`, 1 GB for the build, the backups that stay on the disk, and the usual 500 MB kept free.
@@ -252,7 +254,7 @@ It also refuses to start when the server has no room to run the bench twice whil
 
 `--force` skips the memory and load checks, for an urgent release. The disk check always runs. A recovery checks none of them, as it has to run.
 
-A crash or a reboot leaves the standby serving. systemd starts it again at boot, and a condition on the units it replaces keeps those from starting on half-updated code. In classic mode realtime can fail after a reboot until the recovery, because it checks sessions with the bench's own web process. Nothing recovers by itself: run `pilot -b NAME online-update --recover`. It first stops the commands that the interrupted update left running.
+A crash or a reboot leaves the standby serving. systemd starts it again at boot, and a condition on the units it replaces keeps those from starting on half-updated code. In classic mode realtime can fail after a reboot until the recovery, because it checks sessions with the bench's own web process. Nothing recovers by itself: run `pilot -b NAME online-update --recover`, or `POST /online-updates/actions/recover`, the only task that an unfinished update lets in. It first stops the commands that the interrupted update left running.
 
 - Before the switch it puts back the code, the environment and the assets of every app, then serves from the bench.
 - From the switch on it goes on with the update, and checks and watches the new release first when the standby is still there.

@@ -133,3 +133,8 @@ class MigrationAccepted(TypedDict):
 class MigrationPage(TypedDict):
     data: list[MigrationSummary]
     meta: PageMeta
+
+
+class OnlineUpdateState(TypedDict):
+    phase: Literal["copying", "updating", "switching", "finishing", "unfinished"]
+    is_blocking: bool
