@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -306,11 +307,12 @@ def test_invalid_deadline_metadata_does_not_prevent_dead_process_recovery(tmp_pa
     store.create_queued({"task_id": task_id, "command": "build", **metadata})
     store.transition(task_id, TaskStatus.QUEUED, TaskStatus.RUNNING)
     argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+    launch_id = secrets.token_hex(16)
     process = subprocess.Popen(
-        argv, start_new_session=True, env={**os.environ, "BENCH_TASK_LAUNCH_ID": "dead-task"}
+        argv, start_new_session=True, env={**os.environ, "BENCH_TASK_LAUNCH_ID": launch_id}
     )
     try:
-        identity = ProcessInspector().capture(process.pid, argv, "dead-task")
+        identity = ProcessInspector().capture(process.pid, argv, launch_id)
         store.write_process(task_id, process.pid, TaskProcessRecord(task_id, argv, identity).to_dict())
     finally:
         process.kill()

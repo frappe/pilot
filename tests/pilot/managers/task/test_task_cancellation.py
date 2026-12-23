@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -49,11 +50,9 @@ def create_running_task(bench_root: Path) -> TaskStore:
     return store
 
 
-def start_owned_process(
-    store: TaskStore,
-    argv: list[str],
-    launch_id: str = "cancellation-test",
-) -> subprocess.Popen:
+def start_owned_process(store: TaskStore, argv: list[str]) -> subprocess.Popen:
+    # Tests run in parallel, and a task's processes are found by this id on the whole machine.
+    launch_id = secrets.token_hex(16)
     process = subprocess.Popen(
         argv,
         start_new_session=True,

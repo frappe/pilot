@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -40,7 +41,7 @@ def create_task(store: TaskStore, task_id: str) -> None:
 
 
 def start_owned_group(store: TaskStore) -> tuple[subprocess.Popen, list[str]]:
-    launch_id = "orphan-launch-id"
+    launch_id = secrets.token_hex(16)
     argv = [sys.executable, "-c", "import time; time.sleep(60)"]
     process = subprocess.Popen(
         argv,
