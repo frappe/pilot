@@ -11,6 +11,8 @@ from pilot.config.monitor import get_central_request_log
 from pilot.exceptions import BenchError
 from pilot.internal.jsonl_log import utc_now
 
+DEFAULT_TIMEOUT = 10  # seconds
+
 
 class CentralClientError(BenchError):
     """A Central call failed. `status_code` is Central's status when it answered
@@ -122,6 +124,7 @@ class CentralClient:
         data: dict[str, Any] | None = None,
         query: dict[str, str] | None = None,
         site: str | None = None,
+        timeout: int = DEFAULT_TIMEOUT,
     ) -> Any:
         """Call a Central pilot-API method, returning its result with the
         ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable.
@@ -145,7 +148,7 @@ class CentralClient:
             url = f"{url}?{urllib.parse.urlencode(query)}"
         request = urllib.request.Request(url, data=body, method=http_method, headers=headers)
         try:
-            payload = self._send(request, endpoint)
+            payload = self._send(request, endpoint, timeout)
         except CentralClientError:
             self._record(method_path, "failed")
             raise
@@ -156,10 +159,10 @@ class CentralClient:
         return payload
 
     @staticmethod
-    def _send(request: urllib.request.Request, endpoint: str) -> Any:
+    def _send(request: urllib.request.Request, endpoint: str, timeout: int) -> Any:
         """One request. Raises CentralClientError when Central rejects it or cannot be reached."""
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode())
         except urllib.error.HTTPError as exc:
             body = exc.read()

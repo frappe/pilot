@@ -316,6 +316,7 @@ def test_proxy_names_the_authorized_site_to_central(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert urlopen.call_args.args[0].get_header("X-pilot-site") == "s1.localhost"
+    assert urlopen.call_args.kwargs["timeout"] == 28
 
 
 def test_a_call_for_the_server_names_no_site() -> None:
@@ -339,18 +340,23 @@ def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost")
+    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=10)
 
 
 @pytest.mark.parametrize(
-    "method",
+    ("method", "timeout"),
     [
-        "central.api.email_oauth.get_active_providers",
-        "central.api.email_oauth.start",
-        "central.api.email_oauth.relay_token",
+        ("central.api.email_oauth.get_active_providers", 10),
+        ("central.api.email_oauth.start", 10),
+        ("central.api.email_oauth.relay_token", 10),
+        ("central.api.oauth.get_active_providers", 28),
+        ("central.api.oauth.start", 28),
+        ("central.api.oauth.relay_token", 28),
+        ("central.api.oauth.relay_revoke", 28),
+        ("central.api.oauth.disconnect", 28),
     ],
 )
-def test_proxy_forwards_the_mailbox_connect_calls(tmp_path: Path, method: str) -> None:
+def test_proxy_forwards_the_account_connect_calls(tmp_path: Path, method: str, timeout: int) -> None:
     client = _app_client(tmp_path / "bench")
     body = {"provider": "microsoft", "state": "s1"}
     with patch(
@@ -359,7 +365,7 @@ def test_proxy_forwards_the_mailbox_connect_calls(tmp_path: Path, method: str) -
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost")
+    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=timeout)
 
 
 @pytest.mark.parametrize("providers", [["microsoft", "yandex"], []])
@@ -371,14 +377,15 @@ def test_proxy_returns_the_active_providers_list(tmp_path: Path, providers: list
 
     assert response.status_code == 200
     assert response.get_json() == providers
-    forward.assert_called_once_with(method, "POST", {}, None, site="s1.localhost")
+    forward.assert_called_once_with(method, "POST", {}, None, site="s1.localhost", timeout=10)
 
 
-def test_proxy_rejects_the_mailbox_callback(tmp_path: Path) -> None:
+@pytest.mark.parametrize("module", ["email_oauth", "oauth"])
+def test_proxy_rejects_the_provider_callback(tmp_path: Path, module: str) -> None:
     # the browser goes to Central's callback directly; a site never calls it
     client = _app_client(tmp_path / "bench")
     with patch("admin.backend.api.v1.sites.central.CentralClient.forward") as forward:
-        response = client.get("/api/v1/sites/s1.localhost/central/central.api.email_oauth.callback")
+        response = client.get(f"/api/v1/sites/s1.localhost/central/central.api.{module}.callback")
 
     assert response.status_code == 403
     forward.assert_not_called()

@@ -11,6 +11,7 @@ from admin.backend.api.v1.sites import sites_bp
 from admin.backend.api.v1.sites.shared import malformed_body, site_name
 from admin.backend.middleware import require_scope
 from pilot.integrations.central import CentralClient, CentralClientError
+from pilot.integrations.central.client import DEFAULT_TIMEOUT
 
 # Cloud Settings matches this text to hide the panels that need Central. Keep it in step with request.ts.
 NOT_CONNECTED_MESSAGE = "This server is not connected to Frappe Cloud."
@@ -32,6 +33,10 @@ _ALLOWED_EXACT = frozenset(
         "central.api.email_oauth.get_active_providers",
         "central.api.email_oauth.start",
         "central.api.email_oauth.relay_token",
+        "central.api.oauth.get_active_providers",
+        "central.api.oauth.start",
+        "central.api.oauth.relay_token",
+        "central.api.oauth.relay_revoke",
         "central.api.oauth.disconnect",
     }
 )
@@ -67,7 +72,11 @@ def central_proxy(name: str, method_path: str):
         return malformed_body()
     query = IN_APP_CARD_QUERY if method_path == PAYMENT_GATEWAYS_METHOD else None
     try:
-        return jsonify(CentralClient().forward(method_path, request.method, data, query, site=name))
+        # Central calls the provider during a sign-in. A site waits 30 seconds for Pilot.
+        timeout = 28 if method_path.startswith("central.api.oauth.") else DEFAULT_TIMEOUT
+        return jsonify(
+            CentralClient().forward(method_path, request.method, data, query, site=name, timeout=timeout)
+        )
     except CentralClientError as exc:
         # Central rejecting the input is not an outage; relaying a 502 would read
         # as though Central is down.
