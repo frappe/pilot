@@ -36,6 +36,11 @@ _ALLOWED_EXACT = frozenset(
 )
 
 
+PAYMENT_GATEWAYS_METHOD = "central.billing.api.billing_api.get_payment_gateways"
+# Pilot serves the Cloud Settings embed, and the embed saves a Stripe card in the page.
+IN_APP_CARD_QUERY = {"in_app_card": "1"}
+
+
 def _is_allowed(method_path: str) -> bool:
     """Whether Central may call the method."""
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+", method_path):
@@ -59,8 +64,9 @@ def central_proxy(name: str, method_path: str):
     data = request.get_json(silent=True) if request.method == "POST" else None
     if data is not None and not isinstance(data, dict):
         return malformed_body()
+    query = IN_APP_CARD_QUERY if method_path == PAYMENT_GATEWAYS_METHOD else None
     try:
-        return jsonify(CentralClient().forward(method_path, request.method, data))
+        return jsonify(CentralClient().forward(method_path, request.method, data, query))
     except CentralClientError as exc:
         # Central rejecting the input is not an outage; relaying a 502 would read
         # as though Central is down.

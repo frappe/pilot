@@ -467,6 +467,7 @@ test('Razorpay explains its mandate limit for a card and for UPI', async ({ page
     get_billing: () => ({ message: billing() }),
     get_account_url: accountLinks,
     ...upgrade,
+    get_billing_profile: () => ({ message: { ...emptyProfile().message, currency: 'INR', country: 'India', phone: '+91 9876543210' } }),
     get_payment_gateways: () => ({ message: [{ name: 'Razorpay', label: 'Razorpay', adapter_key: 'Razorpay', method_types: ['Card', 'UPI Autopay'] }] }),
   })
 
@@ -611,4 +612,92 @@ test('upgrade steps go to Pulse only when the site shares usage data', async ({ 
   expect(events[0][1]).toBe('cloud_settings')
   expect(events[0][2].fields).toEqual(['address', 'city', 'country'])
   expect(JSON.stringify(events)).not.toContain('Acme Inc')
+})
+
+test('a Razorpay card that Central refuses shows the reason, not a wait', async ({ page }) => {
+  await page.route('https://checkout.razorpay.com/v1/checkout.js', (route) =>
+    route.fulfill({
+      contentType: 'application/javascript',
+      body: `window.Razorpay = class {
+        constructor(options) { this.options = options }
+        on() {}
+        open() { this.options.handler({ razorpay_payment_id: 'pay_1', razorpay_order_id: 'order_1', razorpay_signature: 'sig' }) }
+      }`,
+    }),
+  )
+  await openBilling(page, {
+    get_billing: () => ({ message: billing() }),
+    get_account_url: accountLinks,
+    ...upgrade,
+    get_billing_profile: () => ({ message: { ...completeProfile().message, phone: '+91 9876543210' } }),
+    get_payment_gateways: razorpayCard,
+    add_payment_method: () => ({ message: { key_id: 'rzp_test', order_id: 'order_1', customer_id: 'cust_1', payment_method: 'pm-1', prefill: {} } }),
+    confirm_payment_method: () => ({
+      message: { payment_method: 'pm-1', status: 'Failed', message: "This card can't be saved for auto-pay right now." },
+    }),
+  })
+
+  await chooseTrialPlan(page)
+  await page.getByRole('button', { name: 'Continue with Razorpay' }).click()
+
+  await expect(page.getByText("This card can't be saved for auto-pay right now.")).toBeVisible()
+  await expect(page.getByText(/saved but not active yet/)).toHaveCount(0)
+})
+
+test('a card network that Central routes to Stripe opens its card field in the page', async ({ page }) => {
+  await page.route('https://js.stripe.com/v3/', (route) =>
+    route.fulfill({
+      contentType: 'application/javascript',
+      body: `window.Stripe = (key) => ({
+        elements: () => ({ create: () => ({
+          mount(node) {
+            if (node.getRootNode() instanceof ShadowRoot) throw new Error('Elements cannot be mounted in a ShadowRoot.')
+            node.dataset.stripeKey = key
+          },
+          destroy() {},
+        }) }),
+        confirmCardSetup: async () => ({}),
+      })`,
+    }),
+  )
+  const calls = await openBilling(page, {
+    get_billing: () => ({ message: billing() }),
+    get_account_url: accountLinks,
+    ...upgrade,
+    get_billing_profile: () => ({ message: { ...completeProfile().message, phone: '+91 9876543210' } }),
+    get_payment_gateways: () => ({
+      message: [
+        { name: 'Razorpay', label: 'Razorpay', adapter_key: 'Razorpay', method_types: ['Card'], card_setup: 'in_app', networks: ['visa', 'rupay'] },
+        { name: 'Stripe', label: 'Stripe', adapter_key: 'Stripe', method_types: ['Card'], card_setup: 'in_app', networks: ['mastercard'] },
+      ],
+    }),
+    add_payment_method: () => ({ message: { payment_method: 'pm-2', client_secret: 'seti_1_secret', publishable_key: 'pk_test_1' } }),
+    confirm_payment_method: () => ({ message: { payment_method: 'pm-2', status: 'Active' } }),
+  })
+
+  await chooseTrialPlan(page)
+  await expect(page.getByText('Visa, RuPay')).toBeVisible()
+  await page.getByText('Mastercard', { exact: true }).click()
+  await page.getByRole('button', { name: 'Continue with Stripe' }).click()
+
+  await expect(page.getByText('Card details')).toBeVisible()
+  await expect(page.locator('[data-stripe-key="pk_test_1"]')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Save card' }).click()
+
+  await expect.poll(() => calls.find((call) => call.method === 'confirm_payment_method')?.form.get('payment_method')).toBe('pm-2')
+  expect(calls.some((call) => call.method === 'create_payment_method_checkout')).toBe(false)
+})
+
+test('Razorpay names a US$1 setup payment for a card billed in USD', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => ({ message: billing() }),
+    get_account_url: accountLinks,
+    ...upgrade,
+    get_payment_gateways: () => ({
+      message: [{ name: 'Razorpay', label: 'Razorpay', adapter_key: 'Razorpay', method_types: ['Card'], card_setup: 'in_app', networks: ['visa'] }],
+    }),
+  })
+
+  await chooseTrialPlan(page)
+  await expect(page.getByText('Razorpay shows a high limit. We charge only your monthly bill and refund the US$1 setup payment.')).toBeVisible()
 })
