@@ -15,6 +15,7 @@ from pilot.core.bench.online_update_record import (
     UpdatePhase,
     online_update_lock,
 )
+from pilot.core.bench.release_check import ReleaseCheck
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.command import run_command
 from pilot.managers.standby import Standby
@@ -31,20 +32,22 @@ class MaintenanceRequiredError(BenchError):
 class OnlineUpdate:
     """Updates the bench's apps while its sites keep serving.
 
-    A standby copy of the running release serves the sites while the bench changes. Before the switch a
-    failure puts the old revisions back. After it the sites stay on the new release. `recover` does the same
-    for an update that a crash or a reboot cut short."""
+    A standby copy of the running release serves the sites while the bench changes. The new
+    release then serves under watch. Until that ends, a failure brings the old release back; after it the
+    sites stay on the new one. `recover` does the same for an update that a crash or a reboot cut short."""
 
     retries = 5
     retry_seconds = 5
     # Every command the update starts inherits it, so `recover` can find those that outlived the update.
     marker = "PILOT_ONLINE_UPDATE"
     stop_seconds = 30
+    watch_seconds = 60
 
     def __init__(self, bench: "Bench", on_progress: Callable[[str], None] = print) -> None:
         self.bench = bench
         self.report = on_progress
         self.standby = Standby(bench)
+        self.checker = ReleaseCheck(bench)
         self.record = OnlineUpdateRecord(bench.path / FILE_NAME, release=secrets.token_hex(4))
 
     def run(self) -> None:
@@ -54,13 +57,14 @@ class OnlineUpdate:
             self.start_record()
             try:
                 self.prepare()
+                self.switch()
             except BaseException:
                 self.restore()
                 raise
             self.complete()
 
     def recover(self) -> None:
-        """Undo an interrupted update, or complete it when it had begun to switch."""
+        """Undo an interrupted update, or go on with it when it had begun to switch."""
         with online_update_lock(self.bench.path):
             record = OnlineUpdateRecord.load(self.bench.path)
             if record is None:
@@ -70,8 +74,14 @@ class OnlineUpdate:
             os.environ[self.marker] = record.release
             if record.phase in (UpdatePhase.COPYING, UpdatePhase.UPDATING):
                 self.restore(is_interrupted=True)
-            else:
-                self.complete()
+                return
+            if record.phase is UpdatePhase.SWITCHING:
+                try:
+                    self.switch()
+                except BaseException:
+                    self.restore()
+                    raise
+            self.complete()
 
     def check_bench(self) -> None:
         """Raise when this bench cannot run a standby."""
@@ -107,6 +117,7 @@ class OnlineUpdate:
         self.update_code()
         self.back_up_sites()
         self.migrate_sites("expand")
+        self.checker.check_jobs(self.release_env)
 
     def ensure_idle(self) -> None:
         """Raise when a task or a migration may still change the bench. Checked after the record is saved,
@@ -197,8 +208,14 @@ class OnlineUpdate:
 
     def restore(self, is_interrupted: bool = False) -> None:
         """Put the old revisions back and serve from the bench again."""
-        self.report("Going back to the running release...")
-        self.restore_code(is_interrupted)
+        self.report("Going back to the release the sites had...")
+        if self.record.phase is not UpdatePhase.COPYING:
+            self.record.move_to(UpdatePhase.UPDATING)
+            if not self.standby.is_in_charge:
+                self.standby.take_over()
+                self.report("The standby serves the sites again.")
+            self.restore_code(is_interrupted)
+            self.record.move_to(UpdatePhase.COPYING)
         if self.standby.has_taken_over:
             self.standby.hand_back()
         self.standby.remove()
@@ -208,8 +225,6 @@ class OnlineUpdate:
     def restore_code(self, is_interrupted: bool) -> None:
         """Put the apps, the environment and the assets back. A killed command can leave any app half
         changed, so an interrupted update returns every app."""
-        if self.record.phase is UpdatePhase.COPYING:
-            return
         revisions = self.record.revisions
         apps = [app for app in self.bench.apps() if app.config.name in revisions]
         if is_interrupted:
@@ -240,10 +255,10 @@ class OnlineUpdate:
             time.sleep(0.5)
 
     def complete(self) -> None:
-        """Serve the new release and run its last steps, or tell the operators which part failed."""
+        """Remove the standby and run the last steps, or tell the operators which part failed."""
         try:
-            self.record.move_to(UpdatePhase.SWITCHING)
-            self.switch()
+            self.record.move_to(UpdatePhase.FINISHING)
+            self.standby.remove()
             self.run_last_steps()
         except Exception as error:
             self.notify_incomplete(error)
@@ -252,12 +267,21 @@ class OnlineUpdate:
         self.report("The online update is complete.")
 
     def switch(self) -> None:
-        """Serve from the bench and remove the standby. An interrupted update may have done part of it."""
-        if self.standby.has_taken_over:
-            self.report("Switching to the new release...")
-            self.standby.hand_back()
-            self.report("The new release serves the sites.")
-        self.standby.remove()
+        """Serve from the bench, and raise when the new release does not work. An interrupted update may have
+        done part of it."""
+        self.record.move_to(UpdatePhase.SWITCHING)
+        self.report("Switching to the new release...")
+        self.standby.hand_back(before_switch=self.check_release)
+        self.report(f"The new release serves the sites. Watching it for {self.watch_seconds} s...")
+        self.checker.watch(self.record.switched_at or 0, self.watch_seconds)
+
+    def check_release(self) -> None:
+        """Try the new release before users get it."""
+        self.report("Checking the new release...")
+        self.checker.check(self.standby.port, self.bench.config.http_port)
+        if self.record.switched_at is None:
+            self.record.switched_at = self.checker.log_size
+            self.record.save()
 
     def run_last_steps(self) -> None:
         """Run what waited for the old release to stop. The bench is whole by now, so a failure here does

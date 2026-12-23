@@ -20,7 +20,8 @@ FILE_NAME = "online-update.json"
 class UpdatePhase(StrEnum):
     COPYING = "copying"  # the bench is unchanged
     UPDATING = "updating"  # the bench changes while the standby serves
-    SWITCHING = "switching"  # the databases fit the new release, so the only way is forward
+    SWITCHING = "switching"  # the new release starts to serve, and the standby can still take over again
+    FINISHING = "finishing"  # the standby goes, so the only way is forward
     UNFINISHED = "unfinished"  # the bench is whole again, but the last steps failed
 
 
@@ -33,6 +34,8 @@ class OnlineUpdateRecord:
     revisions: dict[str, tuple[str, str]] = field(default_factory=dict)
     phase: UpdatePhase = UpdatePhase.COPYING
     has_built: bool = False
+    # Where nginx's access log ended when the new release began to serve.
+    switched_at: int | None = None
     # An earlier update still has steps to finish, also when this one is undone.
     is_earlier_unfinished: bool = False
 

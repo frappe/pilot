@@ -14,14 +14,18 @@ class OnlineUpdateCommand(Command):
     runs_during_online_update: ClassVar[bool] = True
 
     recover: Annotated[
-        bool, Arg(help="Undo an interrupted online update, or complete it when it had begun to switch.")
+        bool, Arg(help="Undo an interrupted online update, or go on with it when it had begun to switch.")
     ] = False
+    watch: Annotated[
+        int, Arg(help="Seconds to watch the new release for failing requests before the old one goes.")
+    ] = 60
 
     def run(self) -> None:
         """Update the bench, or recover an interrupted update."""
         from pilot.core.bench.online_update import OnlineUpdate
 
         update = OnlineUpdate(self.bench, on_progress=self.report)
+        update.watch_seconds = self.watch
         if self.recover:
             update.recover()
         else:

@@ -156,6 +156,23 @@ def test_a_hand_back_that_was_cut_short_runs_again(bench: Bench, monkeypatch) ->
     standby.hand_back()
 
 
+def test_requests_stay_on_the_standby_when_the_new_release_fails_its_check(bench: Bench, monkeypatch) -> None:
+    monkeypatch.setattr("pilot.managers.standby.wait_until_serving", lambda *args: None)
+    monkeypatch.setattr(Bench, "clear_cache", lambda self: None)
+    monkeypatch.setattr(Standby, "switch_nginx", lambda self: None)
+    standby = Standby(bench)
+    standby.create()
+    standby.take_over()
+
+    with pytest.raises(BenchError):
+        standby.hand_back(before_switch=MagicMock(side_effect=BenchError("broken")))
+
+    assert standby.upstream_server
+    assert not standby.is_in_charge
+    standby.take_over()
+    assert standby.is_in_charge
+
+
 def test_a_half_made_standby_can_go(bench: Bench, monkeypatch) -> None:
     calls: list[tuple] = []
     monkeypatch.setattr(Standby, "systemctl", lambda self, *args, timeout=None: calls.append(args))

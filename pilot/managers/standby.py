@@ -8,6 +8,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -64,6 +65,11 @@ class Standby:
         """Whether the bench has to serve again before the standby can go. The address file stays, empty,
         while the bench takes over, so a hand-back that was cut short runs again."""
         return self.address_file.exists()
+
+    @property
+    def is_in_charge(self) -> bool:
+        """Whether the standby has replaced the bench's units, so that the bench's code can change."""
+        return self.hold_file.exists()
 
     @property
     def realtime_port(self) -> int:
@@ -223,7 +229,7 @@ class Standby:
         run_command(self.manager._systemctl(*args), env=self.manager._systemctl_env(), timeout=timeout)
 
     def take_over(self) -> None:
-        """Serve requests and run jobs from the standby."""
+        """Serve requests and run jobs from the standby. Works again after a hand-back, until `remove`."""
         self.systemctl("enable", "--now", self.web_unit, *self.worker_units)
         wait_until_serving(self.bench, self.port)
         self.address_file.write_text(f"127.0.0.1:{self.port}\n")
@@ -248,9 +254,10 @@ class Standby:
                 with contextlib.suppress(OSError):
                     drop_in.parent.rmdir()  # not empty when an operator has drop-ins of their own
 
-    def hand_back(self) -> None:
+    def hand_back(self, before_switch: Callable[[], None] = lambda: None) -> None:
         """Serve requests and run jobs from the bench again. The standby finishes what it started,
-        and `remove` stops its web process. Safe to run again."""
+        and `remove` stops its web process. Safe to run again. Requests go to the standby until `before_switch`
+        returns."""
         self.hold_file.unlink(missing_ok=True)
         # The old web process may still write what it read from old code; clear the cache once it is gone.
         # Its socket stays open, so a session check from realtime waits instead of failing.
@@ -260,6 +267,7 @@ class Standby:
         if self.worker_units:
             self.systemctl("stop", *self.worker_units)
         wait_until_serving(self.bench, self.bench.config.http_port)
+        before_switch()
         self.address_file.write_text("")
         self.switch_nginx()
 

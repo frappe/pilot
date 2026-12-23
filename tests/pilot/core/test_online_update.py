@@ -14,6 +14,7 @@ import pytest
 from pilot.core.bench import Bench
 from pilot.core.bench.online_update import MaintenanceRequiredError, OnlineUpdate
 from pilot.core.bench.online_update_record import OnlineUpdateRecord, UpdatePhase, online_update_lock
+from pilot.core.bench.release_check import BrokenReleaseError
 from pilot.exceptions import (
     BenchError,
     CommandError,
@@ -59,9 +60,11 @@ def update(tmp_path: Path, steps: list[str], monkeypatch) -> OnlineUpdate:
     update.stop_seconds = 0
     monkeypatch.delenv(update.marker, raising=False)
     monkeypatch.setenv(update.marker, "")  # restored after the test
-    update.standby = MagicMock(has_taken_over=True)
+    update.standby = MagicMock(has_taken_over=True, is_in_charge=True)
+    update.checker = MagicMock()
+    update.checker.watch.side_effect = lambda *args: steps.append("watch")
     for name in ("create", "take_over", "hand_back", "remove"):
-        getattr(update.standby, name).side_effect = lambda name=name: steps.append(name)
+        getattr(update.standby, name).side_effect = lambda name=name, **kwargs: steps.append(name)
     monkeypatch.setattr(update, "check_bench", lambda: None)
     monkeypatch.setattr(update, "restart_other_processes", lambda: steps.append("restart_other_processes"))
     monkeypatch.setattr(update, "run_step", lambda site, step: steps.append(step) or DONE)
@@ -74,7 +77,14 @@ def update(tmp_path: Path, steps: list[str], monkeypatch) -> OnlineUpdate:
 def test_the_new_code_serves_only_after_every_site_expanded(update: OnlineUpdate, steps: list[str]) -> None:
     update.run()
 
-    assert steps == [*STEPS_BEFORE_SWITCH, "hand_back", "remove", "restart_other_processes", "finish"]
+    assert steps == [
+        *STEPS_BEFORE_SWITCH,
+        "hand_back",
+        "watch",
+        "remove",
+        "restart_other_processes",
+        "finish",
+    ]
 
 
 def test_a_refused_release_puts_the_old_code_back(
@@ -193,8 +203,12 @@ def test_a_refused_update_keeps_the_steps_an_earlier_one_did_not_finish(
             UpdatePhase.UPDATING,
             ["clear", "return_to develop old", "reinstall_apps", "rebuild_assets", "hand_back", "remove"],
         ),
-        ("hand_back", UpdatePhase.SWITCHING, ["hand_back", "remove", "restart_other_processes", "finish"]),
-        ("finish", UpdatePhase.SWITCHING, ["hand_back", "remove", "restart_other_processes", "finish"]),
+        (
+            "hand_back",
+            UpdatePhase.SWITCHING,
+            ["hand_back", "watch", "remove", "restart_other_processes", "finish"],
+        ),
+        ("finish", UpdatePhase.FINISHING, ["remove", "restart_other_processes", "finish"]),
     ],
 )
 def test_an_interrupted_update_is_undone_before_the_switch_and_completed_after_it(
@@ -233,13 +247,52 @@ def _crash(update: OnlineUpdate, steps: list[str], monkeypatch, step: str) -> di
     with monkeypatch.context() as patched:
         for name in ("create", "hand_back"):
             patched.setattr(
-                getattr(update.standby, name), "side_effect", lambda name=name: recorder.append(name)
+                getattr(update.standby, name),
+                "side_effect",
+                lambda name=name, **kwargs: recorder.append(name),
             )
         patched.setattr(Bench, "_rebuild_assets", lambda self, *args: recorder.append("rebuild_assets"))
         patched.setattr(update, "run_step", lambda site, name: recorder.append(name) or DONE)
         update.run()
     update.record.path.write_text(seen["record"])
     return json.loads(seen["record"])
+
+
+@pytest.mark.parametrize("is_recovery", [False, True])
+def test_a_release_that_fails_under_users_goes_back_to_the_standby(
+    update: OnlineUpdate, steps: list[str], is_recovery: bool
+) -> None:
+    def fail(*args):
+        update.app.installed_hash = "new"  # type: ignore[attr-defined]
+        update.standby.is_in_charge = False
+        steps.append("watch")
+        raise BrokenReleaseError("login fails")
+
+    update.checker.watch.side_effect = fail
+    if is_recovery:
+        update.start_record()
+        update.record.move_to(UpdatePhase.SWITCHING)
+
+    with pytest.raises(BrokenReleaseError):
+        update.recover() if is_recovery else update.run()
+
+    # The code changes only once the standby serves again.
+    after = steps[steps.index("watch") + 1 :]
+    assert after[:3] == ["take_over", "return_to develop old", "reinstall_apps"]
+    assert after[-2:] == ["hand_back", "remove"]
+    assert "finish" not in steps
+    assert OnlineUpdateRecord.load(update.bench.path) is None
+
+
+def test_the_watch_starts_where_the_log_ended_at_the_first_switch(update: OnlineUpdate) -> None:
+    """A recovery must not count what already failed as the way things were before."""
+    update.checker.log_size = 10
+    update.check_release()
+    update.checker.log_size = 99
+    update.check_release()
+
+    record = OnlineUpdateRecord.load(update.bench.path)
+    assert record is not None and record.switched_at == 10
 
 
 def test_recovery_stops_what_the_interrupted_update_left_running(update: OnlineUpdate, monkeypatch) -> None:
