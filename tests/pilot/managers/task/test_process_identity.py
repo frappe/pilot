@@ -272,3 +272,19 @@ def test_macos_reports_a_failed_listing_as_unknown(macos_host: FakePs) -> None:
     assert inspector.inspect(_macos_identity(), ["python", "task"]) == ProcessOwnership.UNKNOWN
     with pytest.raises(OSError):
         inspector.get_pid_matching(["wrapper"])
+
+
+def test_macos_reports_an_environment_it_cannot_read_as_unknown(macos_host: FakePs, monkeypatch) -> None:
+    macos_host.table[51] = (50, "S", os.getuid(), "python child", "BENCH_TASK_LAUNCH_ID=ours")
+    run = macos_host.run
+
+    def fail_to_read_environment(argv: list[str], **options: object) -> subprocess.CompletedProcess:
+        if "-E" in argv and "-p" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        return run(argv, **options)
+
+    monkeypatch.setattr("pilot.internal.tasks.process_identity.subprocess.run", fail_to_read_environment)
+
+    inspector = ProcessInspector(_DarwinPsBackend())
+
+    assert inspector.inspect(_macos_identity(), ["python", "task"]) == ProcessOwnership.UNKNOWN
