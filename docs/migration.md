@@ -230,6 +230,14 @@ The snapshot service checks that the requesting operation is the only unresolved
 
 Migration snapshots are separate from normal user backups. They are not shown in the Backups UI and are not managed by normal backup retention.
 
+## Online Updates
+
+`pilot online-update` (`pilot/core/bench/online_update.py`) is not a migration operation: the sites never enter maintenance. Table dumps like the ones above would not match each other while users write, so it takes a normal database backup of each site instead (`SiteBackups.take_before_update`). Frappe dumps the whole database in one transaction, so every InnoDB table is from the same moment. The backup covers tables that the site excludes from its other backups, and it does not include files.
+
+All backups finish after the build and before `expand`, the first step that changes a database. When one fails, or the disk cannot hold them, the old release keeps serving and no database has changed. They stream to S3 when scheduled backups do; otherwise they stay on the disk. They are listed with the site's other backups, and retention keeps them for at least 7 days. They do not replace that day's scheduled backup.
+
+A failure before the switch needs no restore: `expand` only adds to the database. After the switch, prefer a fix. Restoring closes the site and drops everything written since the backup, then migrates the restored database to the code the bench runs.
+
 ## What Happens on Failure
 
 ### Backup failure

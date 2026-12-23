@@ -11,7 +11,7 @@ import pytest
 
 from pilot.core.bench import Bench
 from pilot.core.bench.online_update import MaintenanceRequiredError, OnlineUpdate
-from pilot.exceptions import BenchError, CommandError
+from pilot.exceptions import BenchError, CommandError, InsufficientDiskSpaceError
 from tests.pilot.managers.test_managers_extra import make_bench
 
 DONE = {"status": "done", "reasons": []}
@@ -22,6 +22,7 @@ STEPS_BEFORE_SWITCH = [
     "reinstall_apps",
     "plan",
     "rebuild_assets",
+    "backup",
     "expand",
 ]
 
@@ -36,7 +37,9 @@ def update(tmp_path: Path, steps: list[str], monkeypatch) -> OnlineUpdate:
     app = MagicMock(is_linked=False, installed_hash="old")
     app.config.name, app.config.branch = "suite", "develop"
     app.return_to.side_effect = lambda branch, sha: steps.append(f"return_to {branch} {sha}")
-    site = SimpleNamespace(config=SimpleNamespace(name="a.localhost"))
+    backups = MagicMock(is_streaming_supported=False, estimated_database_size=0)
+    backups.take_before_update.side_effect = lambda env: steps.append("backup")
+    site = SimpleNamespace(config=SimpleNamespace(name="a.localhost"), backups=backups)
     monkeypatch.setattr(Bench, "apps", lambda self: [app])
     monkeypatch.setattr(Bench, "sites", lambda self: [site])
     for name in ("update_apps", "reinstall_apps", "rebuild_assets"):
@@ -51,6 +54,7 @@ def update(tmp_path: Path, steps: list[str], monkeypatch) -> OnlineUpdate:
     monkeypatch.setattr(update, "restart_other_processes", lambda: steps.append("restart_other_processes"))
     monkeypatch.setattr(update, "run_step", lambda site, step: steps.append(step) or DONE)
     update.app = app  # type: ignore[attr-defined]
+    update.backups = backups  # type: ignore[attr-defined]
     return update
 
 
@@ -74,6 +78,32 @@ def test_a_refused_release_puts_the_old_code_back(
 
     # Nothing was built yet, so nothing is built again.
     assert steps[4:] == ["return_to develop old", "reinstall_apps", "hand_back", "remove"]
+
+
+def test_a_failed_backup_puts_the_old_code_back_with_the_database_untouched(
+    update: OnlineUpdate, steps: list[str]
+) -> None:
+    def fail(env):
+        update.app.installed_hash = "new"  # type: ignore[attr-defined]
+        raise CommandError("mariadb-dump failed")
+
+    update.backups.take_before_update.side_effect = fail  # type: ignore[attr-defined]
+
+    with pytest.raises(CommandError, match="mariadb-dump failed"):
+        update.run()
+
+    assert "expand" not in steps
+    assert steps[-5:] == ["return_to develop old", "reinstall_apps", "rebuild_assets", "hand_back", "remove"]
+
+
+def test_only_backups_kept_on_disk_need_room(update: OnlineUpdate) -> None:
+    update.backups.estimated_database_size = 10**18  # type: ignore[attr-defined]
+
+    with pytest.raises(InsufficientDiskSpaceError):
+        update.ensure_disk_space()
+
+    update.backups.is_streaming_supported = True  # type: ignore[attr-defined]
+    update.ensure_disk_space()
 
 
 def test_a_failure_after_the_switch_keeps_the_new_code(

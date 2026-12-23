@@ -53,6 +53,7 @@ class OnlineUpdate:
                 self.standby.take_over()
                 self.report("The standby serves the sites.")
                 self.update_code()
+                self.back_up_sites()
                 self.migrate_sites("expand")
             except BaseException:
                 self.restore()
@@ -75,6 +76,18 @@ class OnlineUpdate:
             raise BenchError("The running Framework is too old. Update it once with a maintenance update.")
         if not self.standby.manager.is_running():
             raise BenchError("Start the bench first.")
+        self.ensure_disk_space()
+
+    def ensure_disk_space(self) -> None:
+        """Raise when the disk cannot hold the backups the update takes."""
+        from pilot.core.site.backups import ensure_free_space
+
+        needed = sum(
+            site.backups.estimated_database_size
+            for site in self.bench.sites()
+            if not site.backups.is_streaming_supported
+        )
+        ensure_free_space(self.bench.path, needed, "the backups this update takes")
 
     @property
     def has_release_cache(self) -> bool:
@@ -90,6 +103,19 @@ class OnlineUpdate:
         self.migrate_sites("plan")
         self.has_built = True
         self.bench._rebuild_assets(None, self.report)
+
+    def back_up_sites(self) -> None:
+        """Save every database before the update first changes one. The sites keep serving."""
+        for site in self.bench.sites():
+            started = time.monotonic()
+            timestamp = site.backups.take_before_update(self.release_env)
+            self.report(f"{site.config.name}: backup {timestamp} took {time.monotonic() - started:.1f} s")
+
+    @property
+    def release_env(self) -> dict[str, str]:
+        """The environment for new code while the bench's old web process still runs. It gets a cache of its
+        own for each attempt, as a second attempt may bring other code."""
+        return {**os.environ, "FRAPPE_RELEASE": self.release}
 
     def migrate_sites(self, step: str) -> None:
         """Run one step on every site."""
@@ -113,13 +139,10 @@ class OnlineUpdate:
 
     def run_step(self, site: "Site", step: str) -> dict:
         """The step's result, which Frappe prints as JSON on the last line."""
-        # The bench's old web process still runs and caches what it read from old code. A cache of its own
-        # for each attempt, as a second attempt may bring other code.
-        release = {} if step == "finish" else {"FRAPPE_RELEASE": self.release}
         output = run_command(
             site._frappe_call("frappe", "--site", site.config.name, "online-migrate", step),
             cwd=self.bench.sites_path,
-            env={**os.environ, **release},
+            env=None if step == "finish" else self.release_env,
             tee_output=True,
         )
         try:
