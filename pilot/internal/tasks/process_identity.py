@@ -223,11 +223,7 @@ class _DarwinPsBackend:
 
     def has_environment_entry(self, pid: int, entry: str) -> bool:
         """Whether `ps -E` shows this KEY=value entry in the process environment."""
-        try:
-            environment = self._run(["ps", "-E", "-ww", "-p", str(pid), "-o", "command="])
-        except (subprocess.CalledProcessError, OSError):
-            return False
-        return entry in environment
+        return entry in self._run(["ps", "-E", "-ww", "-p", str(pid), "-o", "command="])
 
     def argv_hash(self, argv: list[str]) -> str:
         """SHA-256 of the command line without the executable, as ps shows it."""
