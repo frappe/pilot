@@ -38,6 +38,9 @@ class OnlineUpdateRecord:
     switched_at: int | None = None
     # An earlier update still has steps to finish, also when this one is undone.
     is_earlier_unfinished: bool = False
+    # What AutomaticRecovery tried, and the time (epoch) of its next attempt.
+    recovery_attempts: int = 0
+    next_recovery_at: float = 0
 
     @classmethod
     def load(cls, bench_path: Path) -> OnlineUpdateRecord | None:
@@ -93,5 +96,5 @@ def ensure_no_online_update(bench: "Bench") -> None:
         name = bench.path.name
         raise OnlineUpdateActiveError(
             f"An online update of {name} is running, or was interrupted. Wait for it to end. "
-            f"If it was interrupted, run: pilot -b {name} online-update --recover"
+            f"Pilot recovers an interrupted one by itself. To do it now, run: pilot -b {name} online-update --recover"
         )

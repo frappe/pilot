@@ -21,6 +21,8 @@ WEBHOOK_EVENTS = {
     "update_restored": "Update restored",
     "update_dismissed": "Update dismissed",
     "online_update_incomplete": "Online update not complete",
+    "online_update_recovered": "Interrupted online update recovered",
+    "online_update_stuck": "Interrupted online update needs help",
     "pilot_updated": "Pilot updated",
     "certificate_issued": "Certificate issued",
     "certificate_expiry": "Certificate expiring or expired",

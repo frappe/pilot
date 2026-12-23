@@ -9,6 +9,7 @@ import time
 import typing
 from pathlib import Path
 
+from pilot.core.server.daemon.recovery import RecoveryWatch
 from pilot.core.server.daemon.restart import RestartWatch
 from pilot.core.server.daemon.web import (
     AdminApp,
@@ -135,6 +136,7 @@ class PilotDaemon:
 
         self.worker = task_workers.start(self.bench_root)
         threading.Thread(target=self.keep_workers_alive, name="worker-watch", daemon=True).start()
+        RecoveryWatch(self.bench_root, self.draining).start()
         if HostPlatform().is_linux:
             self.monitor = MonitorLease(self.monitor_stop)
             self.monitor.start()

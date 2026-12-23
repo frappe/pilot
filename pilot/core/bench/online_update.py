@@ -86,6 +86,7 @@ class OnlineUpdate:
             os.environ[self.marker] = record.release
             if record.phase in (UpdatePhase.COPYING, UpdatePhase.UPDATING):
                 self.restore(is_interrupted=True)
+                self.notify_recovered("The sites run on the release they had. Start the update again.")
                 return
             if record.phase is UpdatePhase.SWITCHING:
                 try:
@@ -94,6 +95,7 @@ class OnlineUpdate:
                     self.restore()
                     raise
             self.complete()
+            self.notify_recovered("The update is complete, and the sites run on the new release.")
 
     def check_bench(self) -> None:
         """Raise when this bench cannot run a standby."""
@@ -332,6 +334,19 @@ class OnlineUpdate:
                 self.report(f"{site.config.name}: finish failed.\n{error}")
         if failures:
             raise BenchError(f"The last step of the online update failed for {', '.join(failures)}.")
+
+    def notify_recovered(self, outcome: str) -> None:
+        """Tell the operators how an interrupted update ended, as Pilot recovers it by itself."""
+        from pilot.core.notification.events import raise_event
+
+        raise_event(
+            self.bench,
+            event="online_update_recovered",
+            title="An interrupted online update was recovered",
+            category="Updates",
+            severity="Warning",
+            message=outcome,
+        )
 
     def notify_incomplete(self, error: Exception) -> None:
         """Tell the operators, as an update can run with nobody watching."""

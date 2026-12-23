@@ -225,10 +225,14 @@ def test_an_interrupted_update_is_undone_before_the_switch_and_completed_after_i
         update.bench.ensure_no_online_update()
 
     steps.clear()
+    raised = MagicMock()
+    monkeypatch.setattr("pilot.core.notification.events.raise_event", raised)
     update.recover()
 
     assert steps == recovery
     assert OnlineUpdateRecord.load(update.bench.path) is None
+    assert raised.call_args.kwargs["event"] == "online_update_recovered"
+    assert ("complete" in raised.call_args.kwargs["message"]) == ("finish" in recovery)
 
 
 def _crash(update: OnlineUpdate, steps: list[str], monkeypatch, step: str) -> dict:

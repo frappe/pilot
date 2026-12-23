@@ -32,6 +32,7 @@ _CATEGORY_BY_COMMAND = {
     "revert-apps": "Updates",
     "revert-migration": "Updates",
     "dismiss-migration": "Updates",
+    "online-update": "Updates",
     "revert-site": "Updates",
     "update": "Updates",
     "update-cli": "Updates",

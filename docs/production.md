@@ -192,6 +192,7 @@ Each bench with a managed Admin runs one long-running Pilot process, its daemon:
 
 - It serves the bench's Admin on `127.0.0.1:<admin.internal_port>`. The Quart app runs on uvicorn, and its sync views run on a pool of 4 threads. A view reads its request body on its own thread, and the Admin receives at most 1 MiB ahead of it, so an upload does not grow the daemon's memory.
 - It runs the bench's task worker. A task is a child process, and the unit sets `KillMode=process`, so a running task outlives a restart and the next process's worker takes it over.
+- It recovers an [online update](migration.md#online-updates) that a crash or a reboot cut short.
 - It can run the host monitor, see [Monitoring](#monitoring).
 
 With systemd, the socket unit `<bench>-admin.socket` holds the Admin port, so requests wait in its queue while the daemon restarts instead of getting a 502. The service starts at boot and has `Restart=always`. `pilot stop` stops the workload and the daemon, so the bench runs no task until `pilot start`.

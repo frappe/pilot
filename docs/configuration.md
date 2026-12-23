@@ -386,6 +386,8 @@ Where an alert goes depends on what is configured. A Central-managed host report
 | `update_restored` | A failed update was restored from its backup. |
 | `update_dismissed` | A failed update was dismissed. |
 | `online_update_incomplete` | An [online update](migration.md#online-updates) serves the new release, but its last steps failed. |
+| `online_update_recovered` | An interrupted online update was undone or completed. `message` tells which. |
+| `online_update_stuck` | An interrupted online update could not be recovered. The sites still work, but the bench waits for an operator. |
 | `pilot_updated` | Pilot itself was updated. |
 | `certificate_issued` | A TLS certificate was issued. |
 | `certificate_expiry` | A TLS certificate has less than 14 days left, so it is not renewing, or has expired. |
