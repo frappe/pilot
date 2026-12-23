@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -311,13 +312,32 @@ def test_a_task_claimed_by_a_worker_that_stopped_before_starting_it_is_interrupt
     assert reported == [TASK_ID]
 
 
-# Starts a child, with the environment in argv[2] when it is given, and records its pid.
-PARENT_CODE = (
-    "import json,subprocess,sys; from pathlib import Path; "
-    "environment = json.loads(sys.argv[2]) if len(sys.argv) > 2 else None; "
-    "child = subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'], env=environment); "
-    "Path(sys.argv[1]).write_text(str(child.pid)); child.wait()"
+# Starts a child and records its pid. Options: "cleared" environment, "detached" session, "resistant" to SIGTERM.
+CHILD_CODE = (
+    "import signal,sys,time; from pathlib import Path; "
+    "len(sys.argv) > 2 and signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "Path(sys.argv[1]).touch(); time.sleep(60)"
 )
+PARENT_CODE = (
+    "import subprocess,sys,time; from pathlib import Path; "
+    "options, pid_file = sys.argv[3:], Path(sys.argv[2]); ready = pid_file.with_name('ready'); "
+    "child = subprocess.Popen([sys.executable,'-c',sys.argv[1],str(ready),*(['x'] if 'resistant' in options else [])],"
+    " env={} if 'cleared' in options else None, start_new_session='detached' in options)\n"
+    "while not ready.exists(): time.sleep(0.01)\n"
+    "pid_file.write_text(str(child.pid)); child.wait()"
+)
+
+
+def start_parent(store: TaskStore, folder: Path, *options: str) -> tuple[subprocess.Popen, int]:
+    """A task process with a child, and the pid of the child."""
+    path = folder / "child.pid"
+    task = start_owned_process(store, [sys.executable, "-c", PARENT_CODE, CHILD_CODE, str(path), *options])
+    return task, read_child_pid(path)
+
+
+def kill_and_wait(process: subprocess.Popen) -> None:
+    process.kill()
+    process.wait(timeout=5)
 
 
 def read_child_pid(path: Path) -> int:
@@ -343,9 +363,8 @@ def test_cancel_signals_nothing_while_a_process_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, manager = create_running_task(tmp_path), TaskProcess(tmp_path)
-    task = start_owned_process(store, [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid")])
+    task, child_pid = start_parent(store, tmp_path)
     try:
-        child_pid = read_child_pid(tmp_path / "child.pid")
         with monkeypatch.context() as patch:
             hide_environment(patch, manager, child_pid)
             with pytest.raises(TaskNotRunningError, match="ownership changed"):
@@ -363,53 +382,115 @@ def test_cancel_signals_nothing_while_a_process_cannot_be_read(
         stop_process_group(task)
 
 
-def test_a_cancelled_task_blocks_the_queue_while_a_survivor_cannot_be_read(
+def test_a_finished_task_blocks_the_queue_while_a_survivor_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, manager = create_running_task(tmp_path), TaskProcess(tmp_path)
-    task = start_owned_process(store, [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid")])
-    child_pid = read_child_pid(tmp_path / "child.pid")
+    task, child_pid = start_parent(store, tmp_path)
     try:
         manager._mark_killed(TASK_ID)
-        task.kill()
-        task.wait(timeout=5)
+        kill_and_wait(task)
         hide_environment(monkeypatch, manager, child_pid)
 
+        assert manager.reconcile() == TASK_ID
+        # Its callback could still run, so the end of the grace period does not release it.
+        manager._unknown_since[TASK_ID] -= 61
         assert manager.reconcile() == TASK_ID
         assert store.read_process(TASK_ID) is not None
     finally:
         os.kill(child_pid, signal.SIGKILL)
+    wait_until_clear(manager)
+    assert store.read_process(TASK_ID) is None
 
 
-def test_cancel_stops_a_child_that_cleared_its_environment(tmp_path: Path) -> None:
-    store = create_running_task(tmp_path)
-    argv = [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid"), "{}"]
-    task = start_owned_process(store, argv)
+def wait_until_clear(manager: TaskProcess) -> None:
+    deadline = time.monotonic() + 5
+    while manager.reconcile() is not None and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def test_a_running_task_blocks_the_queue_while_a_survivor_may_be_its_own(tmp_path: Path) -> None:
+    store, manager = create_running_task(tmp_path), TaskProcess(tmp_path)
+    task, child_pid = start_parent(store, tmp_path, "cleared")
     try:
-        child_pid = read_child_pid(tmp_path / "child.pid")
+        kill_and_wait(task)
 
-        TaskProcess(tmp_path).cancel(TASK_ID, grace_seconds=1)
+        assert manager.reconcile() == TASK_ID
+        # The grace period does not end a running task.
+        manager._unknown_since[TASK_ID] -= 61
+        assert manager.reconcile() == TASK_ID
+        assert store.read_status(TASK_ID) == TaskStatus.RUNNING
+    finally:
+        os.kill(child_pid, signal.SIGKILL)
+    wait_until_clear(manager)
+    assert store.read_status(TASK_ID) == TaskStatus.FAILED
+
+
+@pytest.mark.parametrize("options", [("cleared",), ("cleared", "resistant")])
+def test_cancel_stops_a_child_that_cleared_its_environment(tmp_path: Path, options) -> None:
+    store = create_running_task(tmp_path)
+    task, child_pid = start_parent(store, tmp_path, *options)
+    # Collect the wrapper, as its worker does.
+    threading.Thread(target=task.wait, daemon=True).start()
+    try:
+        TaskProcess(tmp_path).cancel(TASK_ID, grace_seconds=0.5)
 
         assert not pid_is_running(child_pid)
         assert store.read_status(TASK_ID) == TaskStatus.KILLED
+        assert store.read_process(TASK_ID) is None
     finally:
         stop_process_group(task)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
 
 
-def test_a_running_callback_exempts_a_child_without_the_launch_id(tmp_path: Path) -> None:
-    store = create_running_task(tmp_path)
-    argv = [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid"), "{}"]
-    task = subprocess.Popen(
-        argv,
-        start_new_session=True,
-        env={**os.environ, "BENCH_TASK_LAUNCH_ID": "callback-test", "BENCH_TASK_CALLBACK": "1"},
-    )
+def test_cancel_stops_a_detached_child_that_can_no_longer_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, manager = create_running_task(tmp_path), TaskProcess(tmp_path)
+    task, child_pid = start_parent(store, tmp_path, "detached")
+    backend = manager._inspector._backend
+    read_environment, reads = backend.has_environment_entry, []
+
+    def read_once(pid: int, entry: str) -> bool:
+        if pid == child_pid:
+            reads.append(pid)
+            if len(reads) > 1:
+                raise PermissionError(pid)
+        return read_environment(pid, entry)
+
+    monkeypatch.setattr(backend, "has_environment_entry", read_once)
     try:
-        identity = ProcessInspector().capture(task.pid, argv, "callback-test")
-        child_pid = read_child_pid(tmp_path / "child.pid")
-        record = TaskProcessRecord(TASK_ID, argv, identity)
+        manager.cancel(TASK_ID, grace_seconds=0.5)
 
-        assert TaskProcess(tmp_path).get_cancel_exempt_pids(record) == {task.pid, child_pid}
+        assert len(reads) > 1
+        assert not pid_is_running(child_pid)
     finally:
         stop_process_group(task)
-    assert store.read_status(TASK_ID) == TaskStatus.RUNNING
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
+
+
+def test_cancel_keeps_the_record_when_the_processes_can_no_longer_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, manager = create_running_task(tmp_path), TaskProcess(tmp_path)
+    task, child_pid = start_parent(store, tmp_path, "resistant")
+    mark_killed = manager._mark_killed
+
+    def fail_to_list(*_: object) -> list[int]:
+        raise OSError("cannot list processes")
+
+    def mark_and_break(task_id: str) -> None:
+        mark_killed(task_id)
+        monkeypatch.setattr(manager._inspector._backend, "find_pids", fail_to_list)
+
+    monkeypatch.setattr(manager, "_mark_killed", mark_and_break)
+    try:
+        manager.cancel(TASK_ID, grace_seconds=0.2)
+
+        assert store.read_status(TASK_ID) == TaskStatus.KILLED
+        assert store.read_process(TASK_ID) is not None
+    finally:
+        stop_process_group(task)
+        os.kill(child_pid, signal.SIGKILL)

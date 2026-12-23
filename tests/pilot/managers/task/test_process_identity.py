@@ -229,7 +229,8 @@ def test_macos_finds_owned_processes_without_a_ps_for_each_process(macos_host: F
     [
         ({}, ProcessOwnership.DEAD),
         ({52: (52, "BENCH_TASK_LAUNCH_ID=ours")}, ProcessOwnership.OWNED),
-        ({51: (50, "A=1")}, ProcessOwnership.STALE),
+        # Without the launch id, a group member may still be the task's.
+        ({51: (50, "A=1")}, ProcessOwnership.UNKNOWN),
     ],
 )
 def test_macos_inspects_a_group_without_its_leader(macos_host: FakePs, members, ownership) -> None:

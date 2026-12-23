@@ -144,7 +144,7 @@ def test_wrapper_crash_stops_detached_children_before_failing_task(tmp_path: Pat
         assert not ProcessInspector().owned_pids(record.identity)
     finally:
         if record is not None:
-            processes._signal(record, signal.SIGKILL)
+            processes._signal_members(record.identity, signal.SIGKILL)
         worker.request_drain()
         worker.join(2)
 

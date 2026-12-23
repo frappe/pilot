@@ -169,7 +169,7 @@ class TaskProcess:
         if self._ownership_prevents_cancel(task_id, ownership):
             return
 
-        outcome = self._signal(record, signal.SIGTERM)
+        outcome = self._signal_members(record.identity, signal.SIGTERM)
         if self._ownership_prevents_cancel(task_id, outcome, changed=True):
             return
 
@@ -350,21 +350,20 @@ class TaskProcess:
         if self._wait_for_process_to_stop(record, grace_seconds):
             return
 
-        outcome = self._signal(record, signal.SIGKILL, exclude_pids=self.get_cancel_exempt_pids(record))
+        try:
+            exempt = self.get_cancel_exempt_pids(record)
+        except OSError:
+            return
+        outcome = self._signal_members(record.identity, signal.SIGKILL, exclude_pids=exempt)
         if outcome == ProcessOwnership.UNKNOWN:
             return
 
         self._wait_for_process_to_stop(record, max(CANCEL_GRACE_SECONDS, grace_seconds))
 
     def get_cancel_exempt_pids(self, record: TaskProcessRecord) -> set[int]:
-        """The wrapper and its callback once the callback runs; a cancel must let them finish. A process
-        without the launch id may belong to the callback, so it is exempt too."""
-        marked_pids = self._inspector.owned_pids(record.identity)
-        callback_pids = self._inspector.get_callback_pids(marked_pids)
-        if not callback_pids:
-            return set()
-        unmarked_pids = self._inspector.inspect_members(record.identity).keys() - marked_pids
-        return callback_pids | unmarked_pids | {record.identity.pid}
+        """The wrapper and its callback once the callback runs; a cancel must let them finish."""
+        callback_pids = self._inspector.get_callback_pids(self._inspector.owned_pids(record.identity))
+        return callback_pids | {record.identity.pid} if callback_pids else set()
 
     def _wait_for_process_to_stop(
         self,
@@ -377,14 +376,22 @@ class TaskProcess:
         # UNKNOWN is not an exit: /proc reads fail briefly while a process dies.
         while time.monotonic() < deadline:
             ownership = self._inspector.inspect(record.identity, record.argv)
-            is_gone = ownership in {ProcessOwnership.DEAD, ProcessOwnership.STALE}
-            exempt = set() if is_gone else self.get_cancel_exempt_pids(record)
-            if (is_gone or exempt) and not self._has_members(record.identity, exempt):
-                if is_gone:
+            if ownership in {ProcessOwnership.DEAD, ProcessOwnership.STALE}:
+                if not self._has_members(record.identity):
                     self._clear_process(record.task_id)
+                    return True
+            elif ownership == ProcessOwnership.OWNED and self._is_only_callback_left(record):
                 return True
             time.sleep(0.05)
         return False
+
+    def _is_only_callback_left(self, record: TaskProcessRecord) -> bool:
+        """Whether the callback runs and nothing else of the task does."""
+        try:
+            exempt = self.get_cancel_exempt_pids(record)
+        except OSError:
+            return False
+        return bool(exempt) and not self._has_members(record.identity, exempt)
 
     def _run_stored_callback(self, task_id: str, trigger: str) -> None:
         """Run the task's stored callback for a trigger, logging a failure to the task output."""
@@ -419,22 +426,13 @@ class TaskProcess:
         return None
 
     def _recover_finished_task(self, task_id: str) -> bool:
-        """Run the finished task's callback and clear its files; False while its process may live."""
+        """Run the finished task's callback and clear its files; False while its process may live. The check is
+        repeated, so the end of a grace period does not release a task whose callback may still run."""
         if self._reconciled_ownership(task_id) in {ProcessOwnership.OWNED, ProcessOwnership.UNKNOWN}:
             return False
         self._run_stored_callback_for_status(task_id)
         self._store.remove_private_files(task_id, "process.json", "secrets.json", "callbacks.json")
         return True
-
-    def _signal(
-        self, record: TaskProcessRecord, signum: signal.Signals, *, exclude_pids: set[int] | None = None
-    ) -> ProcessOwnership:
-        """Signal every process of the task; UNKNOWN, without a signal, when one cannot be read."""
-        ownership = self._inspector.inspect(record.identity, record.argv)
-        if ownership == ProcessOwnership.UNKNOWN:
-            return ownership
-        # Also when the leader is gone: its survivors still have to be signalled.
-        return self._signal_members(record.identity, signum, exclude_pids=exclude_pids)
 
     @staticmethod
     def _send_signal(pid: int, pid_descriptor: int | None, signum: signal.Signals) -> bool:
