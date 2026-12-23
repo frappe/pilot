@@ -111,6 +111,7 @@ A site calls Central through `GET` or `POST /sites/<name>/central/<method>`. Pil
 | `central.api.email_oauth.get_active_providers` | List the providers a mailbox can connect with through Frappe Cloud right now. `POST` with no body; the answer is a list of provider keys, such as `["microsoft"]`. |
 | `central.api.email_oauth.start` | Start connecting a mailbox through Frappe Cloud's OAuth app. `POST` `{"provider", "state", "code_challenge", "return_url"}`; the answer is `{"authorize_url", "client_id", "scopes"}`. |
 | `central.api.email_oauth.relay_token` | Exchange a mailbox's sign-in code or refresh token at the provider with Frappe Cloud's app secret. `POST` `{"provider", "grant_type", ...}`; the answer is the provider's token response. |
+| `central.api.email_oauth.relay_revoke` | Revoke a site's grant at the provider with Frappe Cloud's app secret, when the site disconnects. `POST` `{"provider", "token"}`; the answer is empty. |
 
 The provider sends the browser to Central's `central.api.email_oauth.callback` directly, not through Pilot, and Central sends it back to the site's `return_url`.
 
