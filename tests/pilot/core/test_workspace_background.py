@@ -322,6 +322,30 @@ def test_stop_raises_when_a_process_outlives_its_runner(
     web.wait()
 
 
+def test_stop_raises_when_another_start_took_over(
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
+    runner = spawn_runner(workspace)
+    later: list[subprocess.Popen] = []
+    wait_until_gone = BackgroundRunner.wait_until_gone
+
+    def start_another(background: BackgroundRunner, record: tuple[int, str]) -> bool:
+        is_gone = wait_until_gone(background, record)
+        later.append(spawn_runner(workspace))
+        return is_gone
+
+    monkeypatch.setattr(BackgroundRunner, "wait_until_gone", start_another)
+
+    with pytest.raises(BenchError, match="already running"):
+        workspace.background.stop()
+
+    assert runner.wait(timeout=5) == -signal.SIGTERM
+    assert later[0].poll() is None
+    later[0].kill()
+    later[0].wait()
+
+
 def test_waiting_for_another_start_counts_towards_the_timeout(workspace: Workspace, pids: Path) -> None:
     with (
         locked_directory(pids, 0),

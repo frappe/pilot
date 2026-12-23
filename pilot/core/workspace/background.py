@@ -183,7 +183,9 @@ class BackgroundRunner:
             with suppress(ProcessLookupError):
                 os.kill(runner[0], number)
             if self.wait_until_gone(runner):
-                manager.stop_orphans()
+                # Raises when another start took over, so that stop never hides a running bench.
+                with manager.claim(self.stop_timeout_seconds):
+                    manager.clear_leftovers()
                 return True
         raise BenchError(f"Process {runner[0]} could not be killed.")
 

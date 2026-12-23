@@ -25,7 +25,9 @@ from pilot.managers.processes.spawned import (
     WIZARD_VARIABLE,
     PidFile,
     find_pids,
+    is_group_running,
     parse_elapsed_time,
+    parse_process_arguments,
     read_ps,
     read_start,
     stop_groups,
@@ -368,6 +370,8 @@ def test_stop_without_a_runner_only_stops_its_own_wizard(tmp_path: Path, monkeyp
         _listen(_free_port(), *command, "/elsewhere", "--wizard", **{WIZARD_VARIABLE: "/elsewhere"}),
         # For example a shell whose script mentions the wizard.
         _listen(_free_port(), *command, root, "--wizard"),
+        # An argument that looks like the variable.
+        _listen(_free_port(), *command, root, "--wizard", f"{WIZARD_VARIABLE}={root}"),
     ]
 
     with pytest.raises(BenchError, match="not running"):
@@ -376,7 +380,7 @@ def test_stop_without_a_runner_only_stops_its_own_wizard(tmp_path: Path, monkeyp
     wizard = _listen(config.admin.port, *command, root, "--wizard", **{WIZARD_VARIABLE: root})
     manager.stop()
     assert wizard.wait(timeout=5) == -signal.SIGTERM
-    assert [other.poll() for other in others] == [None] * 3
+    assert [other.poll() for other in others] == [None] * len(others)
     for other in others:
         other.kill()
         other.wait()
@@ -560,6 +564,31 @@ def test_stop_groups_names_the_groups_that_did_not_end(monkeypatch) -> None:
     monkeypatch.setattr("pilot.managers.processes.spawned.is_group_running", lambda group: group == 7)
 
     assert stop_groups([6, 7], 0.1) == [7]
+
+
+def test_a_group_counts_as_running_when_it_cannot_be_listed(tmp_path: Path, monkeypatch) -> None:
+    process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    ps = tmp_path / "ps"
+    ps.write_text("#!/bin/sh\nexit 1\n")
+    ps.chmod(0o755)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        assert is_group_running(process.pid) is True
+    process.kill()
+    process.wait()
+    assert is_group_running(process.pid) is False
+
+
+def test_the_macos_environment_leaves_out_the_arguments() -> None:
+    information = (
+        struct.pack("=i", 3)
+        + b"/usr/bin/python\0\0\0\0\0"
+        + b"python\0\0BENCH=/argument\0"
+        + b"PATH=/bin\0BENCH=/environment\0\0ptr_munge=1\0"
+    )
+
+    assert parse_process_arguments(information) == [b"PATH=/bin", b"BENCH=/environment"]
+    assert parse_process_arguments(b"") == []
 
 
 def test_a_deleted_bench_cannot_be_claimed(tmp_path: Path, monkeypatch) -> None:

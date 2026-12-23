@@ -176,8 +176,8 @@ class ProcessManager:
                 self._run_processes(self._process_definitions())
             finally:
                 self.launched_file.unlink(missing_ok=True)
-                self.pid_file.unlink(missing_ok=True)
                 self._cleanup_proc_pid_files()
+                self.pid_file.unlink(missing_ok=True)
 
     @contextlib.contextmanager
     def claim(self, timeout: float) -> Iterator[None]:

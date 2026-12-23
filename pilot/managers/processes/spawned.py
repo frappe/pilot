@@ -171,17 +171,37 @@ def find_pids(*parts: str) -> set[int]:
 
 def has_variable(pid: int, assignment: str) -> bool:
     """Whether the process started with this NAME=value in its environment."""
-    if sys.platform != "linux":
-        try:
-            command = ["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)]
-            result = subprocess.run(command, capture_output=True, text=True, errors="replace")
-        except FileNotFoundError:
-            return False
-        return f" {assignment} " in f"{result.stdout.strip()} "
     try:
-        return assignment.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        if sys.platform == "darwin":
+            environment = _read_macos_environment(pid)
+        else:
+            environment = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     except OSError:
         return False
+    return assignment.encode() in environment
+
+
+def _read_macos_environment(pid: int) -> list[bytes]:
+    """The environment from sysctl. ps prints it on one line with the arguments, where an argument
+    can look like a variable."""
+    control, process_arguments = 1, 49
+    name = (ctypes.c_int * 3)(control, process_arguments, pid)
+    information = ctypes.create_string_buffer(1024 * 1024)
+    size = ctypes.c_size_t(len(information))
+    if ctypes.CDLL(None).sysctl(name, len(name), information, ctypes.byref(size), None, ctypes.c_size_t(0)):
+        return []
+    return parse_process_arguments(information.raw[: size.value])
+
+
+def parse_process_arguments(information: bytes) -> list[bytes]:
+    """The environment in the result of KERN_PROCARGS2: the number of arguments, the path of the
+    program with padding, the arguments, the environment, and an empty string."""
+    if len(information) < 4:
+        return []
+    (count,) = struct.unpack_from("=i", information)
+    strings = information[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+    environment = strings[count:]
+    return environment[: environment.index(b"")] if b"" in environment else environment
 
 
 def signal_group(group: int, number: int) -> bool:
@@ -204,6 +224,9 @@ def is_group_running(group: int) -> bool:
     try:
         result = subprocess.run(command, capture_output=True, text=True)
     except FileNotFoundError:
+        return True
+    if result.returncode != 0:
+        # The group exists, and without the list nothing shows that only zombies are left.
         return True
     rows = [line.split() for line in result.stdout.splitlines()]
     return any(
