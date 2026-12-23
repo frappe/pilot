@@ -47,9 +47,7 @@ The repository's real path is outside the bench, so tools that look for the benc
 
 The site is served at `http://dev-<folder>.localhost:<port>`. Browsers resolve every `*.localhost` name to this machine, and each checkout gets its own name, so logins in two checkouts do not overwrite each other's cookies.
 
-`pilot dev start` runs the bench in the background, returns once the site answers, and writes the output to `logs/dev.log` in the bench. Each start begins a new log. `--foreground` stays attached and prints the output until Ctrl-C.
-
-A start fails with the end of the log when a process the bench needs stops, for example Redis on a port that is taken. When the runner is killed, the next start or stop also stops the processes it left behind.
+`pilot dev start` writes the output to `logs/dev.log` in the bench, and each start begins a new log. See [Commands](commands.md) for the options.
 
 ```sh
 pilot dev info --json             # URL, paths, ports and health

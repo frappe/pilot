@@ -8,9 +8,10 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 from unittest.mock import PropertyMock, patch
 
 import pytest
@@ -48,52 +49,53 @@ def workspace(tmp_path: Path, benches: Path, monkeypatch: pytest.MonkeyPatch) ->
     return workspace
 
 
-def spawn_script(runner: BackgroundRunner, script: str) -> subprocess.Popen:
-    with runner.log_file.open("wb") as log:
-        return subprocess.Popen(
-            [sys.executable, "-c", script], stdout=log, stderr=log, start_new_session=True
-        )
+@pytest.fixture
+def pids(workspace: Workspace) -> Path:
+    return workspace.bench.pids_path
 
 
-def test_a_failed_background_start_reports_the_end_of_its_log(workspace: Workspace) -> None:
+def ignore_progress(message: str) -> None:
+    pass
+
+
+def patch_health(is_healthy: bool) -> Any:
+    return patch.object(BackgroundRunner, "is_healthy", new_callable=PropertyMock, return_value=is_healthy)
+
+
+def test_a_failed_background_start_reports_the_end_of_its_log(workspace: Workspace, start_process) -> None:
     runner = workspace.background
-    process = spawn_script(runner, "print('redis_cache exited with code 1'); raise SystemExit(1)")
+    with runner.log_file.open("wb") as log:
+        process = start_process("sh", "-c", "echo redis_cache exited with code 1; exit 1", stdout=log)
 
     with (
         patch.object(BackgroundRunner, "spawn", return_value=process),
         pytest.raises(BenchError, match="redis_cache exited with code 1"),
     ):
-        runner.start(30, lambda message: None)
+        runner.start(30, ignore_progress)
 
 
-def test_a_background_start_that_never_answers_is_stopped(workspace: Workspace) -> None:
-    runner = workspace.background
-    process = spawn_script(runner, "import time; time.sleep(60)")
+def test_a_background_start_that_never_answers_is_stopped(workspace: Workspace, start_process) -> None:
+    process = start_process()
 
     with (
         patch.object(BackgroundRunner, "spawn", return_value=process),
         pytest.raises(BenchError, match="did not answer within 1 seconds"),
     ):
-        runner.start(1, lambda message: None)
+        workspace.background.start(1, ignore_progress)
 
     assert process.poll() is not None
 
 
-def test_a_leftover_process_answering_the_ping_does_not_count_as_started(workspace: Workspace) -> None:
-    runner = workspace.background
-    process = spawn_script(runner, "import time; time.sleep(60)")
-
-    with (
-        patch.object(BackgroundRunner, "is_healthy", new_callable=PropertyMock, return_value=True),
-        pytest.raises(BenchError, match="did not answer"),
-    ):
-        runner.wait_until_healthy(process, 1)
-
-    process.kill()
+def test_a_leftover_process_answering_the_ping_does_not_count_as_started(
+    workspace: Workspace, start_process
+) -> None:
+    with patch_health(True), pytest.raises(BenchError, match="did not answer"):
+        workspace.background.wait_until_healthy(start_process(), 1)
 
 
-def spawn_runner(workspace: Workspace, *arguments: str) -> subprocess.Popen:
-    """A process that holds the bench as the development runner does."""
+@pytest.fixture
+def start_runner(pids: Path, start_process) -> Callable[..., subprocess.Popen]:
+    """Starts a process that holds the bench as the development runner does."""
     script = """
 import os, pathlib, signal, sys, time
 from pilot.managers.processes.spawned import PidFile, locked_directory
@@ -105,36 +107,26 @@ with locked_directory(pids.parent, 5):
     print("ready", flush=True)
     time.sleep(60)
 """
-    process = subprocess.Popen(
-        [sys.executable, "-c", script, str(workspace.bench.pids_path), *arguments], stdout=subprocess.PIPE
-    )
-    assert process.stdout is not None
-    process.stdout.readline()
-    return process
+
+    def start(*arguments: str) -> subprocess.Popen:
+        process = start_process(sys.executable, "-c", script, str(pids), *arguments, stdout=subprocess.PIPE)
+        process.stdout.readline()
+        return process
+
+    return start
 
 
-@pytest.fixture
-def pids(workspace: Workspace) -> Path:
-    workspace.bench.pids_path.mkdir(parents=True, exist_ok=True)
-    return workspace.bench.pids_path
-
-
-def test_overlapping_starts_run_one_bench(workspace: Workspace, pids: Path) -> None:
+def test_overlapping_starts_run_one_bench(workspace: Workspace, start_runner) -> None:
     spawned: list[subprocess.Popen] = []
 
     def spawn(runner: BackgroundRunner, watch: bool) -> subprocess.Popen:
         time.sleep(0.5)
-        spawned.append(spawn_runner(workspace))
+        spawned.append(start_runner())
         return spawned[-1]
 
-    with (
-        patch.object(BackgroundRunner, "spawn", autospec=True, side_effect=spawn),
-        patch.object(BackgroundRunner, "is_healthy", new_callable=PropertyMock, return_value=True),
-    ):
+    with patch.object(BackgroundRunner, "spawn", autospec=True, side_effect=spawn), patch_health(True):
         starts = [
-            threading.Thread(
-                target=Workspace(workspace.root).background.start, args=(10, lambda message: None)
-            )
+            threading.Thread(target=Workspace(workspace.root).background.start, args=(10, ignore_progress))
             for _ in range(2)
         ]
         for start in starts:
@@ -144,11 +136,10 @@ def test_overlapping_starts_run_one_bench(workspace: Workspace, pids: Path) -> N
 
     assert len(spawned) == 1
     assert spawned[0].poll() is None
-    spawned[0].kill()
 
 
-def test_stop_returns_once_the_runner_is_gone(workspace: Workspace, pids: Path) -> None:
-    process = spawn_runner(workspace)
+def test_stop_returns_once_the_runner_is_gone(workspace: Workspace, start_runner) -> None:
+    process = start_runner()
 
     assert workspace.background.stop() is True
 
@@ -157,46 +148,37 @@ def test_stop_returns_once_the_runner_is_gone(workspace: Workspace, pids: Path) 
     assert workspace.background.stop() is False
 
 
-def test_waiting_for_a_running_bench_ends_when_it_dies(workspace: Workspace, pids: Path) -> None:
-    process = spawn_runner(workspace)
+def test_waiting_for_a_running_bench_ends_when_it_dies(workspace: Workspace, start_runner) -> None:
+    process = start_runner()
     threading.Timer(1, process.kill).start()
     started = time.monotonic()
 
-    with (
-        patch.object(BackgroundRunner, "is_healthy", new_callable=PropertyMock, return_value=False),
-        pytest.raises(BenchError, match="stopped while starting"),
-    ):
-        workspace.background.start(30, lambda message: None)
+    with patch_health(False), pytest.raises(BenchError, match="stopped while starting"):
+        workspace.background.start(30, ignore_progress)
 
     assert time.monotonic() - started < 10
-    process.wait()
 
 
 def test_a_failed_start_that_ignores_sigterm_is_killed(
-    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch, start_process
 ) -> None:
     monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
-    runner = workspace.background
-    process = spawn_script(
-        runner, "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
-    )
-    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    PidFile(pids / "web.pid").write(leftover.pid)
+    process = start_process("sh", "-c", "trap '' TERM; exec sleep 60")
+    leftover = start_process(pid_file=pids / "web.pid")
     threading.Thread(target=leftover.wait, daemon=True).start()
 
     with (
         patch.object(BackgroundRunner, "spawn", return_value=process),
         pytest.raises(BenchError, match="did not answer within 2 seconds"),
     ):
-        runner.start(2, lambda message: None)
+        workspace.background.start(2, ignore_progress)
 
     assert process.returncode == -signal.SIGKILL
     assert leftover.wait(timeout=5) == -signal.SIGTERM
 
 
-def test_drop_stops_what_a_killed_runner_left_behind(workspace: Workspace, pids: Path) -> None:
-    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    PidFile(pids / "web.pid").write(leftover.pid)
+def test_drop_stops_what_a_killed_runner_left_behind(workspace: Workspace, pids: Path, start_process) -> None:
+    leftover = start_process(pid_file=pids / "web.pid")
     threading.Thread(target=leftover.wait, daemon=True).start()
 
     with patch.object(Site, "drop"), patch.object(Bench, "drop"):
@@ -240,11 +222,10 @@ def test_only_the_ping_of_a_frappe_site_is_healthy(
 
 
 def test_a_bench_with_a_dead_critical_process_is_not_healthy(
-    workspace: Workspace, web_server: HTTPServer, pids: Path
+    workspace: Workspace, web_server: HTTPServer, pids: Path, start_process
 ) -> None:
     # Not waited for, so it stays a zombie, as it does until the runner polls it.
-    redis = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    PidFile(pids / "redis_cache.pid").write(redis.pid)
+    redis = start_process(pid_file=pids / "redis_cache.pid")
     (pids / "bench.launched").touch()
     assert workspace.background.is_healthy is True
 
@@ -252,37 +233,33 @@ def test_a_bench_with_a_dead_critical_process_is_not_healthy(
     os.waitid(os.P_PID, redis.pid, os.WEXITED | os.WNOWAIT)
 
     assert workspace.background.is_healthy is False
-    redis.wait()
 
 
 def test_leftovers_that_answer_do_not_make_a_new_runner_ready(
-    workspace: Workspace, web_server: HTTPServer, pids: Path
+    workspace: Workspace, web_server: HTTPServer, pids: Path, start_process, start_runner
 ) -> None:
     """The new runner stops them before it launches its own processes."""
-    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    PidFile(pids / "web.pid").write(leftover.pid)
-    runner = spawn_runner(workspace)
+    start_process(pid_file=pids / "web.pid")
+    start_runner()
+
     assert workspace.is_running is True
-
     assert workspace.background.is_healthy is False
-
-    for process in (runner, leftover):
-        process.kill()
-        process.wait()
 
 
 def test_stop_kills_a_runner_that_ignores_sigterm(
-    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, start_runner
 ) -> None:
     monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
-    process = spawn_runner(workspace, "ignore")
+    process = start_runner("ignore")
 
     assert workspace.background.stop() is True
 
     assert process.wait(timeout=5) == -signal.SIGKILL
 
 
-def test_stop_waits_for_the_runner_of_a_start_that_just_began(workspace: Workspace, pids: Path) -> None:
+def test_stop_waits_for_the_runner_of_a_start_that_just_began(
+    workspace: Workspace, pids: Path, start_runner
+) -> None:
     stopped: list[bool] = []
     stop = threading.Thread(target=lambda: stopped.append(Workspace(workspace.root).background.stop()))
 
@@ -290,7 +267,7 @@ def test_stop_waits_for_the_runner_of_a_start_that_just_began(workspace: Workspa
         stop.start()
         time.sleep(0.5)
         assert stop.is_alive()
-        process = spawn_runner(workspace)
+        process = start_runner()
         stop.join(timeout=10)
 
     assert stopped == [True]
@@ -307,32 +284,29 @@ def test_stop_does_not_claim_success_while_a_start_has_no_runner(
 
 
 def test_stop_raises_when_a_process_outlives_its_runner(
-    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch, start_process, start_runner
 ) -> None:
-    runner = spawn_runner(workspace)
-    web = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    PidFile(pids / "web.pid").write(web.pid)
+    runner = start_runner()
+    start_process(pid_file=pids / "web.pid")
     monkeypatch.setattr("pilot.managers.processes.local.stop_groups", lambda groups, *_: list(groups))
 
     with pytest.raises(BenchError, match="could not stop it"):
         workspace.background.stop()
 
     assert runner.wait(timeout=5) == -signal.SIGTERM
-    web.kill()
-    web.wait()
 
 
 def test_stop_raises_when_another_start_took_over(
-    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, start_runner
 ) -> None:
     monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
-    runner = spawn_runner(workspace)
+    runner = start_runner()
     later: list[subprocess.Popen] = []
     wait_until_gone = BackgroundRunner.wait_until_gone
 
     def start_another(background: BackgroundRunner, record: tuple[int, str]) -> bool:
         is_gone = wait_until_gone(background, record)
-        later.append(spawn_runner(workspace))
+        later.append(start_runner())
         return is_gone
 
     monkeypatch.setattr(BackgroundRunner, "wait_until_gone", start_another)
@@ -342,8 +316,6 @@ def test_stop_raises_when_another_start_took_over(
 
     assert runner.wait(timeout=5) == -signal.SIGTERM
     assert later[0].poll() is None
-    later[0].kill()
-    later[0].wait()
 
 
 def test_stop_raises_when_a_start_takes_over_the_leftovers(
@@ -352,25 +324,18 @@ def test_stop_raises_when_a_start_takes_over_the_leftovers(
     monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
     (pids / "web.pid").write_text("1 leftover")
 
-    with (
-        ProcessManager(workspace.bench).claim(0),
-        pytest.raises(BenchError, match="already running"),
-    ):
+    with ProcessManager(workspace.bench).claim(0), pytest.raises(BenchError, match="already running"):
         workspace.background.stop()
 
 
 def test_waiting_for_another_start_counts_towards_the_timeout(workspace: Workspace, pids: Path) -> None:
-    with (
-        locked_directory(pids, 0),
-        pytest.raises(BenchError, match="did not finish within 1 seconds"),
-    ):
-        workspace.background.start(1, lambda message: None)
+    with locked_directory(pids, 0), pytest.raises(BenchError, match="did not finish within 1 seconds"):
+        workspace.background.start(1, ignore_progress)
 
 
-def test_a_bench_that_is_being_started_is_not_dropped(workspace: Workspace, pids: Path) -> None:
-    manager = ProcessManager(workspace.bench)
+def test_a_bench_that_is_being_started_is_not_dropped(workspace: Workspace) -> None:
     with (
-        manager.claim(0),
+        ProcessManager(workspace.bench).claim(0),
         patch.object(Site, "drop") as drop_site,
         pytest.raises(BenchError, match="already running"),
     ):
@@ -387,7 +352,7 @@ def test_a_bench_that_is_being_dropped_cannot_start(workspace: Workspace, pids: 
         with pytest.raises(BenchError, match="already running"), ProcessManager(bench).claim(0):
             pass
         with pytest.raises(BenchError, match="being deleted"):
-            Workspace(workspace.root).background.start(1, lambda message: None)
+            Workspace(workspace.root).background.start(1, ignore_progress)
 
     with (
         patch.object(Site, "drop"),
@@ -399,8 +364,10 @@ def test_a_bench_that_is_being_dropped_cannot_start(workspace: Workspace, pids: 
     assert not pids.exists()
 
 
-def test_drop_refuses_while_a_leftover_cannot_be_identified(workspace: Workspace, pids: Path) -> None:
-    leftover = subprocess.Popen(["sleep", "60"], start_new_session=True)
+def test_drop_refuses_while_a_leftover_cannot_be_identified(
+    workspace: Workspace, pids: Path, start_process
+) -> None:
+    leftover = start_process()
     # Written by an older Pilot, without the start of the process.
     (pids / "web.pid").write_text(str(leftover.pid))
 
@@ -412,22 +379,20 @@ def test_drop_refuses_while_a_leftover_cannot_be_identified(workspace: Workspace
 
     drop_site.assert_not_called()
     assert leftover.poll() is None
-    leftover.kill()
-    leftover.wait()
 
 
-def test_a_runner_of_an_older_pilot_is_named_instead_of_waited_for(workspace: Workspace, pids: Path) -> None:
-    runner = subprocess.Popen(["sleep", "60"])
+def test_a_runner_of_an_older_pilot_is_named_instead_of_waited_for(
+    workspace: Workspace, pids: Path, start_process
+) -> None:
+    runner = start_process()
     (pids / "bench.pid").write_text(str(runner.pid))
 
     assert workspace.is_running is True
-    for action in (lambda: workspace.background.start(30, lambda message: None), workspace.background.stop):
+    for action in (lambda: workspace.background.start(30, ignore_progress), workspace.background.stop):
         with pytest.raises(BenchError, match=f"kill {runner.pid}"):
             action()
 
     assert runner.poll() is None
-    runner.kill()
-    runner.wait()
 
 
 def test_a_bench_whose_setup_failed_can_be_dropped(workspace: Workspace, pids: Path) -> None:
@@ -441,19 +406,16 @@ def test_a_bench_whose_setup_failed_can_be_dropped(workspace: Workspace, pids: P
 
 
 def test_stop_does_not_kill_a_later_runner_with_the_same_pid(
-    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch, start_runner
 ) -> None:
     monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
-    process = spawn_runner(workspace, "ignore")
+    process = start_runner("ignore")
     earlier = (process.pid, "an earlier start")
 
     assert workspace.background.wait_until_gone(earlier) is True
     current = PidFile(pids / "bench.pid").record
     assert current is not None
     assert workspace.background.wait_until_gone(current) is False
-
-    process.kill()
-    process.wait()
 
 
 def test_log_lines_are_filtered_and_uncolored(workspace: Workspace) -> None:

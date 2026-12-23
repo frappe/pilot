@@ -18,18 +18,22 @@ RUNNER_VARIABLE = "PILOT_RUNNER_BENCH"
 WIZARD_VARIABLE = "PILOT_WIZARD_BENCH"
 
 
+def _run_ps(*options: str, **environment: str) -> subprocess.CompletedProcess[str]:
+    """The result of ps. A host without ps answers like a ps that failed."""
+    command = ["ps", *options]
+    try:
+        return subprocess.run(
+            command, capture_output=True, text=True, errors="replace", env={**os.environ, **environment}
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+
 def read_ps(pid: int, *fields: str) -> str:
     """The fields of a process, or an empty string when it is gone. BSD ps takes the rest
     of an argument after `=` as a header, so each field needs its own -o."""
     options = [option for field in fields for option in ("-o", f"{field}=")]
-    environment = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
-    try:
-        result = subprocess.run(
-            ["ps", "-ww", *options, "-p", str(pid)], capture_output=True, text=True, env=environment
-        )
-    except FileNotFoundError:
-        return ""
-    return result.stdout.strip()
+    return _run_ps("-ww", *options, "-p", str(pid), LC_ALL="C", TZ="UTC").stdout.strip()
 
 
 def read_start(pid: int) -> str:
@@ -148,21 +152,13 @@ def parse_elapsed_time(value: str) -> int:
 
 def get_members(group: int) -> list[int]:
     """The pids in a process group."""
-    try:
-        result = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "pgid="], capture_output=True, text=True)
-    except FileNotFoundError:
-        return []
-    rows = [line.split() for line in result.stdout.splitlines()]
+    rows = [line.split() for line in _run_ps("-A", "-o", "pid=", "-o", "pgid=").stdout.splitlines()]
     return [int(pid) for pid, process_group in rows if int(process_group) == group]
 
 
 def find_pids(*parts: str) -> set[int]:
     """The processes of this user whose command line contains every part."""
-    try:
-        command = ["ps", "-ww", "-U", str(os.getuid()), "-o", "pid=", "-o", "args="]
-        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
-    except FileNotFoundError:
-        return set()
+    result = _run_ps("-ww", "-U", str(os.getuid()), "-o", "pid=", "-o", "args=")
     rows = [line.strip().partition(" ") for line in result.stdout.splitlines()]
     return {
         int(pid) for pid, _, arguments in rows if pid.isdigit() and all(part in arguments for part in parts)
@@ -220,11 +216,7 @@ def is_group_running(group: int) -> bool:
     """Whether a process of this user in the group runs. Zombies that nothing collects do not count."""
     if not signal_group(group, 0):
         return False
-    command = ["ps", "-A", "-o", "pgid=", "-o", "uid=", "-o", "stat="]
-    try:
-        result = subprocess.run(command, capture_output=True, text=True)
-    except FileNotFoundError:
-        return True
+    result = _run_ps("-A", "-o", "pgid=", "-o", "uid=", "-o", "stat=")
     if result.returncode != 0:
         # The group exists, and without the list nothing shows that only zombies are left.
         return True
@@ -261,19 +253,14 @@ def locked_directory(path: Path, timeout: float) -> Iterator[None]:
     descriptor = os.open(path, os.O_RDONLY)
     try:
         deadline = time.monotonic() + timeout
-        while not _try_lock(descriptor):
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"{path} is locked")
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"{path} is locked") from error
             time.sleep(0.05)
         yield
     finally:
         os.close(descriptor)
-
-
-def _try_lock(descriptor: int) -> bool:
-    """Lock it now, or return False."""
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    return True

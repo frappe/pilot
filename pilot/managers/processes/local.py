@@ -205,16 +205,12 @@ class ProcessManager:
     def stop(self) -> None:
         """Stop pilot start and its processes, or what a killed one left behind."""
         self.ensure_no_legacy_runner()
-        pid = self.running_pid
-        if pid is not None:
+        runner = self.running_pid
+        pids = self._find_wizard() if runner is None else [runner]
+        for pid in pids:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
-            return
-        wizard_pids = self._find_wizard()
-        for pid in wizard_pids:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGTERM)
-        if not self.stop_orphans() and not wizard_pids:
+        if runner is None and not self.stop_orphans() and not pids:
             raise BenchError("Bench is not running.")
 
     def _find_wizard(self) -> list[int]:
@@ -485,13 +481,9 @@ class ProcessManager:
     def _stop_group(self, names: list[str]) -> None:
         """Stop the processes together, so they share the grace period."""
         procs = [self._procs[name] for name in names if name in self._procs]
-
-        def reap() -> None:
-            """Collect the processes that exited."""
-            for proc in procs:
-                proc.poll()
-
-        stop_groups([proc.pid for proc in procs], self.stop_grace_seconds, reap)
+        stop_groups(
+            [proc.pid for proc in procs], self.stop_grace_seconds, reap=lambda: [proc.poll() for proc in procs]
+        )
 
     def _cleanup_proc_pid_files(self) -> None:
         """Remove the process PID files."""

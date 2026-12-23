@@ -151,19 +151,16 @@ class BackgroundRunner:
         `waited` is the part of the timeout that is already used."""
         deadline = time.monotonic() + timeout - waited
         while True:
-            if process and process.poll() is not None:
-                raise BenchError(f"The bench stopped while starting.\n{self.failure_log}")
             is_running = self.process_manager.is_running()
+            if process.poll() is not None if process else not is_running:
+                raise BenchError(f"The bench stopped while starting.\n{self.failure_log}")
             if is_running and self.is_healthy:
                 return
-            if process is None and not is_running:
-                raise BenchError(f"The bench stopped while starting.\n{self.failure_log}")
             if time.monotonic() >= deadline:
-                break
+                raise BenchError(
+                    f"{self.workspace.site_url} did not answer within {timeout} seconds.\n{self.failure_log}"
+                )
             time.sleep(0.5)
-        raise BenchError(
-            f"{self.workspace.site_url} did not answer within {timeout} seconds.\n{self.failure_log}"
-        )
 
     @property
     def failure_log(self) -> str:
