@@ -9,7 +9,6 @@ import struct
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY
@@ -25,7 +24,6 @@ from pilot.managers.processes.spawned import (
     PidFile,
     find_pids,
     is_group_running,
-    parse_elapsed_time,
     parse_process_arguments,
     read_ps,
     read_start,
@@ -462,27 +460,17 @@ def test_a_stop_while_exits_are_checked_is_not_a_crash(tmp_path: Path, monkeypat
     assert manager._procs["web"].returncode == -signal.SIGTERM
 
 
-@pytest.mark.parametrize(
-    ("value", "seconds"), [("00:07", 7), ("02:03", 123), ("01:02:03", 3723), ("2-01:02:03", 176523)]
-)
-def test_elapsed_time_of_ps_is_read(value: str, seconds: int) -> None:
-    assert parse_elapsed_time(value) == seconds
-
-
-def test_a_file_of_an_older_pilot_counts_only_for_an_older_process(
-    tmp_path: Path, monkeypatch, start_process
-) -> None:
+def test_a_file_of_an_older_pilot_never_kills_its_process(tmp_path: Path, monkeypatch, start_process) -> None:
+    """It holds only a pid, which another process may have by now."""
     manager = _manager(tmp_path, monkeypatch)
     process = start_process()
-    manager.pid_file.write_text(str(process.pid))
-    assert manager.is_running() is True
-    with pytest.raises(BenchError, match="older Pilot"):
-        manager.stop()
-    assert process.poll() is None
+    for name in ("bench", "web"):
+        (manager.bench.pids_path / f"{name}.pid").write_text(str(process.pid))
 
-    # The process started after the file was written, so it reused the pid.
-    os.utime(manager.pid_file, (time.time() - 60, time.time() - 60))
-    assert manager.is_running() is False
+    with pytest.raises(BenchError, match="not running"):
+        manager.stop()
+
+    assert process.poll() is None
 
 
 def test_a_start_keeps_the_record_of_a_leftover_it_cannot_identify(
@@ -493,38 +481,16 @@ def test_a_start_keeps_the_record_of_a_leftover_it_cannot_identify(
     monkeypatch.setattr(manager.bench, "write_common_site_config", lambda: None)
     web = ProcessDefinition(name="web", argv=["true"], log_file=Path("/dev/null"))
     monkeypatch.setattr(manager, "_process_definitions", lambda: [web])
-    leftover = start_process()
     pid_file = manager.bench.pids_path / "web.pid"
-    pid_file.write_text(str(leftover.pid))
+    leftover = start_process(pid_file=pid_file)
+    record = pid_file.read_text()
+    monkeypatch.setattr(PidFile, "is_group_of", lambda *_: False)
 
     with pytest.raises(BenchError, match=f"kill -9 -- -{leftover.pid}"):
         manager.start()
 
-    assert pid_file.read_text() == str(leftover.pid)
+    assert pid_file.read_text() == record
     assert leftover.poll() is None
-
-
-def test_the_group_of_an_older_pilot_is_kept_after_its_leader_ended(
-    tmp_path: Path, monkeypatch, start_process
-) -> None:
-    manager = _manager(tmp_path, monkeypatch)
-    leader = start_process("sh", "-c", "sleep 60 & echo $!", stdout=subprocess.PIPE)
-    member = int(leader.stdout.readline())
-    leader.wait()
-    pid_file = manager.bench.pids_path / "web.pid"
-    pid_file.write_text(str(leader.pid))
-
-    with pytest.raises(BenchError, match="could not stop it"):
-        manager.stop_orphans()
-    assert pid_file.exists()
-
-    os.kill(member, signal.SIGKILL)
-    deadline = time.monotonic() + 5
-    while not _has_ended(member):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    manager.stop_orphans()
-    assert not pid_file.exists()
 
 
 def _has_ended(pid: int) -> bool:

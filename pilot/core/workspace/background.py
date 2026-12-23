@@ -79,7 +79,6 @@ class BackgroundRunner:
         with self.claim_start(timeout):
             # A drop could have finished during the wait.
             self.workspace.ensure_ready()
-            self.process_manager.ensure_no_legacy_runner()
             waited = time.monotonic() - began
             if self.process_manager.is_running():
                 on_progress(
@@ -170,8 +169,6 @@ class BackgroundRunner:
     def stop(self) -> bool:
         """Stop the bench and wait until it is gone. False when it was not running. Raise when a
         process is still there."""
-        manager = self.process_manager
-        manager.ensure_no_legacy_runner()
         runner = self.wait_for_runner()
         if runner is None:
             return any(self.bench.pids_path.glob("*.pid")) and self.clear_leftovers()

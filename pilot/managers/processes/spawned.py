@@ -86,10 +86,10 @@ class PidFile:
 
     @property
     def record(self) -> tuple[int, str] | None:
-        """The recorded pid and start. The start is empty in a file of an older Pilot."""
+        """The recorded pid and start. None without a start, as in a file of an older Pilot."""
         try:
             pid, _, start = self.path.read_text().strip().partition("\n")
-            return (int(pid), start.strip()) if int(pid) > 0 else None
+            return (int(pid), start.strip()) if int(pid) > 0 and start else None
         except (ValueError, OSError):
             return None
 
@@ -97,7 +97,7 @@ class PidFile:
     def pid(self) -> int | None:
         """The pid while the recorded process runs."""
         pid, start = self.record or (0, "")
-        return pid if start and read_start(pid) == start and is_running(pid) else None
+        return pid if pid and read_start(pid) == start and is_running(pid) else None
 
     @property
     def is_dead(self) -> bool:
@@ -105,49 +105,20 @@ class PidFile:
         return self.path.exists() and self.pid is None
 
     @property
-    def legacy_pid(self) -> int | None:
-        """The live pid in a file of an older Pilot, which recorded no start, unless the process
-        started after the file was written. It is probably the recorded process, but that is not
-        certain enough to signal it."""
-        pid, start = self.record or (0, "")
-        if not pid or start or not is_running(pid):
-            return None
-        elapsed = read_ps(pid, "etime")
-        try:
-            offset = time.time() - parse_elapsed_time(elapsed) - self.path.stat().st_mtime
-        except (FileNotFoundError, ValueError):
-            return None
-        # ps leaves out the fraction of a second.
-        return pid if offset <= 1 else None
-
-    @property
     def group(self) -> int | None:
         """The process group that the recorded process leads, while a member of it runs."""
         pid, start = self.record or (0, "")
         # A pid is reused only once its old group is empty.
-        if start:
-            is_reused = read_start(pid) not in ("", start)
-        else:
-            is_reused = pid > 0 and is_running(pid) and self.legacy_pid is None
-        return pid if pid and not is_reused and is_group_running(pid) else None
+        return pid if pid and read_start(pid) in ("", start) and is_group_running(pid) else None
 
     def is_group_of(self, bench_root: Path) -> bool:
         """Whether the group certainly belongs to the bench: its leader is the recorded process, or
         a member carries the bench in its environment."""
         pid, start = self.record or (0, "")
-        if not start:
+        if not pid:
             return False
         marker = f"{RUNNER_VARIABLE}={bench_root}"
         return read_start(pid) == start or any(has_variable(member, marker) for member in get_members(pid))
-
-
-def parse_elapsed_time(value: str) -> int:
-    """The seconds in [[dd-]hh:]mm:ss. macOS has no field that prints seconds."""
-    days, _, clock = value.rpartition("-")
-    seconds = 0
-    for part in clock.split(":"):
-        seconds = seconds * 60 + int(part)
-    return int(days or 0) * 86400 + seconds
 
 
 def get_members(group: int) -> list[int]:

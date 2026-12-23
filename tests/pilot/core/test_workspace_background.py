@@ -365,11 +365,10 @@ def test_a_bench_that_is_being_dropped_cannot_start(workspace: Workspace, pids: 
 
 
 def test_drop_refuses_while_a_leftover_cannot_be_identified(
-    workspace: Workspace, pids: Path, start_process
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch, start_process
 ) -> None:
-    leftover = start_process()
-    # Written by an older Pilot, without the start of the process.
-    (pids / "web.pid").write_text(str(leftover.pid))
+    leftover = start_process(pid_file=pids / "web.pid")
+    monkeypatch.setattr(PidFile, "is_group_of", lambda *_: False)
 
     with (
         patch.object(Site, "drop") as drop_site,
@@ -379,20 +378,6 @@ def test_drop_refuses_while_a_leftover_cannot_be_identified(
 
     drop_site.assert_not_called()
     assert leftover.poll() is None
-
-
-def test_a_runner_of_an_older_pilot_is_named_instead_of_waited_for(
-    workspace: Workspace, pids: Path, start_process
-) -> None:
-    runner = start_process()
-    (pids / "bench.pid").write_text(str(runner.pid))
-
-    assert workspace.is_running is True
-    for action in (lambda: workspace.background.start(30, ignore_progress), workspace.background.stop):
-        with pytest.raises(BenchError, match=f"kill {runner.pid}"):
-            action()
-
-    assert runner.poll() is None
 
 
 def test_a_bench_whose_setup_failed_can_be_dropped(workspace: Workspace, pids: Path) -> None:

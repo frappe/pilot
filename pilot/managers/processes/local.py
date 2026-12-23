@@ -183,7 +183,6 @@ class ProcessManager:
     def claim(self, timeout: float) -> Iterator[None]:
         """Be the only process that runs, changes or deletes the bench's processes. Raise when
         another one still does after the timeout."""
-        self.ensure_no_legacy_runner()
         with contextlib.ExitStack() as stack:
             try:
                 stack.enter_context(locked_directory(self.bench.path, timeout))
@@ -204,7 +203,6 @@ class ProcessManager:
 
     def stop(self) -> None:
         """Stop pilot start and its processes, or what a killed one left behind."""
-        self.ensure_no_legacy_runner()
         runner = PidFile(self.pid_file).pid
         pids = self._find_wizard() if runner is None else [runner]
         for pid in pids:
@@ -221,23 +219,12 @@ class ProcessManager:
 
     def is_running(self) -> bool:
         """Whether pilot start runs."""
-        pid_file = PidFile(self.pid_file)
-        return pid_file.pid is not None or pid_file.legacy_pid is not None
+        return PidFile(self.pid_file).pid is not None
 
     def is_runner(self, record: tuple[int, str] | None) -> bool:
         """Whether the runner that this record names, and not a later one, still runs."""
         pid_file = PidFile(self.pid_file)
         return record is not None and pid_file.pid is not None and pid_file.record == record
-
-    def ensure_no_legacy_runner(self) -> None:
-        """Raise while a runner that an older Pilot started may still be there."""
-        pid = PidFile(self.pid_file).legacy_pid
-        if pid is not None:
-            raise BenchError(
-                f"Process {pid} looks like a 'pilot start' of an older Pilot. "
-                f"Check it, stop it with Ctrl-C or 'kill {pid}', then retry. "
-                f"If it is something else, delete {self.pid_file} instead."
-            )
 
     @property
     def is_launched(self) -> bool:
@@ -474,7 +461,9 @@ class ProcessManager:
         """Stop the processes together, so they share the grace period."""
         procs = [self._procs[name] for name in names if name in self._procs]
         stop_groups(
-            [proc.pid for proc in procs], self.stop_grace_seconds, reap=lambda: [proc.poll() for proc in procs]
+            [proc.pid for proc in procs],
+            self.stop_grace_seconds,
+            reap=lambda: [proc.poll() for proc in procs],
         )
 
     def _cleanup_proc_pid_files(self) -> None:
