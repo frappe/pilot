@@ -450,7 +450,9 @@ class ProcessInspector:
             pid: snapshots[pid] if state == ProcessOwnership.OWNED else proven.get(pid)
             for pid, state in members.items()
         }
-        self._proven[identity.launch_id] = {pid: snapshot for pid, snapshot in known.items() if snapshot}
+        self._proven.pop(identity.launch_id, None)
+        if kept := {pid: snapshot for pid, snapshot in known.items() if snapshot}:
+            self._proven[identity.launch_id] = kept
         return members
 
     def _inspect_member(

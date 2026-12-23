@@ -383,50 +383,31 @@ def test_cancel_signals_nothing_while_a_process_cannot_be_read(
     assert not pid_is_running(child_pid)
 
 
-def test_a_finished_task_blocks_the_queue_while_a_survivor_cannot_be_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_parent
+@pytest.mark.parametrize("is_finished", [True, False])
+def test_a_task_blocks_the_queue_while_a_survivor_may_be_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_parent, is_finished: bool
 ) -> None:
-    store, task, child_pid = start_parent()
+    store, task, child_pid = start_parent(*([] if is_finished else ["cleared"]))
     manager = TaskProcess(tmp_path)
-    manager._mark_killed(TASK_ID)
+    if is_finished:
+        manager._mark_killed(TASK_ID)
+        hide_environment(monkeypatch, manager, child_pid)
     task.kill()
     task.wait(timeout=5)
-    hide_environment(monkeypatch, manager, child_pid)
 
     assert manager.reconcile() == TASK_ID
-    # Its callback could still run, so the end of the grace period does not release it.
+    # The end of the grace period does not release it: its callback could still run.
     manager._unknown_since[TASK_ID] -= 61
     assert manager.reconcile() == TASK_ID
     assert store.read_process(TASK_ID) is not None
+    assert store.read_status(TASK_ID) == (TaskStatus.KILLED if is_finished else TaskStatus.RUNNING)
 
     os.kill(child_pid, signal.SIGKILL)
-    wait_until_clear(manager)
-    assert store.read_process(TASK_ID) is None
-
-
-def wait_until_clear(manager: TaskProcess) -> None:
     deadline = time.monotonic() + 5
     while manager.reconcile() is not None and time.monotonic() < deadline:
         time.sleep(0.05)
-
-
-def test_a_running_task_blocks_the_queue_while_a_survivor_may_be_its_own(
-    tmp_path: Path, start_parent
-) -> None:
-    store, task, child_pid = start_parent("cleared")
-    manager = TaskProcess(tmp_path)
-    task.kill()
-    task.wait(timeout=5)
-
-    assert manager.reconcile() == TASK_ID
-    # The grace period does not end a running task.
-    manager._unknown_since[TASK_ID] -= 61
-    assert manager.reconcile() == TASK_ID
-    assert store.read_status(TASK_ID) == TaskStatus.RUNNING
-
-    os.kill(child_pid, signal.SIGKILL)
-    wait_until_clear(manager)
-    assert store.read_status(TASK_ID) == TaskStatus.FAILED
+    assert store.read_process(TASK_ID) is None
+    assert store.read_status(TASK_ID) == (TaskStatus.KILLED if is_finished else TaskStatus.FAILED)
 
 
 @pytest.mark.parametrize("options", [("cleared",), ("cleared", "resistant")])

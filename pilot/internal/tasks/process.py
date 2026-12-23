@@ -296,18 +296,14 @@ class TaskProcess:
         self._expired.discard(task_id)
 
     def _stop_interrupted_processes(self, record: TaskProcessRecord) -> ProcessOwnership:
-        """Kill what is left of an interrupted task; UNKNOWN when some processes may survive."""
+        """Kill what is left of an interrupted task, the wrapper first: one that outlives its command
+        records a failed command and runs its callback. UNKNOWN when some processes may survive."""
         ownership = self._inspector.inspect(record.identity, record.argv)
         if ownership != ProcessOwnership.OWNED:
             return ownership
-        return ProcessOwnership.OWNED if self._kill_group(record.identity) else ProcessOwnership.UNKNOWN
-
-    def _kill_group(self, identity: ProcessIdentity) -> bool:
-        """Kill the wrapper, then the rest of its group; True once nothing is left of it.
-        A wrapper that outlives its command records a failed command and runs its callback."""
-        if self._signal_members(identity, signal.SIGKILL, is_wrapper_first=True) == ProcessOwnership.UNKNOWN:
-            return False
-        return not self._has_members(identity)
+        outcome = self._signal_members(record.identity, signal.SIGKILL, is_wrapper_first=True)
+        is_gone = outcome != ProcessOwnership.UNKNOWN and not self._has_members(record.identity)
+        return ProcessOwnership.OWNED if is_gone else ProcessOwnership.UNKNOWN
 
     def _signal_members(
         self,
