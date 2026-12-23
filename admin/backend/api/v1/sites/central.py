@@ -32,6 +32,7 @@ _ALLOWED_EXACT = frozenset(
         "central.api.email_oauth.get_active_providers",
         "central.api.email_oauth.start",
         "central.api.email_oauth.relay_token",
+        "central.api.oauth.disconnect",
     }
 )
 
@@ -66,7 +67,7 @@ def central_proxy(name: str, method_path: str):
         return malformed_body()
     query = IN_APP_CARD_QUERY if method_path == PAYMENT_GATEWAYS_METHOD else None
     try:
-        return jsonify(CentralClient().forward(method_path, request.method, data, query))
+        return jsonify(CentralClient().forward(method_path, request.method, data, query, site=name))
     except CentralClientError as exc:
         # Central rejecting the input is not an outage; relaying a 502 would read
         # as though Central is down.

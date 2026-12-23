@@ -301,6 +301,34 @@ def test_cloud_settings_matches_the_not_connected_message() -> None:
     assert f"'{NOT_CONNECTED_MESSAGE}'" in request_ts.read_text()
 
 
+def test_proxy_names_the_authorized_site_to_central(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        response = client.post(
+            "/api/v1/sites/s1.localhost/central/central.api.oauth.disconnect",
+            json={"provider": "quickbooks", "account_id": "1", "site": "s2.localhost"},
+            headers={"X-Pilot-Site": "s2.localhost"},
+        )
+
+    assert response.status_code == 200
+    assert urlopen.call_args.args[0].get_header("X-pilot-site") == "s1.localhost"
+
+
+def test_a_call_for_the_server_names_no_site() -> None:
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        CentralClient().forward("central.api.pilot.heartbeat", "GET")
+
+    assert not urlopen.call_args.args[0].has_header("X-pilot-site")
+
+
 def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
     client = _app_client(tmp_path / "bench")
     method = "central.api.pilot.get_team_identity_token"
@@ -311,7 +339,7 @@ def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None)
+    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost")
 
 
 @pytest.mark.parametrize(
@@ -331,7 +359,7 @@ def test_proxy_forwards_the_mailbox_connect_calls(tmp_path: Path, method: str) -
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None)
+    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost")
 
 
 @pytest.mark.parametrize("providers", [["microsoft", "yandex"], []])
@@ -343,7 +371,7 @@ def test_proxy_returns_the_active_providers_list(tmp_path: Path, providers: list
 
     assert response.status_code == 200
     assert response.get_json() == providers
-    forward.assert_called_once_with(method, "POST", {}, None)
+    forward.assert_called_once_with(method, "POST", {}, None, site="s1.localhost")
 
 
 def test_proxy_rejects_the_mailbox_callback(tmp_path: Path) -> None:

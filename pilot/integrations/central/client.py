@@ -57,6 +57,7 @@ class CentralClient:
     """Central transport using this host's pilot token."""
 
     TOKEN_HEADER = "X-Pilot-Token"
+    SITE_HEADER = "X-Pilot-Site"
 
     def datum_token(self) -> dict[str, Any]:
         """The JWT to present to Datum, for metrics and logs alike, plus its TTL, resource
@@ -120,13 +121,17 @@ class CentralClient:
         http_method: str,
         data: dict[str, Any] | None = None,
         query: dict[str, str] | None = None,
+        site: str | None = None,
     ) -> Any:
         """Call a Central pilot-API method, returning its result with the
-        ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable."""
+        ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable.
+        `site` names the site that the call is for; the caller must have authorized it."""
         endpoint, token = self._credentials()
 
         # Cloudflare's Browser Integrity Check blocks urllib's default User-Agent with HTTP 403.
         headers = {self.TOKEN_HEADER: token, "User-Agent": "pilot"}
+        if site:
+            headers[self.SITE_HEADER] = site
         body = None
         if data is not None:
             # Frappe dispatches a body-level cmd before the method in the URL.
