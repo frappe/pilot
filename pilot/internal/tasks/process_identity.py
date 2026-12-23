@@ -424,39 +424,34 @@ class ProcessInspector:
             return False
         return all(marker in command for marker in markers)
 
-    def has_pid(self, identity: ProcessIdentity, pid: int) -> bool:
-        """Whether the pid is a live process of this identity's owner and group."""
-        try:
-            snapshot = self._read_process(pid)
-            return (
-                snapshot.state != "Z"
-                and snapshot.uid == identity.uid
-                and self._has_launch_id(pid, identity.launch_id)
-            )
-        except (FileNotFoundError, ProcessLookupError, PermissionError, OSError, ValueError):
-            return False
-
     def _inspect_pid(self, identity: ProcessIdentity, pid: int) -> ProcessOwnership:
-        """Whether one process carries this identity's launch id; UNKNOWN when it cannot be read."""
-        snapshot, is_unreadable = self._process_snapshot(pid)
-        if snapshot is None or snapshot.state == "Z":
-            return ProcessOwnership.UNKNOWN if is_unreadable else ProcessOwnership.DEAD
+        """Whether one process carries this identity's launch id. DEAD when it has ended or has another
+        user, UNKNOWN when it cannot be read, also because it is gone."""
+        snapshot, _ = self._process_snapshot(pid)
+        if snapshot is None:
+            return ProcessOwnership.UNKNOWN
+        if snapshot.state == "Z" or snapshot.uid != identity.uid:
+            return ProcessOwnership.DEAD
         has_launch_id, is_unreadable = self._snapshot_launch_id(pid, snapshot, identity)
         if has_launch_id:
             return ProcessOwnership.OWNED
         return ProcessOwnership.UNKNOWN if is_unreadable else ProcessOwnership.STALE
 
     def inspect_members(self, identity: ProcessIdentity) -> dict[int, ProcessOwnership]:
-        """The task's processes as OWNED, and as UNKNOWN those that may be. Raise OSError when they cannot
-        be listed. Outside the group, a process that cannot be read is taken for another program's."""
-        members = {}
-        for pid in {identity.pid, *self._find_pids(identity.launch_id, identity.pgid)}:
-            ownership = self._inspect_pid(identity, pid)
-            if pid == identity.pid and ownership == ProcessOwnership.STALE:
-                ownership = ProcessOwnership.UNKNOWN
-            is_unreadable_member = ownership == ProcessOwnership.UNKNOWN and self._is_in_group(pid, identity)
-            if ownership == ProcessOwnership.OWNED or is_unreadable_member:
-                members[pid] = ownership
+        """The task's processes as OWNED, and as UNKNOWN those of its group that may be. Raise OSError when
+        they cannot be listed. Outside the group, only the launch id makes a process ours."""
+        pids = {identity.pid, *self._find_pids(identity.launch_id, identity.pgid)}
+        ownerships = {pid: self._inspect_pid(identity, pid) for pid in pids}
+        members: dict[int, ProcessOwnership] = {
+            pid: state for pid, state in ownerships.items() if state == ProcessOwnership.OWNED
+        }
+        # A group id is not reused while the group has a member, so one with the launch id proves the
+        # others. A program can clear its environment, and macOS hides that of its own programs.
+        is_group_ours = any(self._is_in_group(pid, identity) for pid in members)
+        for pid, state in ownerships.items():
+            if state in {ProcessOwnership.STALE, ProcessOwnership.UNKNOWN} and self._is_in_group(pid, identity):
+                is_proven = is_group_ours and state == ProcessOwnership.STALE
+                members[pid] = ProcessOwnership.OWNED if is_proven else ProcessOwnership.UNKNOWN
         return members
 
     @staticmethod

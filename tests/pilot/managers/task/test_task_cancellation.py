@@ -309,3 +309,107 @@ def test_a_task_claimed_by_a_worker_that_stopped_before_starting_it_is_interrupt
     assert store.read_status(TASK_ID) == TaskStatus.FAILED
     assert store.read_metadata(TASK_ID)["failure"] == {"code": "task_interrupted"}
     assert reported == [TASK_ID]
+
+
+# Starts a child, with the environment in argv[2] when it is given, and records its pid.
+PARENT_CODE = (
+    "import json,subprocess,sys; from pathlib import Path; "
+    "environment = json.loads(sys.argv[2]) if len(sys.argv) > 2 else None; "
+    "child = subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'], env=environment); "
+    "Path(sys.argv[1]).write_text(str(child.pid)); child.wait()"
+)
+
+
+def read_child_pid(path: Path) -> int:
+    deadline = time.monotonic() + 5
+    while not (path.exists() and path.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return int(path.read_text())
+
+
+def hide_environment(monkeypatch: pytest.MonkeyPatch, manager: TaskProcess, pid: int) -> None:
+    backend = manager._inspector._backend
+    read_environment = backend.has_environment_entry
+
+    def fail_to_read(read_pid: int, entry: str) -> bool:
+        if read_pid == pid:
+            raise PermissionError(pid)
+        return read_environment(read_pid, entry)
+
+    monkeypatch.setattr(backend, "has_environment_entry", fail_to_read)
+
+
+def test_cancel_signals_nothing_while_a_process_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, manager = create_running_task(tmp_path), TaskProcess(tmp_path)
+    task = start_owned_process(store, [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid")])
+    try:
+        child_pid = read_child_pid(tmp_path / "child.pid")
+        with monkeypatch.context() as patch:
+            hide_environment(patch, manager, child_pid)
+            with pytest.raises(TaskNotRunningError, match="ownership changed"):
+                manager.cancel(TASK_ID, grace_seconds=0.1)
+
+        assert task.poll() is None
+        assert pid_is_running(child_pid)
+        assert store.read_status(TASK_ID) == TaskStatus.RUNNING
+        assert store.read_process(TASK_ID) is not None
+
+        manager.cancel(TASK_ID, grace_seconds=1)
+        assert store.read_status(TASK_ID) == TaskStatus.KILLED
+        assert not pid_is_running(child_pid)
+    finally:
+        stop_process_group(task)
+
+
+def test_a_cancelled_task_blocks_the_queue_while_a_survivor_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, manager = create_running_task(tmp_path), TaskProcess(tmp_path)
+    task = start_owned_process(store, [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid")])
+    child_pid = read_child_pid(tmp_path / "child.pid")
+    try:
+        manager._mark_killed(TASK_ID)
+        task.kill()
+        task.wait(timeout=5)
+        hide_environment(monkeypatch, manager, child_pid)
+
+        assert manager.reconcile() == TASK_ID
+        assert store.read_process(TASK_ID) is not None
+    finally:
+        os.kill(child_pid, signal.SIGKILL)
+
+
+def test_cancel_stops_a_child_that_cleared_its_environment(tmp_path: Path) -> None:
+    store = create_running_task(tmp_path)
+    argv = [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid"), "{}"]
+    task = start_owned_process(store, argv)
+    try:
+        child_pid = read_child_pid(tmp_path / "child.pid")
+
+        TaskProcess(tmp_path).cancel(TASK_ID, grace_seconds=1)
+
+        assert not pid_is_running(child_pid)
+        assert store.read_status(TASK_ID) == TaskStatus.KILLED
+    finally:
+        stop_process_group(task)
+
+
+def test_a_running_callback_exempts_a_child_without_the_launch_id(tmp_path: Path) -> None:
+    store = create_running_task(tmp_path)
+    argv = [sys.executable, "-c", PARENT_CODE, str(tmp_path / "child.pid"), "{}"]
+    task = subprocess.Popen(
+        argv,
+        start_new_session=True,
+        env={**os.environ, "BENCH_TASK_LAUNCH_ID": "callback-test", "BENCH_TASK_CALLBACK": "1"},
+    )
+    try:
+        identity = ProcessInspector().capture(task.pid, argv, "callback-test")
+        child_pid = read_child_pid(tmp_path / "child.pid")
+        record = TaskProcessRecord(TASK_ID, argv, identity)
+
+        assert TaskProcess(tmp_path).get_cancel_exempt_pids(record) == {task.pid, child_pid}
+    finally:
+        stop_process_group(task)
+    assert store.read_status(TASK_ID) == TaskStatus.RUNNING

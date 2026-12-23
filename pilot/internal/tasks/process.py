@@ -127,7 +127,8 @@ class TaskProcess:
         return ownership
 
     def _resolve_unknown(self, task_id: str) -> ProcessOwnership:
-        """Look for the wrapper or replay callback when its record is unreadable."""
+        """Look for the wrapper or replay callback, then for the rest of the group, when the record
+        or a process is unreadable."""
         task_dir = str(self._store.task_dir(task_id))
         try:
             for module in (WRAPPER_MODULE, "pilot.internal.tasks.callbacks"):
@@ -136,6 +137,9 @@ class TaskProcess:
                     return ProcessOwnership.OWNED
         except OSError:
             return self._unknown_within_grace(task_id)
+        with contextlib.suppress(TaskNotRunningError):
+            if self._has_members(self._running_record(task_id).identity):
+                return self._unknown_within_grace(task_id)
         self._unknown_since.pop(task_id, None)
         return ProcessOwnership.DEAD
 
@@ -300,8 +304,21 @@ class TaskProcess:
 
     def _kill_group(self, identity: ProcessIdentity) -> bool:
         """Kill the wrapper, then the rest of its group; True once nothing is left of it.
-        A wrapper that outlives its command records a failed command and runs its callback. Every check comes
-        before the first kill, so a process that cannot be read stops the kill instead of being left out."""
+        A wrapper that outlives its command records a failed command and runs its callback."""
+        if self._signal_members(identity, signal.SIGKILL, is_wrapper_first=True) == ProcessOwnership.UNKNOWN:
+            return False
+        return not self._has_members(identity)
+
+    def _signal_members(
+        self,
+        identity: ProcessIdentity,
+        signum: signal.Signals,
+        *,
+        is_wrapper_first: bool = False,
+        exclude_pids: set[int] | None = None,
+    ) -> ProcessOwnership:
+        """Signal every process of the task; DEAD when there is none. Every check comes before the first
+        signal, so a process that cannot be read stops them all (UNKNOWN) instead of being left out."""
         descriptors: dict[int, int | None] = {}
         try:
             for pid in self._inspector.inspect_members(identity):
@@ -309,16 +326,24 @@ class TaskProcess:
             # Read again, because only a descriptor keeps a pid from being reused.
             members = self._inspector.inspect_members(identity)
             if ProcessOwnership.UNKNOWN in members.values():
-                return False
-            for pid in sorted(members, key=lambda pid: pid != identity.pid):
-                self._send_signal(pid, descriptors.get(pid), signal.SIGKILL)
-            return not self._inspector.inspect_members(identity)
+                return ProcessOwnership.UNKNOWN
+            pids = members.keys() - (exclude_pids or set())
+            order = sorted(pids, key=lambda pid: (pid == identity.pid) != is_wrapper_first)
+            signalled = [self._send_signal(pid, descriptors.get(pid), signum) for pid in order]
+            return ProcessOwnership.OWNED if any(signalled) else ProcessOwnership.DEAD
         except OSError:
-            return False
+            return ProcessOwnership.UNKNOWN
         finally:
             for descriptor in descriptors.values():
                 if descriptor is not None:
                     os.close(descriptor)
+
+    def _has_members(self, identity: ProcessIdentity, exempt: set[int] | None = None) -> bool:
+        """Whether a process of the task other than the exempt ones is left, or may be."""
+        try:
+            return bool(self._inspector.inspect_members(identity).keys() - (exempt or set()))
+        except OSError:
+            return True
 
     def _wait_for_exit(self, record: TaskProcessRecord, grace_seconds: float) -> None:
         """Wait for the group to exit within the grace period, then kill it."""
@@ -332,9 +357,14 @@ class TaskProcess:
         self._wait_for_process_to_stop(record, max(CANCEL_GRACE_SECONDS, grace_seconds))
 
     def get_cancel_exempt_pids(self, record: TaskProcessRecord) -> set[int]:
-        """The wrapper and its callback once the callback runs; a cancel must let them finish."""
-        callback_pids = self._inspector.get_callback_pids(self._inspector.owned_pids(record.identity))
-        return callback_pids | {record.identity.pid} if callback_pids else set()
+        """The wrapper and its callback once the callback runs; a cancel must let them finish. A process
+        without the launch id may belong to the callback, so it is exempt too."""
+        marked_pids = self._inspector.owned_pids(record.identity)
+        callback_pids = self._inspector.get_callback_pids(marked_pids)
+        if not callback_pids:
+            return set()
+        unmarked_pids = self._inspector.inspect_members(record.identity).keys() - marked_pids
+        return callback_pids | unmarked_pids | {record.identity.pid}
 
     def _wait_for_process_to_stop(
         self,
@@ -344,19 +374,15 @@ class TaskProcess:
         """True once nothing the task launched is left running, other than its callback.
         A descendant that ignores SIGTERM outlives the leader, and it still has to be killed."""
         deadline = time.monotonic() + max(0, timeout_seconds)
-        cleared = False
         # UNKNOWN is not an exit: /proc reads fail briefly while a process dies.
         while time.monotonic() < deadline:
             ownership = self._inspector.inspect(record.identity, record.argv)
-            if ownership in {ProcessOwnership.DEAD, ProcessOwnership.STALE}:
-                if not cleared:
+            is_gone = ownership in {ProcessOwnership.DEAD, ProcessOwnership.STALE}
+            exempt = set() if is_gone else self.get_cancel_exempt_pids(record)
+            if (is_gone or exempt) and not self._has_members(record.identity, exempt):
+                if is_gone:
                     self._clear_process(record.task_id)
-                    cleared = True
-                if not self._inspector.owned_pids(record.identity):
-                    return True
-            elif exempt := self.get_cancel_exempt_pids(record):
-                if not self._inspector.owned_pids(record.identity) - exempt:
-                    return True
+                return True
             time.sleep(0.05)
         return False
 
@@ -403,37 +429,12 @@ class TaskProcess:
     def _signal(
         self, record: TaskProcessRecord, signum: signal.Signals, *, exclude_pids: set[int] | None = None
     ) -> ProcessOwnership:
-        """Send a signal to every process in the task's group that carries its launch id."""
+        """Signal every process of the task; UNKNOWN, without a signal, when one cannot be read."""
         ownership = self._inspector.inspect(record.identity, record.argv)
         if ownership == ProcessOwnership.UNKNOWN:
             return ownership
-
-        # The launch id, not the leader pid, is what proves the group is ours, so
-        # survivors are still signalled once the leader itself is gone.
-        pids = self._inspector.owned_pids(record.identity) - (exclude_pids or set())
-        if not pids:
-            return ProcessOwnership.DEAD
-        signalled = False
-        try:
-            for pid in sorted(pids, key=lambda value: value == record.identity.pid):
-                signalled = self._signal_owned_pid(record.identity, pid, signum) or signalled
-        except PermissionError:
-            return ProcessOwnership.UNKNOWN
-        return ProcessOwnership.OWNED if signalled else ProcessOwnership.DEAD
-
-    def _signal_owned_pid(
-        self,
-        identity: ProcessIdentity,
-        pid: int,
-        signum: signal.Signals,
-    ) -> bool:
-        """Signal one pid only if it still belongs to the identity; prefer a pidfd to avoid pid reuse."""
-        pid_descriptor = self._open_pid_descriptor(pid)
-        try:
-            return self._inspector.has_pid(identity, pid) and self._send_signal(pid, pid_descriptor, signum)
-        finally:
-            if pid_descriptor is not None:
-                os.close(pid_descriptor)
+        # Also when the leader is gone: its survivors still have to be signalled.
+        return self._signal_members(record.identity, signum, exclude_pids=exclude_pids)
 
     @staticmethod
     def _send_signal(pid: int, pid_descriptor: int | None, signum: signal.Signals) -> bool:

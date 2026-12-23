@@ -176,9 +176,6 @@ class FakeHost:
     def get_callback_pids(self, pids: set[int]) -> set[int]:
         return {pid for pid in pids if pid >= 3000}
 
-    def has_pid(self, identity: ProcessIdentity, pid: int) -> bool:
-        return pid in self.owned_pids(identity)
-
     def inspect_members(self, identity: ProcessIdentity) -> dict[int, ProcessOwnership]:
         if self.blind:
             raise OSError("cannot list /proc")
