@@ -205,7 +205,7 @@ class ProcessManager:
     def stop(self) -> None:
         """Stop pilot start and its processes, or what a killed one left behind."""
         self.ensure_no_legacy_runner()
-        runner = self.running_pid
+        runner = PidFile(self.pid_file).pid
         pids = self._find_wizard() if runner is None else [runner]
         for pid in pids:
             with contextlib.suppress(ProcessLookupError):
@@ -221,12 +221,8 @@ class ProcessManager:
 
     def is_running(self) -> bool:
         """Whether pilot start runs."""
-        return self.running_pid is not None or PidFile(self.pid_file).legacy_pid is not None
-
-    @property
-    def running_pid(self) -> int | None:
-        """The pid of pilot start while it runs."""
-        return PidFile(self.pid_file).pid
+        pid_file = PidFile(self.pid_file)
+        return pid_file.pid is not None or pid_file.legacy_pid is not None
 
     def is_runner(self, record: tuple[int, str] | None) -> bool:
         """Whether the runner that this record names, and not a later one, still runs."""
@@ -293,23 +289,19 @@ class ProcessManager:
         """The pid files of the processes that a runner started."""
         return [path for path in self.bench.pids_path.glob("*.pid") if path != self.pid_file]
 
-    @property
-    def _leftover_messages(self) -> list[str]:
-        """What to do about each process that may be left over and was not stopped."""
-        return [
+    def clear_leftovers(self) -> bool:
+        """Stop the leftover processes, and raise when one is still there. A new process would
+        take over its pid file, and a deleted bench would lose it. True when there were any. The
+        caller holds the claim."""
+        is_any_stopped = self._stop_orphans()
+        messages = [
             f"[{path.stem}] process group {group} may be left over from an earlier run, and Pilot could "
             f"not stop it safely. Check it, then stop it with: kill -9 -- -{group}\n"
             f"If it is something else, delete {path} instead."
             for path in self._child_pid_files
             if (group := PidFile(path).group)
         ]
-
-    def clear_leftovers(self) -> bool:
-        """Stop the leftover processes, and raise when one is still there. A new process would
-        take over its pid file, and a deleted bench would lose it. True when there were any. The
-        caller holds the claim."""
-        is_any_stopped = self._stop_orphans()
-        if messages := self._leftover_messages:
+        if messages:
             raise BenchError("\n".join(messages))
         return is_any_stopped
 
