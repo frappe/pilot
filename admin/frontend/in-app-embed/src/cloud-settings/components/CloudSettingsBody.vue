@@ -10,6 +10,7 @@ import {
 } from 'frappe-ui'
 import { type Component, computed } from 'vue'
 
+import { isCreditShort } from '../invoicePayment'
 import type { Store } from '../store'
 import { useTranslation } from '../translation'
 import FrappeCloudLogo from './FrappeCloudLogo.vue'
@@ -34,6 +35,9 @@ const __ = useTranslation()
 const tabs = computed(() => props.groups.flatMap((group) => group.tabs))
 const showNav = computed(() => !props.inline || tabs.value.length > 1)
 const updateCount = computed(() => props.store.state.marketplace?.update_count || 0)
+const needsCredit = computed(() =>
+  Boolean(props.store.state.billing && isCreditShort(props.store.state.billing)),
+)
 </script>
 
 <template>
@@ -82,6 +86,11 @@ const updateCount = computed(() => props.store.state.marketplace?.update_count |
                 v-if="item.value === 'marketplace' && updateCount"
                 theme="gray"
                 :label="String(updateCount)"
+              />
+              <Badge
+                v-else-if="item.value === 'billing' && needsCredit"
+                theme="amber"
+                :label="__('Low credit')"
               />
             </template>
           </SettingsNavItem>
