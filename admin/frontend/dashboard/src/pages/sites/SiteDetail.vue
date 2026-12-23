@@ -12,7 +12,8 @@ import {
 } from 'frappe-ui'
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-
+import { apiErrorMessage, hasApiError } from '@/api/client'
+import { tasksApi } from '@/api/tasks'
 import CloneDialog from '@/components/common/CloneDialog.vue'
 import SiteAnalytics from '@/components/sites/Analytics.vue'
 import SiteApps from '@/components/sites/Apps.vue'
@@ -20,15 +21,13 @@ import SiteBackups from '@/components/sites/Backups.vue'
 import SiteConfig from '@/components/sites/Config.vue'
 import SiteOverview from '@/components/sites/Overview.vue'
 import SiteSettings from '@/components/sites/Settings.vue'
-import Activities from '@/pages/Activities.vue'
-
-import { apiErrorMessage, hasApiError } from '@/api/client'
-import { tasksApi } from '@/api/tasks'
 import { useAppRegistry } from '@/composables/apps/useAppRegistry'
+import { useAppUpdates } from '@/composables/apps/useAppUpdates'
 import { useSession } from '@/composables/auth/useSession'
 import { useBreadcrumbs } from '@/composables/common/useBreadcrumbs'
 import { useIsMobile } from '@/composables/common/useIsMobile'
 import { useSite } from '@/composables/sites/useSite'
+import Activities from '@/pages/Activities.vue'
 import { errorMessage } from '@/utils/error'
 import { toSentenceCase } from '@/utils/format'
 import { siteLabel } from '@/utils/taskFormat'
@@ -178,6 +177,21 @@ const { session } = useSession()
 const openInEditor = () =>
   window.open(`/editor/site/${encodeURIComponent(siteName)}`, '_blank', 'noopener')
 
+const appUpdates = useAppUpdates()
+
+const checkForUpdates = () => {
+  const checked = appUpdates.recheck().then((isChecked) => {
+    if (!isChecked) throw new Error()
+  })
+
+  toast.promise(checked, {
+    loading: 'Checking for updates',
+    success: () =>
+      appUpdates.updatesAvailable.value ? 'Updates are available' : 'All apps are up to date',
+    error: 'Could not check for updates',
+  })
+}
+
 const menuOptions = computed(() => [
   ...(isMobile.value
     ? [{ label: 'Install app', icon: 'lucide-plus', onClick: goToMarketplace }]
@@ -186,6 +200,7 @@ const menuOptions = computed(() => [
   ...(session.codeEditor
     ? [{ label: 'Open in code editor', icon: 'lucide-code', onClick: openInEditor }]
     : []),
+  { label: 'Check for updates', icon: 'lucide-refresh-cw', onClick: checkForUpdates },
   { label: 'Back up now', icon: 'lucide-archive', onClick: backupNow },
   { label: 'View jobs', icon: 'lucide-list-checks', onClick: viewJobs },
   { label: 'Clone site', icon: 'lucide-copy', onClick: () => (showClone.value = true) },

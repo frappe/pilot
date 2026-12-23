@@ -36,7 +36,7 @@ App logos render through `components/apps/AppIcon.vue`, which wraps Frappe UI `A
 
 The shell header exposes two teleport targets: `#header-badge` for a count or status Badge beside the breadcrumb, and `#header-actions` for page actions. Pages teleport into them, so the layout does not need to know about individual pages.
 
-The update-status button is opt-in per route through `meta.showUpdateStatus`.
+The update-status button is opt-in per route through `meta.showUpdateStatus`. It checks for app updates once per page load. **Check for updates** in the site actions menu runs the check again without a reload.
 
 `components/common/PageHero.vue` is the dotted page header. It bleeds to the page edges and re-constrains its own content to the body column, so a page header and the content below it stay the same width.
 
