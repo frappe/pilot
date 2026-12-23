@@ -177,17 +177,22 @@ class BackgroundRunner:
         manager.ensure_no_legacy_runner()
         runner = self.wait_for_runner()
         if runner is None:
-            return manager.stop_orphans()
+            return any(self.bench.pids_path.glob("*.pid")) and self.clear_leftovers()
         # Not manager.stop(), which would signal a runner that started since.
         for number in (signal.SIGTERM, signal.SIGKILL):
             with suppress(ProcessLookupError):
                 os.kill(runner[0], number)
             if self.wait_until_gone(runner):
-                # Raises when another start took over, so that stop never hides a running bench.
-                with manager.claim(self.stop_timeout_seconds):
-                    manager.clear_leftovers()
+                self.clear_leftovers()
                 return True
         raise BenchError(f"Process {runner[0]} could not be killed.")
+
+    def clear_leftovers(self) -> bool:
+        """Stop what a runner left behind. Raise when another start took over, so that a stop never
+        hides a running bench."""
+        manager = self.process_manager
+        with manager.claim(self.stop_timeout_seconds):
+            return manager.clear_leftovers()
 
     def wait_for_runner(self) -> tuple[int, str] | None:
         """The pid and start of the runner. A background start has none for its first moments, so

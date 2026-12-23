@@ -346,6 +346,19 @@ def test_stop_raises_when_another_start_took_over(
     later[0].wait()
 
 
+def test_stop_raises_when_a_start_takes_over_the_leftovers(
+    workspace: Workspace, pids: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BackgroundRunner, "stop_timeout_seconds", 1)
+    (pids / "web.pid").write_text("1 leftover")
+
+    with (
+        ProcessManager(workspace.bench).claim(0),
+        pytest.raises(BenchError, match="already running"),
+    ):
+        workspace.background.stop()
+
+
 def test_waiting_for_another_start_counts_towards_the_timeout(workspace: Workspace, pids: Path) -> None:
     with (
         locked_directory(pids, 0),
