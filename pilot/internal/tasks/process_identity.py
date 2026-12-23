@@ -384,6 +384,18 @@ class ProcessInspector:
                 continue
         return callback_pids
 
+    def get_pids_with_entry(self, entry: str) -> set[int]:
+        """The live processes, apart from this one, whose environment holds this KEY=value entry."""
+        pids = set()
+        for pid in self._iter_pids():
+            try:
+                is_zombie = self._read_process(pid).state == "Z"
+                if pid != os.getpid() and not is_zombie and self._backend.has_environment_entry(pid, entry):
+                    pids.add(pid)
+            except (FileNotFoundError, ProcessLookupError, PermissionError, OSError, ValueError):
+                continue
+        return pids
+
     def get_pid_matching(self, markers: list[str], hint_pid: int | None = None) -> int | None:
         """Live pid whose command line contains every marker."""
         if hint_pid is not None and self._command_matches(hint_pid, markers):

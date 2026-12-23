@@ -27,6 +27,7 @@ class Notifier:
             "backups_failing",
             "certificate_expiry",
             "certificate_failed",
+            "online_update_incomplete",
         }
     )
     # Central refuses an event type it does not define, so each alert uses Central's name.
@@ -37,6 +38,7 @@ class Notifier:
         "backups_failing": "backup_failure",
         "certificate_expiry": "certificate_expiry",
         "certificate_failed": "certificate_failed",
+        "online_update_incomplete": "migration_failure",
     }
 
     def __init__(self, bench: "Bench") -> None:

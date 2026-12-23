@@ -12,6 +12,7 @@ class ListProcesses(Command):
     aliases: ClassVar[tuple[str, ...]] = ("list",)
     group: ClassVar[str] = "processes"
     help: ClassVar[str] = "List the bench and app processes with their state."
+    runs_during_online_update: ClassVar[bool] = True
 
     app: Annotated[str, Arg(help="Only this app's declared processes, used by a site or not.")] = ""
 

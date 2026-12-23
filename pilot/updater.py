@@ -50,12 +50,23 @@ def perform_upgrade(on_progress: Progress = lambda message: None) -> None:
     """Update the Pilot code in place. Restarting the Admins is the caller's job."""
     from pilot.internal.patch_runner import run_patches
 
+    _ensure_no_online_update()
     run_patches("pre_update", on_progress=on_progress)
     if pilot.is_dev_build:
         _upgrade_dev(on_progress)
     else:
         _upgrade_release(on_progress)
     run_patches("post_update", on_progress=on_progress)
+
+
+def _ensure_no_online_update() -> None:
+    """Raise when a bench runs an online update, as that process still loads Pilot's modules."""
+    from pilot.core.bench.online_update_record import online_update_lock
+    from pilot.core.server import Server
+
+    for bench_path in Server().bench_paths:
+        with online_update_lock(bench_path):
+            pass
 
 
 def restart_admins_with_new_code() -> None:

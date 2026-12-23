@@ -358,6 +358,13 @@ class AppRepository:
             raise BenchError(f"Could not switch '{self.app.config.name}' to branch '{branch}'.")
         self.app.config.branch = branch
 
+    def clear_interrupted_checkout(self) -> None:
+        """Remove the locks of a killed git command and stash the files it had already written. HEAD
+        moves last, so the clone can look unchanged."""
+        for name in ("index.lock", "HEAD.lock", "config.lock", "shallow.lock"):
+            (self.repo.git_dir / name).unlink(missing_ok=True)
+        self.repo.stash_all()
+
     def checkout_pinned_target(self, pin: RevisionPin) -> None:
         """Check out the pinned tag or commit."""
         if pin.kind == "tag":

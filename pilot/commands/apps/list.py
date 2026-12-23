@@ -10,6 +10,7 @@ from pilot.commands import Command
 class ListAppsCommand(Command):
     name: ClassVar[str] = "list-apps"
     help: ClassVar[str] = "List apps installed in the bench."
+    runs_during_online_update: ClassVar[bool] = True
 
     def run(self) -> None:
         """Print the apps in sites/apps.txt."""

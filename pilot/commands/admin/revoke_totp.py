@@ -13,6 +13,7 @@ class RevokeTOTP(Command):
     name: ClassVar[str] = "revoke-totp"
     group: ClassVar[str] = "admin"
     help: ClassVar[str] = "Revoke a TOTP credential for any device as a rescue operation."
+    runs_during_online_update: ClassVar[bool] = True
     device_name: Annotated[str, Arg(help="Name of the device to revoke TOTP for.", required=True)]
 
     def run(self) -> None:

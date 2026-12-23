@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 class ListSiteAppsCommand(Command):
     name: ClassVar[str] = "list-site-apps"
     help: ClassVar[str] = "List apps installed on a site."
+    runs_during_online_update: ClassVar[bool] = True
 
     site_name: Annotated[str, Arg(help="Site name (e.g. site1.localhost).", metavar="site")]
 

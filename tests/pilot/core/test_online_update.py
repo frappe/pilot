@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -11,7 +13,13 @@ import pytest
 
 from pilot.core.bench import Bench
 from pilot.core.bench.online_update import MaintenanceRequiredError, OnlineUpdate
-from pilot.exceptions import BenchError, CommandError, InsufficientDiskSpaceError
+from pilot.core.bench.online_update_record import OnlineUpdateRecord, UpdatePhase, online_update_lock
+from pilot.exceptions import (
+    BenchError,
+    CommandError,
+    InsufficientDiskSpaceError,
+    OnlineUpdateActiveError,
+)
 from tests.pilot.managers.test_managers_extra import make_bench
 
 DONE = {"status": "done", "reasons": []}
@@ -39,20 +47,25 @@ def update(tmp_path: Path, steps: list[str], monkeypatch) -> OnlineUpdate:
     app.return_to.side_effect = lambda branch, sha: steps.append(f"return_to {branch} {sha}")
     backups = MagicMock(is_streaming_supported=False, estimated_database_size=0)
     backups.take_before_update.side_effect = lambda env: steps.append("backup")
-    site = SimpleNamespace(config=SimpleNamespace(name="a.localhost"), backups=backups)
+    sites = [SimpleNamespace(config=SimpleNamespace(name="a.localhost"), backups=backups)]
     monkeypatch.setattr(Bench, "apps", lambda self: [app])
-    monkeypatch.setattr(Bench, "sites", lambda self: [site])
+    monkeypatch.setattr(Bench, "sites", lambda self: sites)
+    monkeypatch.setattr("pilot.core.bench.processes.BenchProcesses.get_app_definitions", lambda self: [])
     for name in ("update_apps", "reinstall_apps", "rebuild_assets"):
         monkeypatch.setattr(Bench, f"_{name}", lambda self, *args, name=name: steps.append(name))
 
     update = OnlineUpdate(make_bench(tmp_path), on_progress=lambda message: None)
     update.retry_seconds = 0
-    update.standby = MagicMock(upstream_server="127.0.0.1:8111")
+    update.stop_seconds = 0
+    monkeypatch.delenv(update.marker, raising=False)
+    monkeypatch.setenv(update.marker, "")  # restored after the test
+    update.standby = MagicMock(has_taken_over=True)
     for name in ("create", "take_over", "hand_back", "remove"):
         getattr(update.standby, name).side_effect = lambda name=name: steps.append(name)
     monkeypatch.setattr(update, "check_bench", lambda: None)
     monkeypatch.setattr(update, "restart_other_processes", lambda: steps.append("restart_other_processes"))
     monkeypatch.setattr(update, "run_step", lambda site, step: steps.append(step) or DONE)
+    update.sites = sites  # type: ignore[attr-defined]
     update.app = app  # type: ignore[attr-defined]
     update.backups = backups  # type: ignore[attr-defined]
     return update
@@ -116,10 +129,174 @@ def test_a_failure_after_the_switch_keeps_the_new_code(
 
     monkeypatch.setattr(update, "run_step", fail)
 
-    with pytest.raises(CommandError):
+    with pytest.raises(BenchError):
         update.run()
 
     assert not any(step.startswith("return_to") for step in steps)
+
+
+def test_one_site_that_fails_to_finish_does_not_stop_the_others(
+    update: OnlineUpdate, steps: list[str], monkeypatch
+) -> None:
+    raised = MagicMock()
+    monkeypatch.setattr("pilot.core.notification.events.raise_event", raised)
+    names = ("a.localhost", "b.localhost", "c.localhost")
+    update.sites[:] = [  # type: ignore[attr-defined]
+        SimpleNamespace(config=SimpleNamespace(name=name), backups=update.backups)  # type: ignore[attr-defined]
+        for name in names
+    ]
+
+    def run_step(site, step):
+        if step == "finish":
+            steps.append(f"finish {site.config.name}")
+            if site.config.name == "a.localhost":
+                raise CommandError("boom")
+        return DONE
+
+    monkeypatch.setattr(update, "run_step", run_step)
+
+    with pytest.raises(BenchError, match=r"failed for a\.localhost\.$"):
+        update.run()
+
+    assert steps[-3:] == [f"finish {name}" for name in names]
+    assert "online-update --recover" in raised.call_args.kwargs["message"]
+    # The release that fixes the failure must be able to get in.
+    update.bench.ensure_no_online_update()
+
+    steps.clear()
+    monkeypatch.setattr(update, "run_step", lambda site, step: steps.append(step) or DONE)
+    update.recover()
+
+    assert steps[-3:] == ["finish"] * 3
+    assert OnlineUpdateRecord.load(update.bench.path) is None
+
+
+def test_a_refused_update_keeps_the_steps_an_earlier_one_did_not_finish(
+    update: OnlineUpdate, monkeypatch
+) -> None:
+    OnlineUpdateRecord(update.record.path, release="r0", phase=UpdatePhase.UNFINISHED).save()
+    monkeypatch.setattr(update, "run_step", lambda site, step: {"status": "maintenance", "reasons": ["x"]})
+
+    with pytest.raises(MaintenanceRequiredError):
+        update.run()
+
+    record = OnlineUpdateRecord.load(update.bench.path)
+    assert record is not None and record.phase is UpdatePhase.UNFINISHED
+
+
+@pytest.mark.parametrize(
+    ("crash_at", "phase", "recovery"),
+    [
+        ("create", UpdatePhase.COPYING, ["hand_back", "remove"]),
+        (
+            "rebuild_assets",
+            UpdatePhase.UPDATING,
+            ["clear", "return_to develop old", "reinstall_apps", "rebuild_assets", "hand_back", "remove"],
+        ),
+        ("hand_back", UpdatePhase.SWITCHING, ["hand_back", "remove", "restart_other_processes", "finish"]),
+        ("finish", UpdatePhase.SWITCHING, ["hand_back", "remove", "restart_other_processes", "finish"]),
+    ],
+)
+def test_an_interrupted_update_is_undone_before_the_switch_and_completed_after_it(
+    update: OnlineUpdate,
+    steps: list[str],
+    monkeypatch,
+    crash_at: str,
+    phase: UpdatePhase,
+    recovery: list[str],
+) -> None:
+    update.app.clear_interrupted_checkout.side_effect = lambda: steps.append("clear")  # type: ignore[attr-defined]
+    saved = _crash(update, steps, monkeypatch, crash_at)
+    assert saved["phase"] == phase
+
+    with pytest.raises(OnlineUpdateActiveError, match="--recover"):
+        update.bench.ensure_no_online_update()
+
+    steps.clear()
+    update.recover()
+
+    assert steps == recovery
+    assert OnlineUpdateRecord.load(update.bench.path) is None
+
+
+def _crash(update: OnlineUpdate, steps: list[str], monkeypatch, step: str) -> dict:
+    """Run the update, then put back the record as it was when `step` began: what a power cut leaves."""
+    seen = {}
+
+    class Recorder(list):
+        def append(self, item):
+            if item == step:
+                seen.setdefault("record", update.record.path.read_text())
+            super().append(item)
+
+    recorder = Recorder()
+    with monkeypatch.context() as patched:
+        for name in ("create", "hand_back"):
+            patched.setattr(
+                getattr(update.standby, name), "side_effect", lambda name=name: recorder.append(name)
+            )
+        patched.setattr(Bench, "_rebuild_assets", lambda self, *args: recorder.append("rebuild_assets"))
+        patched.setattr(update, "run_step", lambda site, name: recorder.append(name) or DONE)
+        update.run()
+    update.record.path.write_text(seen["record"])
+    return json.loads(seen["record"])
+
+
+def test_recovery_stops_what_the_interrupted_update_left_running(update: OnlineUpdate, monkeypatch) -> None:
+    record = OnlineUpdateRecord(update.record.path, release="r1")
+    record.save()
+    leftover = subprocess.Popen(["sleep", "60"], env={**os.environ, update.marker: "r1"})
+    other = subprocess.Popen(["sleep", "60"], env={**os.environ, update.marker: "r2"})
+    try:
+        update.recover()
+        assert leftover.wait(timeout=5) < 0
+        assert other.poll() is None
+    finally:
+        leftover.kill()
+        other.kill()
+        other.wait()
+
+
+def test_nothing_to_recover_says_so(update: OnlineUpdate) -> None:
+    with pytest.raises(BenchError, match="no online update to recover"):
+        update.recover()
+
+
+def test_an_active_task_stops_the_update_before_it_changes_anything(
+    update: OnlineUpdate, steps: list[str], monkeypatch
+) -> None:
+    task = SimpleNamespace(task_id="t1", command="install-app", status=SimpleNamespace(is_active=True))
+    monkeypatch.setattr("pilot.managers.task.TaskReader.list_tasks", lambda self, **kwargs: [task])
+
+    with pytest.raises(BenchError, match="Wait for the task install-app"):
+        update.run()
+
+    assert "create" not in steps
+    assert OnlineUpdateRecord.load(update.bench.path) is None
+
+
+def test_two_updates_do_not_run_at_once(update: OnlineUpdate) -> None:
+    with online_update_lock(update.bench.path), pytest.raises(OnlineUpdateActiveError, match="is running"):
+        update.run()
+
+
+def test_a_release_can_add_and_drop_app_processes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(Bench, "apps", lambda self: [])
+    update = OnlineUpdate(make_bench(tmp_path), on_progress=lambda message: None)
+    calls = MagicMock()
+    new = SimpleNamespace(name="suite-sync", app="suite")
+    update.standby = MagicMock()
+    update.standby.manager = calls.manager
+    calls.manager.process_definitions = [SimpleNamespace(name="web", app=None), new]
+    calls.manager._is_realtime_stale.return_value = False
+    monkeypatch.setattr("pilot.core.bench.processes.BenchProcesses.apply", lambda self: calls.apply())
+
+    update.restart_other_processes()
+
+    # A process whose unit is not installed yet cannot restart.
+    names = [call[0] for call in calls.mock_calls]
+    assert names.index("apply") < names.index("manager.restart_processes")
+    calls.manager.restart_processes.assert_called_once_with([new])
 
 
 def test_a_busy_site_is_tried_again(update: OnlineUpdate, monkeypatch) -> None:
@@ -148,7 +325,7 @@ def test_a_step_that_prints_no_result_failed(update: OnlineUpdate, monkeypatch) 
 
     run.return_value.stdout = f"noise\n{json.dumps(DONE)}\n"
     assert OnlineUpdate.run_step(update, site, "expand") == DONE
-    assert run.call_args.kwargs["env"]["FRAPPE_RELEASE"] == update.release
+    assert run.call_args.kwargs["env"]["FRAPPE_RELEASE"] == update.record.release
 
 
 @pytest.mark.parametrize(

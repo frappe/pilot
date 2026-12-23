@@ -306,6 +306,7 @@ class Site:
         """Enable the app and apply its processes."""
         from pilot.core.site.apps import SiteApps
 
+        self.bench.ensure_no_online_update()
         apps = SiteApps(self)
         apps.enable_app(app)
         # The required apps come back with it.
@@ -316,6 +317,7 @@ class Site:
         """Disable the app and apply its processes."""
         from pilot.core.site.apps import SiteApps
 
+        self.bench.ensure_no_online_update()
         SiteApps(self).disable_app(app)
         if self.bench.processes.has_declarations([app.config.name]):
             self.bench.processes.apply()

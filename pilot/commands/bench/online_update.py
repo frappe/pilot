@@ -11,14 +11,18 @@ class OnlineUpdateCommand(Command):
     name: ClassVar[str] = "online-update"
     help: ClassVar[str] = "Update every app while the sites keep serving, or refuse and change nothing."
 
-    finish: Annotated[bool, Arg(help="Only finish an online update that stopped after the switch.")] = False
+    runs_during_online_update: ClassVar[bool] = True
+
+    recover: Annotated[
+        bool, Arg(help="Undo an interrupted online update, or complete it when it had begun to switch.")
+    ] = False
 
     def run(self) -> None:
-        """Update the bench, or finish an earlier update."""
+        """Update the bench, or recover an interrupted update."""
         from pilot.core.bench.online_update import OnlineUpdate
 
         update = OnlineUpdate(self.bench, on_progress=self.report)
-        if self.finish:
-            update.finish()
+        if self.recover:
+            update.recover()
         else:
             update.run()

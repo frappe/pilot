@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
+import signal
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from pilot.core.bench.online_update_record import (
+    FILE_NAME,
+    OnlineUpdateRecord,
+    UpdatePhase,
+    online_update_lock,
+)
 from pilot.exceptions import BenchError, CommandError
-from pilot.internal.atomic_file import exclusive_file_lock
 from pilot.internal.command import run_command
 from pilot.managers.standby import Standby
 
@@ -25,58 +32,94 @@ class OnlineUpdate:
     """Updates the bench's apps while its sites keep serving.
 
     A standby copy of the running release serves the sites while the bench changes. Before the switch a
-    failure puts the old revisions back. After it the sites stay on the new release, and `finish` can run
-    again."""
+    failure puts the old revisions back. After it the sites stay on the new release. `recover` does the same
+    for an update that a crash or a reboot cut short."""
 
     retries = 5
     retry_seconds = 5
+    # Every command the update starts inherits it, so `recover` can find those that outlived the update.
+    marker = "PILOT_ONLINE_UPDATE"
+    stop_seconds = 30
 
     def __init__(self, bench: "Bench", on_progress: Callable[[str], None] = print) -> None:
         self.bench = bench
         self.report = on_progress
         self.standby = Standby(bench)
-        self.release = secrets.token_hex(4)
-        self.has_built = False
-        self.revisions = {
-            app.config.name: (app.config.branch, app.installed_hash)
-            for app in bench.apps()
-            if not app.is_linked
-        }
+        self.record = OnlineUpdateRecord(bench.path / FILE_NAME, release=secrets.token_hex(4))
 
     def run(self) -> None:
         """Update every app, or raise with the old release still serving."""
-        with exclusive_file_lock(self.bench.path / "online-update", blocking=False):
+        with online_update_lock(self.bench.path):
             self.check_bench()
-            self.report("Copying the running release to a standby...")
-            self.standby.create()
+            self.start_record()
             try:
-                self.standby.take_over()
-                self.report("The standby serves the sites.")
-                self.update_code()
-                self.back_up_sites()
-                self.migrate_sites("expand")
+                self.prepare()
             except BaseException:
                 self.restore()
                 raise
-            self.report("Switching to the new release...")
-            self.standby.hand_back()
-            self.report("The new release serves the sites.")
-            self.standby.remove()
-            self.restart_other_processes()
-            self.finish()
+            self.complete()
+
+    def recover(self) -> None:
+        """Undo an interrupted update, or complete it when it had begun to switch."""
+        with online_update_lock(self.bench.path):
+            record = OnlineUpdateRecord.load(self.bench.path)
+            if record is None:
+                raise BenchError("There is no online update to recover.")
+            self.record = record
+            self.stop_leftover_commands()
+            os.environ[self.marker] = record.release
+            if record.phase in (UpdatePhase.COPYING, UpdatePhase.UPDATING):
+                self.restore(is_interrupted=True)
+            else:
+                self.complete()
 
     def check_bench(self) -> None:
         """Raise when this bench cannot run a standby."""
         production = self.bench.config.production
         if not production.enabled or production.process_manager != "systemd":
             raise BenchError("An online update needs a production bench that runs under systemd.")
-        if self.bench.migrations.current():
-            raise BenchError("Finish the current update or migration first.")
+        self.bench.ensure_no_online_update()
         if not self.has_release_cache:
             raise BenchError("The running Framework is too old. Update it once with a maintenance update.")
         if not self.standby.manager.is_running():
             raise BenchError("Start the bench first.")
         self.ensure_disk_space()
+
+    def start_record(self) -> None:
+        """Save what a recovery needs. From here on the bench accepts no other task."""
+        self.record.revisions = {
+            app.config.name: (app.config.branch, app.installed_hash)
+            for app in self.bench.apps()
+            if not app.is_linked
+        }
+        self.record.is_earlier_unfinished = OnlineUpdateRecord.load(self.bench.path) is not None
+        self.record.save()
+        os.environ[self.marker] = self.record.release
+
+    def prepare(self) -> None:
+        """Bring the bench to the new release while the standby serves."""
+        self.ensure_idle()
+        self.report("Copying the running release to a standby...")
+        self.standby.create()
+        self.standby.take_over()
+        self.report("The standby serves the sites.")
+        self.record.move_to(UpdatePhase.UPDATING)
+        self.update_code()
+        self.back_up_sites()
+        self.migrate_sites("expand")
+
+    def ensure_idle(self) -> None:
+        """Raise when a task or a migration may still change the bench. Checked after the record is saved,
+        so one that starts meanwhile sees the record."""
+        from pilot.internal.tasks.process import TASK_ID_ENV
+        from pilot.managers.task import TaskReader
+
+        if self.bench.migrations.current():
+            raise BenchError("Finish the current update or migration first.")
+        own_id = os.environ.get(TASK_ID_ENV)
+        for task in TaskReader(self.bench.path).list_tasks(limit=None, include_unlisted=True):
+            if task.status.is_active and task.task_id != own_id:
+                raise BenchError(f"Wait for the task {task.command} ({task.task_id}) to end first.")
 
     def ensure_disk_space(self) -> None:
         """Raise when the disk cannot hold the backups the update takes."""
@@ -100,8 +143,10 @@ class OnlineUpdate:
         """Move the apps to their new revisions. The plan runs before the build, which takes the longest."""
         self.bench._update_apps(None, self.report)
         self.bench._reinstall_apps(None, self.report)
+        self.bench.processes.get_app_definitions()  # raises for a declaration that cannot run
         self.migrate_sites("plan")
-        self.has_built = True
+        self.record.has_built = True
+        self.record.save()
         self.bench._rebuild_assets(None, self.report)
 
     def back_up_sites(self) -> None:
@@ -115,20 +160,20 @@ class OnlineUpdate:
     def release_env(self) -> dict[str, str]:
         """The environment for new code while the bench's old web process still runs. It gets a cache of its
         own for each attempt, as a second attempt may bring other code."""
-        return {**os.environ, "FRAPPE_RELEASE": self.release}
+        return {**os.environ, "FRAPPE_RELEASE": self.record.release}
 
     def migrate_sites(self, step: str) -> None:
         """Run one step on every site."""
         for site in self.bench.sites():
-            started = time.monotonic()
             self.migrate_site(site, step)
-            self.report(f"{site.config.name}: {step} took {time.monotonic() - started:.1f} s")
 
     def migrate_site(self, site: "Site", step: str) -> None:
         """Run one step on a site. A step that met a lock changed nothing it cannot repeat."""
+        started = time.monotonic()
         for _attempt in range(self.retries):
             result = self.run_step(site, step)
             if result["status"] == "done":
+                self.report(f"{site.config.name}: {step} took {time.monotonic() - started:.1f} s")
                 return
             reasons = "\n".join(f"  {reason}" for reason in result["reasons"])
             if result["status"] == "maintenance":
@@ -150,35 +195,115 @@ class OnlineUpdate:
         except (ValueError, IndexError) as error:
             raise CommandError(f"online-migrate {step} failed for {site.config.name}") from error
 
-    def restore(self) -> None:
+    def restore(self, is_interrupted: bool = False) -> None:
         """Put the old revisions back and serve from the bench again."""
         self.report("Going back to the running release...")
-        moved = [
-            app
-            for app in self.bench.apps()
-            if app.config.name in self.revisions and app.installed_hash != self.revisions[app.config.name][1]
-        ]
-        for app in moved:
-            app.return_to(*self.revisions[app.config.name])
-        if moved:
-            names = {app.config.name for app in moved}
-            self.bench._reinstall_apps(names, self.report)
-            if self.has_built:
-                self.bench._rebuild_assets(names, self.report)
-        if self.standby.upstream_server:
+        self.restore_code(is_interrupted)
+        if self.standby.has_taken_over:
             self.standby.hand_back()
         self.standby.remove()
+        self.record.close()
+        self.report("The sites run on the release they had.")
+
+    def restore_code(self, is_interrupted: bool) -> None:
+        """Put the apps, the environment and the assets back. A killed command can leave any app half
+        changed, so an interrupted update returns every app."""
+        if self.record.phase is UpdatePhase.COPYING:
+            return
+        revisions = self.record.revisions
+        apps = [app for app in self.bench.apps() if app.config.name in revisions]
+        if is_interrupted:
+            for app in apps:
+                app.clear_interrupted_checkout()
+        else:
+            apps = [app for app in apps if app.installed_hash != revisions[app.config.name][1]]
+        if not apps:
+            return
+        for app in apps:
+            app.return_to(*revisions[app.config.name])
+        names = {app.config.name for app in apps}
+        self.bench._reinstall_apps(names, self.report)
+        if self.record.has_built:
+            self.bench._rebuild_assets(names, self.report)
+
+    def stop_leftover_commands(self) -> None:
+        """Stop the commands an interrupted update left running, such as a git checkout or a migrate step."""
+        from pilot.internal.tasks.process_identity import ProcessInspector
+
+        inspector, entry = ProcessInspector(), f"{self.marker}={self.record.release}"
+        deadline = time.monotonic() + self.stop_seconds
+        while pids := inspector.get_pids_with_entry(entry):
+            is_late = time.monotonic() > deadline
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL if is_late else signal.SIGTERM)
+            time.sleep(0.5)
+
+    def complete(self) -> None:
+        """Serve the new release and run its last steps, or tell the operators which part failed."""
+        try:
+            self.record.move_to(UpdatePhase.SWITCHING)
+            self.switch()
+            self.run_last_steps()
+        except Exception as error:
+            self.notify_incomplete(error)
+            raise
+        self.record.close()
+        self.report("The online update is complete.")
+
+    def switch(self) -> None:
+        """Serve from the bench and remove the standby. An interrupted update may have done part of it."""
+        if self.standby.has_taken_over:
+            self.report("Switching to the new release...")
+            self.standby.hand_back()
+            self.report("The new release serves the sites.")
+        self.standby.remove()
+
+    def run_last_steps(self) -> None:
+        """Run what waited for the old release to stop. The bench is whole by now, so a failure here does
+        not hold it: the release that fixes the failure has to get in."""
+        try:
+            self.ensure_idle()  # an unfinished update let go of the bench
+            self.restart_other_processes()
+            self.finish()
+        except BaseException:
+            self.record.move_to(UpdatePhase.UNFINISHED)
+            raise
 
     def restart_other_processes(self) -> None:
-        """Restart realtime when its code changed, and the processes apps declare."""
+        """Restart realtime when its code changed, and the processes apps declare. A release can add or drop
+        some of those."""
         manager = self.standby.manager
         definitions = manager.process_definitions
         realtime = manager._is_realtime_stale(definitions)
         stale = [pd for pd in definitions if pd.app is not None or (realtime and pd.name == "socketio")]
+        self.bench.processes.apply()
         if stale:
             manager.restart_processes(stale)
         self.bench.processes.save_realtime_folders()
 
     def finish(self) -> None:
-        """Run what waited for the old release to stop. Safe to run again."""
-        self.migrate_sites("finish")
+        """Run the last step on every site, then raise for those where it failed. Safe to run again."""
+        failures = []
+        for site in self.bench.sites():
+            try:
+                self.migrate_site(site, "finish")
+            except BenchError as error:
+                failures.append(site.config.name)
+                self.report(f"{site.config.name}: finish failed.\n{error}")
+        if failures:
+            raise BenchError(f"The last step of the online update failed for {', '.join(failures)}.")
+
+    def notify_incomplete(self, error: Exception) -> None:
+        """Tell the operators, as an update can run with nobody watching."""
+        from pilot.core.notification.events import raise_event
+
+        command = f"pilot -b {self.bench.config.name} online-update --recover"
+        raise_event(
+            self.bench,
+            event="online_update_incomplete",
+            title="The online update is not complete",
+            category="Updates",
+            severity="Error",
+            message=f"{error}\nRun again: {command}",
+        )

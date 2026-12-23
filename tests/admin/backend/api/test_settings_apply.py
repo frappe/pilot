@@ -7,9 +7,11 @@ import pytest
 from quart import Quart
 
 from admin.backend.api.body import install_body_reader
+from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.v1.settings import settings_bp
 from admin.backend.api.v1.settings.config import ConfigPatcher
 from pilot.config import BenchConfig
+from pilot.core.bench.online_update_record import FILE_NAME, OnlineUpdateRecord
 
 
 def _client(bench_root: Path, configure=None):
@@ -26,6 +28,7 @@ def _client(bench_root: Path, configure=None):
     (bench_root / "bench.toml").write_text(config.dumps())
     app = Quart(__name__)
     install_body_reader(app)
+    install_api_error_handlers(app)
     app.config["BENCH_ROOT"] = bench_root
     app.register_blueprint(settings_bp, url_prefix="/api/v1/settings")
     return app.test_client()
@@ -310,4 +313,17 @@ def test_settings_reject_invalid_web_workers(tmp_path: Path, gunicorn: dict) -> 
     response, _ = _patch_gunicorn(client, gunicorn)
 
     assert response.status_code == 422
+    assert (bench_root / "bench.toml").read_text() == before
+
+
+def test_settings_stay_unchanged_during_an_online_update(tmp_path: Path) -> None:
+    bench_root = tmp_path / "bench"
+    client = _client(bench_root)
+    before = (bench_root / "bench.toml").read_text()
+    OnlineUpdateRecord(bench_root / FILE_NAME, release="r1").save()
+
+    response = client.patch("/api/v1/settings", json=_worker_update())
+
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "task_conflict"
     assert (bench_root / "bench.toml").read_text() == before

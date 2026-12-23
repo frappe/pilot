@@ -21,6 +21,7 @@ from admin.backend.api.v1.benches.support import (
 from admin.backend.providers.bench import BenchProvider
 from pilot.config import BenchConfig
 from pilot.core.bench import Bench
+from pilot.exceptions import OnlineUpdateActiveError
 from pilot.internal.atomic_file import exclusive_file_lock
 
 benches_bp = Blueprint("benches", __name__)
@@ -128,6 +129,8 @@ def _run_action_locked(target_dir: Path, toml_path: Path, name: str, action: str
     try:
         Bench(target_config, target_dir).run_production_action(action)
         return jsonify(bench_resource(target_dir))
+    except OnlineUpdateActiveError:
+        raise
     except Exception:
         return error_response(
             "bench_action_failed",

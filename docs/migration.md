@@ -238,6 +238,15 @@ All backups finish after the build and before `expand`, the first step that chan
 
 A failure before the switch needs no restore: `expand` only adds to the database. After the switch, prefer a fix. Restoring closes the site and drops everything written since the backup, then migrates the restored database to the code the bench runs.
 
+The update saves its progress in `online-update.json` in the bench folder (`pilot/core/bench/online_update_record.py`). While it holds the bench, Pilot refuses every task, migration, settings change and service action, and every command that is not read-only. The Admin API answers `409 task_conflict`. The update itself refuses to start while a task is queued or running.
+
+A crash or a reboot leaves the standby serving. systemd starts it again at boot, and a condition on the units it replaces keeps those from starting on half-updated code. In classic mode realtime can fail after a reboot until the recovery, because it checks sessions with the bench's own web process. Nothing recovers by itself: run `pilot -b NAME online-update --recover`. It first stops the commands that the interrupted update left running.
+
+- Before the switch it puts back the code, the environment and the assets of every app, then serves from the bench.
+- From the switch on it completes the update.
+
+When the last step fails on a site, the other sites still get theirs, and Pilot raises an `online_update_incomplete` event. The new release serves and the bench is free again. Try `--recover` first. When the release itself has to be fixed, any later update also runs the missing step, but its patches copy a moved setting again, over an edit made since the switch.
+
 ## What Happens on Failure
 
 ### Backup failure

@@ -42,12 +42,20 @@ class Command:
     group: ClassVar[str | None] = None
     bench_mode: ClassVar[BenchMode] = BenchMode.AUTO
     supports_all_benches: ClassVar[bool] = False
+    # Turn on only for commands that change nothing an online update works on.
+    runs_during_online_update: ClassVar[bool] = False
 
     bench: Bench | None = None
 
     def run(self) -> None:
         """Run the command."""
         raise NotImplementedError
+
+    def execute(self) -> None:
+        """Run the command, unless an online update holds the bench."""
+        if self.bench and not self.runs_during_online_update:
+            self.bench.ensure_no_online_update()
+        self.run()
 
     def report(self, message: str) -> None:
         """Print a progress message."""

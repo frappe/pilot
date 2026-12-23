@@ -418,6 +418,12 @@ class Bench:
 
         return BenchConfigFiles(self).update_public_common_site_config(patch)
 
+    def ensure_no_online_update(self) -> None:
+        """Raise when an online update holds the bench."""
+        from pilot.core.bench.online_update_record import ensure_no_online_update
+
+        ensure_no_online_update(self)
+
     def restart(self):
         """Restart bench in case we are running in production"""
         self.restart_processes()
@@ -448,6 +454,7 @@ class Bench:
         """Run a production process action, such as start or stop."""
         from pilot.core.bench.runtime import BenchRuntime
 
+        self.ensure_no_online_update()
         BenchRuntime(self).run_production_action(action)
 
     def rebuild_runtime_config(self) -> None:

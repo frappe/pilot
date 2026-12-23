@@ -11,6 +11,7 @@ class StartTaskWorkerCommand(Command):
     name: ClassVar[str] = "start"
     help: ClassVar[str] = "Allow the Admin task worker to run queued tasks."
     group: ClassVar[str] = "tasks"
+    runs_during_online_update: ClassVar[bool] = True
 
     def run(self) -> None:
         """Ask the task worker to start."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -114,3 +115,55 @@ def test_a_leftover_standby_is_not_overwritten(bench: Bench) -> None:
 
     with pytest.raises(BenchError, match="did not finish"):
         Standby(bench).create()
+
+
+def test_a_reboot_does_not_start_the_units_the_standby_replaces(bench: Bench, monkeypatch) -> None:
+    monkeypatch.setattr("pilot.managers.standby.wait_until_serving", lambda *args: None)
+    monkeypatch.setattr(Standby, "switch_nginx", lambda self: None)
+    monkeypatch.setattr(Bench, "clear_cache", lambda self: None)
+    standby = Standby(bench)
+    standby.create()
+    standby.take_over()
+
+    drop_ins = list(standby.manager.user_unit_dir.glob("*.d/online-update.conf"))
+    assert {path.parent.name.removesuffix(".d") for path in drop_ins} == set(standby.main_worker_units)
+    assert drop_ins[0].read_text() == f"[Unit]\nConditionPathExists=!{standby.hold_file}\n"
+    assert standby.hold_file.exists()
+
+    standby.hand_back()
+    assert not standby.hold_file.exists()
+
+    standby.remove()
+    assert not list(standby.manager.user_unit_dir.iterdir())
+
+
+def test_a_hand_back_that_was_cut_short_runs_again(bench: Bench, monkeypatch) -> None:
+    """nginx may still point at the standby, so it must not go before the bench serves."""
+    monkeypatch.setattr("pilot.managers.standby.wait_until_serving", lambda *args: None)
+    monkeypatch.setattr(Bench, "clear_cache", lambda self: None)
+    reload = MagicMock(side_effect=[None, KeyboardInterrupt, None])
+    monkeypatch.setattr(Standby, "switch_nginx", lambda self: reload())
+    standby = Standby(bench)
+    standby.create()
+    assert not standby.has_taken_over
+    standby.take_over()
+
+    with pytest.raises(KeyboardInterrupt):
+        standby.hand_back()
+
+    assert standby.has_taken_over
+    assert not standby.upstream_server
+    standby.hand_back()
+
+
+def test_a_half_made_standby_can_go(bench: Bench, monkeypatch) -> None:
+    calls: list[tuple] = []
+    monkeypatch.setattr(Standby, "systemctl", lambda self, *args, timeout=None: calls.append(args))
+    standby = Standby(bench)
+    standby.path.mkdir()
+
+    standby.remove()
+    standby.remove()
+
+    assert calls == [("daemon-reload",)]
+    assert not standby.path.exists()

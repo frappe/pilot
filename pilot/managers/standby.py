@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pilot.core.bench import Bench
     from pilot.managers.processes.definitions import ProcessDefinition
 
+DROP_IN = "online-update.conf"
 UNCOPIED = shutil.ignore_patterns(".git", "node_modules")
 # nginx closes a kept-alive upstream connection only when its old workers exit.
 DRAIN_SECONDS = 5
@@ -47,6 +48,8 @@ class Standby:
         self.path = bench.path / "standby"
         self.units_path = self.path / "units"
         self.address_file = self.path / "address"
+        # While it exists, the units the standby replaces do not start, not even after a reboot.
+        self.hold_file = self.path / "holds-bench"
         self.manager = SystemdProcessManager(bench)
 
     @property
@@ -55,6 +58,12 @@ class Standby:
         with contextlib.suppress(FileNotFoundError):
             return self.address_file.read_text().strip()
         return ""
+
+    @property
+    def has_taken_over(self) -> bool:
+        """Whether the bench has to serve again before the standby can go. The address file stays, empty,
+        while the bench takes over, so a hand-back that was cut short runs again."""
+        return self.address_file.exists()
 
     @property
     def realtime_port(self) -> int:
@@ -177,9 +186,15 @@ class Standby:
         return self.manager._unit_name("standby-web")
 
     @property
+    def units(self) -> list[str]:
+        """The installed standby units. A crash can leave only some of them."""
+        links = (self.manager.user_unit_dir / unit.name for unit in self.units_path.glob("*.service"))
+        return sorted(link.name for link in links if link.is_symlink())
+
+    @property
     def worker_units(self) -> list[str]:
         """The standby worker units."""
-        return sorted(unit.name for unit in self.units_path.iterdir() if unit.name != self.web_unit)
+        return [unit for unit in self.units if unit != self.web_unit]
 
     @property
     def main_web_units(self) -> list[str]:
@@ -198,6 +213,11 @@ class Standby:
             if definition.name != "web"
         ]
 
+    @property
+    def replaced_units(self) -> list[str]:
+        """The bench's own units that stop while the standby serves."""
+        return self.main_web_units if self.bench.is_lite_mode else self.main_worker_units
+
     def systemctl(self, *args: str, timeout: int | None = None) -> None:
         """Run a systemctl command on the user's units."""
         run_command(self.manager._systemctl(*args), env=self.manager._systemctl_env(), timeout=timeout)
@@ -208,20 +228,40 @@ class Standby:
         wait_until_serving(self.bench, self.port)
         self.address_file.write_text(f"127.0.0.1:{self.port}\n")
         self.switch_nginx()
-        self.systemctl("stop", *(self.main_web_units if self.bench.is_lite_mode else self.main_worker_units))
+        self.hold_bench()
+        self.systemctl("stop", *self.replaced_units)
+
+    def hold_bench(self) -> None:
+        """Keep the replaced units from starting. A reboot would run them on half-updated code."""
+        for unit in self.replaced_units:
+            drop_in = self.manager.user_unit_dir / f"{unit}.d" / DROP_IN
+            drop_in.parent.mkdir(exist_ok=True)
+            drop_in.write_text(f"[Unit]\nConditionPathExists=!{self.hold_file}\n")
+        self.hold_file.touch()
+        self.systemctl("daemon-reload")
+
+    def remove_drop_ins(self) -> None:
+        """Remove what `hold_bench` wrote. The glob also matches a bench named `<bench>-...`."""
+        for drop_in in self.manager.user_unit_dir.glob(f"{self.bench.config.name}-*.d/{DROP_IN}"):
+            if str(self.hold_file) in drop_in.read_text():
+                drop_in.unlink()
+                with contextlib.suppress(OSError):
+                    drop_in.parent.rmdir()  # not empty when an operator has drop-ins of their own
 
     def hand_back(self) -> None:
-        """Serve requests and run jobs from the bench again. The standby finishes what it started."""
+        """Serve requests and run jobs from the bench again. The standby finishes what it started,
+        and `remove` stops its web process. Safe to run again."""
+        self.hold_file.unlink(missing_ok=True)
         # The old web process may still write what it read from old code; clear the cache once it is gone.
         # Its socket stays open, so a session check from realtime waits instead of failing.
         self.systemctl("stop", self.manager._unit_name("web"))
         self.bench.clear_cache()
         self.systemctl("start", *self.main_web_units, *self.main_worker_units)
-        self.systemctl("stop", *self.worker_units)
+        if self.worker_units:
+            self.systemctl("stop", *self.worker_units)
         wait_until_serving(self.bench, self.bench.config.http_port)
-        self.address_file.unlink()
+        self.address_file.write_text("")
         self.switch_nginx()
-        self.systemctl("stop", self.web_unit)
 
     def switch_nginx(self) -> None:
         """Point nginx at `upstream_server`. A reload lets requests in progress finish."""
@@ -231,12 +271,15 @@ class Standby:
         time.sleep(DRAIN_SECONDS)
 
     def remove(self) -> None:
-        """Stop and delete the standby."""
-        units = [self.web_unit, *self.worker_units]
-        self.systemctl("stop", *units)
-        self.systemctl("disable", *units)
+        """Stop and delete the standby, also one that a crash left half made or half removed."""
+        if not self.path.exists():
+            return
+        if units := self.units:
+            self.systemctl("stop", *units)
+            self.systemctl("disable", *units)
         for unit in units:
             (self.manager.user_unit_dir / unit).unlink(missing_ok=True)
+        self.remove_drop_ins()
         self.systemctl("daemon-reload")
         shutil.rmtree(self.path)
 

@@ -11,6 +11,7 @@ class StopTaskWorkerCommand(Command):
     name: ClassVar[str] = "stop"
     help: ClassVar[str] = "Drain the Admin task worker and leave queued tasks waiting."
     group: ClassVar[str] = "tasks"
+    runs_during_online_update: ClassVar[bool] = True
 
     def run(self) -> None:
         """Ask the task worker to stop."""

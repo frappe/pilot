@@ -72,6 +72,20 @@ def test_checkout_keeps_the_dirty_work_in_the_stash(tmp_path: Path) -> None:
     assert "stash@{0}" in GitRepo(path)._run("stash", "list").stdout
 
 
+def test_a_killed_checkout_leaves_nothing_behind(tmp_path: Path) -> None:
+    """git writes the files before it moves HEAD, so the clone still names the old revision."""
+    path, second = _repo_with_two_commits(tmp_path / "app")
+    (path / "file").write_text("third")
+    (path / "added").write_text("third")
+    (path / ".git" / "index.lock").touch()
+
+    _repository(path).clear_interrupted_checkout()
+    _repository(path).checkout_pinned_commit(second)
+
+    assert (path / "file").read_text() == "second"
+    assert not (path / "added").exists()
+
+
 def test_checkout_of_a_clean_repo_stashes_nothing(tmp_path: Path) -> None:
     path, _ = _repo_with_two_commits(tmp_path / "app")
     first = GitRepo(path)._run("rev-parse", "HEAD~1").stdout.strip()

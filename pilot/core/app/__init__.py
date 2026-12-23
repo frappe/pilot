@@ -403,6 +403,11 @@ class App:
         self.ensure_not_linked()
         self._repository.checkout_pinned_commit(sha)
 
+    def clear_interrupted_checkout(self) -> None:
+        """Remove what a killed git command left in the clone. No git command may run in it."""
+        self.ensure_not_linked()
+        self._repository.clear_interrupted_checkout()
+
     def return_to(self, branch: str, sha: str) -> None:
         """Go back to `sha` with `branch` tracked again, as before a branch switch. A commit
         hash or empty `branch` leaves the checkout detached, as it was."""

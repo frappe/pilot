@@ -430,6 +430,7 @@ def test_a_site_alert_reaches_central_about_the_site(tmp_path: Path) -> None:
         ({"event": "backups_failing"}, "backup_failure"),
         ({"event": "certificate_expiry"}, "certificate_expiry"),
         ({"event": "certificate_failed"}, "certificate_failed"),
+        ({"event": "online_update_incomplete"}, "migration_failure"),
         ({"event": "task_failed", "category": "Updates"}, "migration_failure"),
         ({"event": "task_failed", "category": "Sites"}, None),
         ({"event": "update_completed", "category": "Updates"}, None),

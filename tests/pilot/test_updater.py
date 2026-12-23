@@ -8,7 +8,8 @@ from unittest.mock import patch
 import pytest
 
 from pilot import updater
-from pilot.exceptions import BenchError
+from pilot.core.bench.online_update_record import online_update_lock
+from pilot.exceptions import BenchError, OnlineUpdateActiveError
 
 FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -94,6 +95,21 @@ def test_perform_upgrade_routes_to_release_when_not_dev() -> None:
 
     release.assert_called_once()
     dev.assert_not_called()
+
+
+def test_perform_upgrade_waits_for_an_online_update(tmp_path: Path) -> None:
+    """The update still loads modules from the folder that an upgrade replaces."""
+    with (
+        patch("pilot.core.server.Server.bench_paths", [tmp_path]),
+        patch.object(updater, "_upgrade_dev") as dev,
+        patch.object(updater, "_upgrade_release") as release,
+        online_update_lock(tmp_path),
+        pytest.raises(OnlineUpdateActiveError),
+    ):
+        updater.perform_upgrade()
+
+    dev.assert_not_called()
+    release.assert_not_called()
 
 
 def test_perform_upgrade_runs_patches_around_the_upgrade() -> None:

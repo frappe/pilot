@@ -355,6 +355,7 @@ def update_settings():
     """Save the settings and apply what changed."""
     bench_root = ApiRequest.get_bench_root()
     data = ApiRequest.get_json_body()
+    ApiRequest.get_bench().ensure_no_online_update()
 
     try:
         update = _save_settings_update(bench_root, data)

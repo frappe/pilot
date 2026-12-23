@@ -11,6 +11,7 @@ class TaskWorkerStatusCommand(Command):
     name: ClassVar[str] = "status"
     help: ClassVar[str] = "Show the Admin task worker state."
     group: ClassVar[str] = "tasks"
+    runs_during_online_update: ClassVar[bool] = True
 
     def run(self) -> None:
         """Print the task worker status."""

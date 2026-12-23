@@ -20,6 +20,7 @@ class IssueSiteTokenCommand(Command):
     name: ClassVar[str] = "issue-site-token"
     group: ClassVar[str] = "admin"
     help: ClassVar[str] = "Issue a scoped JWT for site-to-bench API calls."
+    runs_during_online_update: ClassVar[bool] = True
 
     site: Annotated[str, Arg(help="Site name to scope the token to.")]
     ttl: Annotated[int, Arg(help="Token TTL in seconds (default: 86400).")] = field(

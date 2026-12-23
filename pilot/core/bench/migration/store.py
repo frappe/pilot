@@ -171,6 +171,7 @@ class MigrationStore:
         sites: list[str],
     ) -> MigrationOperation:
         """Create and save a new operation; raise when another one is unresolved."""
+        self.bench.ensure_no_online_update()
         current = self.current()
         if current is not None:
             raise MigrationConflictError(

@@ -119,6 +119,7 @@ class Task:
         **args,
     ) -> str:
         """Queue the task and return its ID. `resource_key` replaces the task's own `resource_keys`."""
+        bench.ensure_no_online_update()
         task = cls.get_queued_task(bench, args)
         task_id = bench.tasks.run_task(
             cls,
