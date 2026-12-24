@@ -68,6 +68,8 @@ class PythonAssetBuilder:
     def __init__(self, manager: "PythonEnvManager") -> None:
         self.manager = manager
         self.bench = manager.bench
+        # A build that goes back replaces a release whose own build saved the files that pages still name.
+        self.is_going_back = False
 
     def run_compiler(self, argv: list[str], **kwargs) -> None:
         """Run a compiler capped at a share of host memory, so a runaway build
@@ -251,7 +253,8 @@ class PythonAssetBuilder:
     def keeping_previous_bundles(
         self, app: "App", *, islands_only: bool = False
     ) -> Iterator[None]:
-        """Keep one outgoing generation available to nginx, including while live files are replaced."""
+        """Keep one outgoing generation available to nginx, including while live files are replaced.
+        Going back keeps the one before it too."""
         if self.bench.config.production.enabled is not True:
             yield
             return
@@ -274,6 +277,8 @@ class PythonAssetBuilder:
                     for path in directory.rglob("*")
                     if self.spa_chunk_re.search(path.name) and path.is_file()
                 )
+        if self.is_going_back:
+            outgoing.update(path.relative_to(app_snapshot) for path in snapshot.rglob("*") if path.is_file())
         # A failed build can leave a live file truncated at the same hashed URL.
         # Keep the protected bytes until a successful retry publishes its output.
         outgoing.update(scope / path.relative_to(building) for path in building.rglob("*") if path.is_file())

@@ -417,6 +417,36 @@ def test_declared_spa_chunks_survive_one_rebuild(tmp_path: Path) -> None:
         assert not snapshot.exists()
 
 
+def test_going_back_keeps_the_chunks_of_both_releases(tmp_path: Path) -> None:
+    """The standby still serves pages of the old release, and a rebuild can give its chunks other names."""
+    builder = make_builder()
+    builder.bench.sites_path = tmp_path / "sites"
+    builder.bench.config.production.enabled = True
+    app = make_app(tmp_path / "apps/gameplan")
+    chunks = app.path / "gameplan/public/frontend/assets"
+    chunks.mkdir(parents=True)
+    (app.path / "pyproject.toml").write_text(
+        '[tool.bench.assets]\nbuild_dir = "./ui"\nout_dir = "../gameplan/public/frontend"\n'
+    )
+    old, new, rebuilt = (chunks / f"index-{letter * 8}.js" for letter in "ABC")
+    old.write_text("old")
+    with builder.keeping_previous_bundles(app):
+        old.unlink()
+        new.write_text("new")
+
+    builder.is_going_back = True
+    snapshot = tmp_path / ".previous-bundles/assets/gameplan/frontend/assets"
+    with builder.keeping_previous_bundles(app):
+        new.unlink()
+        rebuilt.write_text("old")
+        assert {path.name for path in snapshot.iterdir()} == {old.name, new.name}
+    assert {path.name for path in snapshot.iterdir()} == {old.name, new.name}
+
+    builder.is_going_back = False
+    with builder.keeping_previous_bundles(app):
+        assert {path.name for path in snapshot.iterdir()} == {rebuilt.name}
+
+
 @pytest.mark.parametrize("route", ["source", "prebuilt", "whole-bench"])
 def test_island_builds_keep_the_previous_entry_chunks_and_media(tmp_path: Path, route: str) -> None:
     builder = make_builder()

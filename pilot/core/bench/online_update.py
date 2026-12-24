@@ -255,7 +255,7 @@ class OnlineUpdate:
         names = {app.config.name for app in apps}
         self.bench._reinstall_apps(names, self.report)
         if self.record.has_built:
-            self.bench._rebuild_assets(names, self.report)
+            self.bench._rebuild_assets(names, self.report, is_going_back=True)
 
     def stop_leftover_commands(self) -> None:
         """Stop the commands an interrupted update left running, such as a git checkout or a migrate step."""

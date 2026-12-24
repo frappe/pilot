@@ -52,7 +52,7 @@ def update(tmp_path: Path, steps: list[str], monkeypatch) -> OnlineUpdate:
     monkeypatch.setattr(Bench, "sites", lambda self: sites)
     monkeypatch.setattr("pilot.core.bench.processes.BenchProcesses.get_app_definitions", lambda self: [])
     for name in ("update_apps", "reinstall_apps", "rebuild_assets"):
-        monkeypatch.setattr(Bench, f"_{name}", lambda self, *args, name=name: steps.append(name))
+        monkeypatch.setattr(Bench, f"_{name}", lambda self, *args, name=name, **kwargs: steps.append(name))
 
     update = OnlineUpdate(make_bench(tmp_path), on_progress=lambda message: None)
     update.retry_seconds = 0
@@ -253,7 +253,7 @@ def _crash(update: OnlineUpdate, steps: list[str], monkeypatch, step: str) -> di
                 "side_effect",
                 lambda name=name, **kwargs: recorder.append(name),
             )
-        patched.setattr(Bench, "_rebuild_assets", lambda self, *args: recorder.append("rebuild_assets"))
+        patched.setattr(Bench, "_rebuild_assets", lambda self, *args, **kwargs: recorder.append("rebuild_assets"))
         patched.setattr(update, "run_step", lambda site, name: recorder.append(name) or DONE)
         update.run()
     update.record.path.write_text(seen["record"])

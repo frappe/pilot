@@ -871,8 +871,9 @@ class Bench:
         apps_filter: set | None,
         on_progress: Callable[[str], None],
         on_app: Callable[[str, str], None] = lambda name, status: None,
+        is_going_back: bool = False,
     ) -> None:
-        """Rebuild the assets of the apps."""
+        """Rebuild the assets of the apps. `is_going_back` when it undoes an earlier build."""
         from pilot.core.bench.update import BenchUpdater
 
-        BenchUpdater(self).rebuild_assets(apps_filter, on_progress, on_app)
+        BenchUpdater(self).rebuild_assets(apps_filter, on_progress, on_app, is_going_back)

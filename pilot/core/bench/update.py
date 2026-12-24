@@ -94,13 +94,18 @@ class BenchUpdater:
                 raise MigrateError(f"Failed to install app {app.config.name}: {error}") from error
 
     def rebuild_assets(
-        self, apps_filter: set | None, on_progress: Callable[[str], None], on_app: OnApp = _no_app
+        self,
+        apps_filter: set | None,
+        on_progress: Callable[[str], None],
+        on_app: OnApp = _no_app,
+        is_going_back: bool = False,
     ) -> None:
-        """Rebuild the assets of the apps."""
+        """Rebuild the assets of the apps. `is_going_back` when it undoes an earlier build."""
         from pilot.managers.environment import PythonEnvManager
         from pilot.managers.python_assets import PythonAssetBuilder
 
         builder = PythonAssetBuilder(PythonEnvManager(self.bench))
+        builder.is_going_back = is_going_back
         apps = [app for app in self.bench.apps() if apps_filter is None or app.config.name in apps_filter]
         if not apps:
             return
