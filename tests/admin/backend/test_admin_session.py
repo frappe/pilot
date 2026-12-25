@@ -4,6 +4,7 @@ import secrets
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import jwt as pyjwt
 import pytest
@@ -929,8 +930,11 @@ def _enroll_device(client, name: str = "phone") -> dict:
     assert response.status_code == 200
     enrollment = response.get_json()
     # Confirm with the previous step so the current code stays unspent for the test body.
-    code = pyotp.TOTP(enrollment["secret"]).at(int(time.time()) - 30)
-    confirmed = client.post(f"/api/v1/auth/two-factor/{enrollment['name']}", json={"otp": code})
+    now = int(time.time())
+    code = pyotp.TOTP(enrollment["secret"]).at(now - 30)
+    # Hold the clock, or a new step starting before the check makes the code too old.
+    with patch("admin.backend.internal.two_factor_authentication.time", SimpleNamespace(time=lambda: now)):
+        confirmed = client.post(f"/api/v1/auth/two-factor/{enrollment['name']}", json={"otp": code})
     assert confirmed.status_code == 200
     enrollment["confirmation"] = confirmed.get_json()
     return enrollment
