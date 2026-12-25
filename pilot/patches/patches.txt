@@ -30,3 +30,4 @@ run_admin_as_pilot_daemon
 size_postgres_memory
 resize_mariadb_for_memory_share
 allow_query_in_waf
+rotate_jwt_secrets_again
