@@ -94,9 +94,9 @@ class ModSecurityRenderer:
             f'SecAction "id:1001,phase:1,pass,nolog,'
             f'setvar:tx.inbound_anomaly_score_threshold={waf.inbound_threshold}"',
             # CRS allows GET HEAD POST OPTIONS by default; Frappe's REST API and the
-            # admin also use PUT, PATCH and DELETE.
+            # admin also use PUT, PATCH and DELETE, and the Frappe 16 desk reads with QUERY.
             "SecAction \"id:1002,phase:1,pass,nolog,"
-            "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'\"",
+            "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE QUERY'\"",
         ]
         for index, path in enumerate(waf.exempt_paths):
             lines.append(
