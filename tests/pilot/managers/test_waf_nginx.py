@@ -227,4 +227,4 @@ def test_a_module_loaded_from_fedora_module_dir_is_not_loaded_again(tmp_path: Pa
 def test_frappe_rest_methods_pass_the_crs_method_policy() -> None:
     overrides = ModSecurityRenderer.render_overrides(WafConfig(enabled=True))
 
-    assert "tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE" in overrides
+    assert "tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE QUERY" in overrides
