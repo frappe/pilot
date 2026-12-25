@@ -37,15 +37,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      # The build runs npm install scripts, so keep the write token off the disk.
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
           path: app
+          persist-credentials: false
 
       - uses: actions/checkout@v4
         with:
           repository: frappe/pilot
           path: pilot
+          persist-credentials: false
           # The script installs JS dependencies with Pilot's Python package.
           sparse-checkout: |
             scripts
