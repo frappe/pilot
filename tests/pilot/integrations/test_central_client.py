@@ -320,6 +320,7 @@ def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
         "central.api.email_oauth.get_active_providers",
         "central.api.email_oauth.start",
         "central.api.email_oauth.relay_token",
+        "central.api.email_oauth.relay_revoke",
     ],
 )
 def test_proxy_forwards_the_mailbox_connect_calls(tmp_path: Path, method: str) -> None:
