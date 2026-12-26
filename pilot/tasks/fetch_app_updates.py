@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from pilot.core.app.revisions import RevisionPin
+from pilot.exceptions import CommandError
 from pilot.tasks import Task, step
 
 
@@ -27,7 +28,12 @@ class FetchAppUpdatesTask(Task):
         """The pending update for an app as {current, target} labels and whether it needs a
         migrate, or None if up to date."""
         app = self.bench.app(name)
-        pin = app.update_target()
+        try:
+            pin = app.update_target()
+        except CommandError as error:
+            # One unreachable remote should not hide the other apps' updates.
+            print(f"Skipped {name}: {error}", flush=True)
+            return None
         if pin is None or app.is_on_revision(pin):
             return None
         return {**self._update_labels(app, pin), "has_migrate_changes": app.has_migrate_changes(pin)}

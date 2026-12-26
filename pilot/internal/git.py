@@ -6,6 +6,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from pilot.exceptions import CommandError
+
 
 def git_env(config: dict[str, str] | None = None, base: dict | None = None) -> dict:
     """Environment that carries git config for one invocation. Credentials belong here,
@@ -130,10 +132,14 @@ class GitRepo:
         return self._text("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")
 
     def remote_branch_sha(self, branch: str, timeout: float = 15) -> str:
-        """SHA of origin's branch tip, queried live over the network."""
+        """SHA of origin's branch tip, queried live over the network, or "" when origin has no such
+        branch. Raise when origin cannot be read, so a failed lookup is not mistaken for no update."""
         if not branch:
             return ""
         result = self._run("ls-remote", "origin", f"refs/heads/{branch}", timeout=timeout)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or "git ls-remote failed or timed out"
+            raise CommandError(f"Could not read branch {branch} from origin: {detail}", result.returncode)
         for line in result.stdout.splitlines():
             sha = line.split("\t", 1)[0].strip()
             if sha:
