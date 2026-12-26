@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -107,11 +108,33 @@ def _site_with_pilot_token(session: Session, site: str = "a.com") -> str:
     return token
 
 
-def test_issue_pilot_token_lives_for_one_year(tmp_path: Path) -> None:
-    session = Session(_bench(tmp_path))
-    claims = session.verify_token(_site_with_pilot_token(session))
+def _at(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Move the clock that Pilot and PyJWT read."""
+    import datetime as real_datetime
 
-    assert claims["exp"] - claims["iat"] == 365 * 24 * 3600
+    now = time.time() + seconds
+    monkeypatch.setattr("admin.backend.internal.session.time", SimpleNamespace(time=lambda: now))
+
+    class Clock(real_datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.datetime.fromtimestamp(now, tz)
+
+    monkeypatch.setattr("jwt.api_jwt.datetime", Clock)
+
+
+def test_an_expired_pilot_token_works_only_for_a_direct_call(tmp_path: Path, monkeypatch) -> None:
+    """A host that slept for hours wakes with an expired token, before the renewal runs."""
+    session = Session(_bench(tmp_path))
+    token = _site_with_pilot_token(session)
+    session_token = session.issue_site_token("a.com")
+    assert session.verify_token(token)
+
+    _at(monkeypatch, 25 * 3600)
+
+    assert session.verify_token(token) is None
+    assert session.verify_token(token, is_direct=True)["site"] == "a.com"
+    assert session.verify_token(session_token, is_direct=True) is None
 
 
 def test_pilot_token_is_accepted_only_while_it_is_the_sites_token(tmp_path: Path) -> None:

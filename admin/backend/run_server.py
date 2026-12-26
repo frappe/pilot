@@ -63,9 +63,11 @@ def main() -> None:
         _start_vite_watch()
 
     if not args.dev or os.environ.get("WERKZEUG_RUN_MAIN"):
+        from pilot.core.bench.pilot_tokens import PilotTokenRenewal
         from pilot.managers.task import TaskWorkerControl
 
         TaskWorkerControl(bench_root).start_background_worker()
+        PilotTokenRenewal(bench_root).start(threading.Event())
 
     # "::" makes Werkzeug bind a dual-stack socket, so the admin is reachable
     # over both IPv4 and IPv6 in dev (where there is no nginx in front).
