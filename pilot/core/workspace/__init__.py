@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
     from pilot.config import BenchConfig
     from pilot.core.bench import Bench
     from pilot.core.site import Site
+    from pilot.core.workspace.background import BackgroundRunner
 
 ADMIN_PASSWORD = "admin"
 DEFAULT_DB_TYPE = "sqlite"
@@ -179,6 +181,7 @@ class Workspace:
         else:
             self.create_site(on_progress)
         self.configure_site()
+        self.bench.pids_path.mkdir(exist_ok=True)
         return self.site
 
     def initialize_bench(self, on_progress: Callable[[str], None]) -> None:
@@ -275,11 +278,11 @@ class Workspace:
         )
 
     def configure_site(self) -> None:
-        """Turn on developer mode, and make this the site that Frappe commands
+        """Turn on developer mode and tests, and make this the site that Frappe commands
         without --site use."""
         from pilot.config.common_site_config import update_common_site_config
 
-        self.site.config_file.set_values({"developer_mode": 1})
+        self.site.config_file.set_values({"developer_mode": 1, "allow_tests": True})
         with update_common_site_config(self.bench.sites_path) as config:
             config["default_site"] = self.site.config.name
 
@@ -300,23 +303,83 @@ class Workspace:
             site.migrate()
         PythonEnvManager(self.bench).build_assets_for_app(app)
 
-    def start(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
-        """Run the bench in the foreground until interrupted, as `pilot start` does."""
+    def start(self, on_progress: Callable[[str], None] = lambda message: None, watch: bool = True) -> None:
+        """Run the bench in the foreground until interrupted, as `pilot start` does. Without
+        `watch`, this run leaves out the asset watcher."""
         bench = self.bench
-        if not bench.is_initialized or not self.site.exists:
-            raise BenchError(f"Bench '{bench.config.name}' is not set up yet. Run: pilot dev setup")
+        self.ensure_ready()
         if self.is_running:
             raise BenchError(f"Bench '{bench.config.name}' is already running.")
+        bench.config.watch_apps_js = bench.config.watch_apps_js and watch
         on_progress(f"\n  Site   {self.site_url}")
         on_progress(f"  Login  Administrator / {ADMIN_PASSWORD}\n")
-        bench.start(on_progress)
+        bench.start(on_progress, replace=False)
+
+    def ensure_ready(self) -> None:
+        """Raise when setup has not finished."""
+        if not self.bench.is_initialized or not self.site.exists:
+            raise BenchError(f"Bench '{self.bench.config.name}' is not set up yet. Run: pilot dev setup")
+
+    @property
+    def background(self) -> "BackgroundRunner":
+        """Starts and stops the bench without a terminal."""
+        from pilot.core.workspace.background import BackgroundRunner
+
+        return BackgroundRunner(self)
+
+    @property
+    def environment(self) -> dict[str, str]:
+        """This process's environment, with the bench's executables first on PATH and the
+        variables that lead Frappe and frappe-ui to the bench."""
+        bench = self.bench
+        return {
+            **os.environ,
+            "PATH": os.pathsep.join([str(bench.env_path / "bin"), os.environ.get("PATH", "")]),
+            "VIRTUAL_ENV": str(bench.env_path),
+            "FRAPPE_BENCH_PATH": str(bench.path),
+            "FRAPPE_BENCH_ROOT": str(bench.path),
+            "FRAPPE_WEB_SERVER_PORT": str(bench.config.http_port),
+        }
+
+    @property
+    def details(self) -> dict:
+        """What a script needs to use the bench. Holds no credentials."""
+        bench = self.bench
+        background = self.background
+        return {
+            "app": self.app_name,
+            "root": str(self.root),
+            "bench": bench.config.name,
+            "bench_path": str(bench.path),
+            "frappe_branch": bench.config.framework_app.branch,
+            "database": bench.config.db_type,
+            "site": self.site.config.name,
+            "site_url": self.site_url,
+            "site_config": str(self.site.path / "site_config.json"),
+            "python": str(bench.python),
+            "log_file": str(background.log_file),
+            "ports": {
+                "web": bench.config.http_port,
+                "realtime": bench.realtime_port,
+                "redis_cache": bench.config.redis.cache_port,
+                "redis_queue": bench.config.redis.queue_port,
+            },
+            "is_running": self.is_running,
+            "is_healthy": self.is_running and background.is_healthy,
+        }
 
     def drop(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Delete the bench and its site. The repository is left untouched."""
         if self.is_running:
-            raise BenchError(f"Bench '{self.bench.config.name}' is running. Stop 'pilot dev start' first.")
-        if self.site.exists:
-            self.site.drop(on_progress, no_backup=True)
-        self.bench.drop(on_progress)
+            raise BenchError(f"Bench '{self.bench.config.name}' is running. Run: pilot dev stop")
+        manager = self.background.process_manager
+        # A setup that failed removes this directory, which the start lock is on.
+        self.bench.pids_path.mkdir(exist_ok=True)
+        # Held to the end, so that no start can use the bench while it is deleted.
+        with self.background.claim_start(timeout=1), manager.claim(timeout=1):
+            manager.clear_leftovers()
+            if self.site.exists:
+                self.site.drop(on_progress, no_backup=True)
+            self.bench.drop(on_progress)
         if self.bench_record:
             self.bench_record.unlink(missing_ok=True)

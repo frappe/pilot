@@ -824,9 +824,24 @@ def test_run_processes_survives_noncritical_exit(tmp_path: Path) -> None:
         ProcessDefinition(name="main", argv=["sleep", "1.2"], log_file=log / "main.log"),
     ]
     started = time.monotonic()
-    ProcessManager(bench)._run_processes(defs)
+    with pytest.raises(BenchError, match="main exited"):
+        ProcessManager(bench)._run_processes(defs)
     assert time.monotonic() - started >= 1.0
     assert not (bench.pids_path / "flaky.pid").exists()
+
+
+def test_run_processes_fails_when_a_critical_process_exits(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path)
+    bench.create_directories()
+    log = tmp_path / "logs"
+    defs = [
+        ProcessDefinition(name="redis_cache", argv=["false"], log_file=log / "redis.log"),
+        ProcessDefinition(name="web", argv=["sleep", "30"], log_file=log / "web.log"),
+    ]
+    manager = ProcessManager(bench)
+    with pytest.raises(BenchError, match="redis_cache exited with code 1"):
+        manager._run_processes(defs)
+    assert manager._procs["web"].poll() is not None
 
 
 def test_watch_definition_is_noncritical_frappe_watch(tmp_path: Path) -> None:
