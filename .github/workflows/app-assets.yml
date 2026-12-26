@@ -25,7 +25,7 @@ on:
         default: 0
 
 permissions:
-  contents: write
+  contents: read
 
 # Pushes in quick succession would race on creating the release.
 concurrency:
@@ -33,7 +33,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  assets:
+  # The build runs npm install scripts, so only the publish job gets a write token.
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -41,11 +42,13 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           path: app
+          persist-credentials: false
 
       - uses: actions/checkout@v4
         with:
           repository: frappe/pilot
           path: pilot
+          persist-credentials: false
           # The script installs JS dependencies with Pilot's Python package.
           sparse-checkout: |
             scripts
@@ -67,10 +70,29 @@ jobs:
           fi
           pilot/scripts/build-app-assets.sh app "$FRAPPE_BRANCH" dist
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-assets
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-assets
+          path: dist
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          # The checkouts live in app/ and pilot/, so gh cannot read the repository from git here.
+          # There is no checkout here, so gh cannot read the repository from git.
           GH_REPO: ${{ github.repository }}
           KEEP_UNTAGGED: ${{ inputs.keep-untagged }}
           KEEP_TAGGED: ${{ inputs.keep-tagged }}
