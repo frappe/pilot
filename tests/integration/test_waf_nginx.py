@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -76,3 +81,87 @@ def test_generated_waf_config_passes_nginx_t(tmp_path: Path) -> None:
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+_WAF_PORT = 8975
+_SQL = "1' or '1'='1"
+_CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
+
+
+@pytest.fixture(scope="module")
+def waf_url(tmp_path_factory):
+    """An nginx that answers 200 to each request that the generated WAF rules let through."""
+    path = tmp_path_factory.mktemp("waf")
+    config = BenchConfig._from_dict(_DATA)
+    config.waf = WafConfig(enabled=True, mode="On")
+    bench = Bench(config, path)
+    bench.create_directories()
+    NginxManager(bench)._write_waf_files()
+    conf = path / "nginx.conf"
+    conf.write_text(
+        f"load_module {WafManager.module_path()};\npid {path}/nginx.pid;\nerror_log {path}/error.log;\n"
+        "events {}\nhttp {\naccess_log off;\n"
+        f"server {{ listen {_WAF_PORT}; modsecurity on; "
+        f"modsecurity_rules_file {bench.config_path}/modsecurity/main.conf; "
+        f"location / {{ proxy_pass http://127.0.0.1:{_WAF_PORT + 1}; }} }}\n"
+        f"server {{ listen {_WAF_PORT + 1}; location / {{ return 200 ok; }} }}\n}}\n"
+    )
+    command = ["nginx", "-p", str(path), "-c", str(conf)]
+    subprocess.run(command, check=True)
+    time.sleep(1)
+    yield f"http://127.0.0.1:{_WAF_PORT}"
+    subprocess.run([*command, "-s", "stop"], check=True)
+
+
+def _get_status(url: str, method: str = "GET", content_type: str | None = None, **fields: str) -> int:
+    """Send `fields` in the body when there is a content type, otherwise in the query string."""
+    encoded = urllib.parse.urlencode(fields)
+    headers = {"Content-Type": content_type} if content_type else {}
+    if encoded and not content_type:
+        url = f"{url}?{encoded}"
+    body = encoded.encode() if content_type else None
+    request = urllib.request.Request(url, data=body, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+_FORM = "application/x-www-form-urlencoded"
+
+
+@pytest.mark.parametrize(
+    ("path", "options"),
+    [
+        ("/api/resource/User", {"fields": '["*"]'}),
+        ("/api/method/get_list", {"method": "QUERY", "content_type": _FORM, "fields": '["*"]'}),
+        ("/api/method/get_result", {"method": "POST", "content_type": _FORM, "doc": _CARD}),
+        ("/api/method/frappe.model.utils.user_settings.save", {"method": "POST", "content_type": _FORM}),
+        ("/socket.io/", {"method": "POST", "content_type": "text/plain"}),
+        ("/socket.io/", {"sid": _SQL}),
+    ],
+)
+def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> None:
+    assert _get_status(waf_url + path, **options) == 200
+
+
+@pytest.mark.parametrize(
+    ("path", "options"),
+    [
+        ("/api/resource/User", {"fields": _SQL}),
+        ("/api/resource/User", {"other": '["*"]'}),
+        ("/api/method/get_result", {"doc": _SQL}),
+        ("/api/method/get_result", {"method": "POST", "content_type": "text/plain"}),
+        ("/api/%2e%2e/backup.sql", {}),
+        ("/backup.sql", {}),
+        ("/socket.io/", {"q": _SQL}),
+    ],
+)
+def test_waf_keeps_the_other_checks(waf_url: str, path: str, options: dict) -> None:
+    assert _get_status(waf_url + path, **options) == 403
+
+
+def test_waf_checks_fields_that_is_sent_twice(waf_url: str) -> None:
+    query = urllib.parse.urlencode([("fields", '["*"]'), ("fields", _SQL)])
+    assert _get_status(f"{waf_url}/api/resource/User?{query}") == 403
