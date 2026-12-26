@@ -232,3 +232,42 @@ def test_mariadb_clone_parallel_schema_then_single_snapshot_or_full_fallback(
         assert all("--no-data" in dump for dump in streams[:4])
         assert len(streams) == 6 and streams[4][-1] == "source_db"
         assert streams[5][-1] == "counter" and "--no-data" in streams[5]
+
+
+@pytest.mark.parametrize("case", ["missing", "symlink-file", "symlink-dir"])
+def test_sqlite_database_clone_rejects_missing_or_symlinked_source(source, tmp_path, case):
+    original = source.site("source.localhost")
+    destination = source.site("copy.localhost")
+    destination.path.mkdir()
+    clone = SiteDatabaseClone(original, destination, {"db_name": "_0123456789abcdef", "db_type": "sqlite"})
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "linked.db").write_bytes(b"")
+    if case == "symlink-file":
+        (original.path / "db").mkdir()
+        (original.path / "db" / "linked.db").symlink_to(outside / "linked.db")
+    elif case == "symlink-dir":
+        (original.path / "db").symlink_to(outside)
+
+    with pytest.raises(BenchError, match="Source SQLite database not found"):
+        clone.sqlite({"db_name": "linked"})
+
+
+def test_sqlite_database_cleanup_removes_only_generated_db_files(source):
+    destination = source.site("copy.localhost")
+    db_dir = destination.path / "db"
+    db_dir.mkdir(parents=True)
+    name = "_0123456789abcdef"
+    for suffix in ("", "-wal", "-shm"):
+        (db_dir / f"{name}.db{suffix}").write_bytes(b"")
+
+    clone = SiteDatabaseClone(
+        source.site("source.localhost"), destination, {"db_name": name, "db_type": "sqlite"}
+    )
+    clone.cleanup()
+    assert not list(db_dir.iterdir())
+
+    clone.config["db_name"] = "source_db"
+    with pytest.raises(BenchError, match="not generated"):
+        clone.cleanup()
