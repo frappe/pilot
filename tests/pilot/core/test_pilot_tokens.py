@@ -17,9 +17,12 @@ HOUR = 3600
 
 @pytest.fixture
 def bench(tmp_path: Path) -> Bench:
-    toml_path = tmp_path / "bench.toml"
-    toml_path.write_text(BenchConfig.from_flat(tmp_path.name, {"admin_password": "secret"}).dumps())
-    return Bench(tmp_path)
+    # Pilot reads the folders next to a bench as other benches, and pytest puts all tests side by side.
+    bench_root = tmp_path / "benches" / "demo"
+    bench_root.mkdir(parents=True)
+    config = BenchConfig.from_flat("demo", {"admin_password": "secret"})
+    (bench_root / "bench.toml").write_text(config.dumps())
+    return Bench(bench_root)
 
 
 def _set_token(bench: Bench, site: str, token: str | None) -> None:
