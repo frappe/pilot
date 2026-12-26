@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -113,6 +114,138 @@ def test_timeout_stops_detached_children_runs_cleanup_and_unblocks_queue(tmp_pat
     assert not worker.is_alive()
 
 
+@pytest.fixture
+def overdue_task(tmp_path):
+    """A process manager and a task past its time limit, with a live wrapper and command."""
+    store, manager = TaskStore(tmp_path), TaskProcess(tmp_path)
+    task_id = "20261026-000001-111111"
+    ready = tmp_path / "ready"
+    script = f"import time; from pathlib import Path; Path({str(ready)!r}).touch(); time.sleep(60)"
+    store.create_queued(
+        {
+            "task_id": task_id,
+            "command": "build",
+            "args": {},
+            "command_argv": [sys.executable, "-c", script],
+            "bench_root": str(tmp_path),
+            "timeout_seconds": 0,
+        }
+    )
+    store.transition(task_id, TaskStatus.QUEUED, TaskStatus.RUNNING)
+    process = manager.start(task_id)
+    identity = manager.read(task_id).identity
+    try:
+        wait_until(ready.exists)
+        yield manager, store, task_id, identity
+    finally:
+        for pid in ProcessInspector().owned_pids(identity):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+
+def test_timeout_is_recorded_when_the_wrapper_has_time_to_react(overdue_task, monkeypatch):
+    manager, store, task_id, _ = overdue_task
+    send_signal = manager._send_signal
+
+    def send_slowly(*args):
+        sent = send_signal(*args)
+        time.sleep(0.5)
+        return sent
+
+    monkeypatch.setattr(manager, "_send_signal", send_slowly)
+
+    manager.enforce_timeout(task_id)
+
+    assert store.read_metadata(task_id)["failure"] == {"code": "task_timeout"}
+
+
+@pytest.mark.parametrize("unreadable", ["wrapper", "command", "list"])
+def test_timeout_kills_nothing_while_a_process_cannot_be_read(overdue_task, monkeypatch, unreadable):
+    manager, store, task_id, identity = overdue_task
+    inspector, backend = manager._inspector, manager._inspector._backend
+    owned = ProcessInspector().owned_pids(identity)
+    inspect, read_environment, find_pids = inspector.inspect, backend.has_environment_entry, backend.find_pids
+    # The wrapper can still be read when its ownership is checked first.
+    is_failing = False
+
+    def inspect_then_fail(*args):
+        nonlocal is_failing
+        ownership = inspect(*args)
+        is_failing = True
+        return ownership
+
+    def fail_to_read(pid, entry):
+        is_wrapper = pid == identity.pid
+        if is_failing and pid in owned and unreadable == ("wrapper" if is_wrapper else "command"):
+            raise PermissionError(pid)
+        return read_environment(pid, entry)
+
+    def fail_to_list(*args):
+        if is_failing and unreadable == "list":
+            raise OSError("cannot list processes")
+        return find_pids(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inspector, "inspect", inspect_then_fail)
+        patch.setattr(backend, "has_environment_entry", fail_to_read)
+        patch.setattr(backend, "find_pids", fail_to_list)
+        manager.enforce_timeout(task_id)
+
+    assert len(owned) == 2
+    assert ProcessInspector().owned_pids(identity) == owned
+    assert store.read_status(task_id) == TaskStatus.RUNNING
+    assert store.read_process(task_id) is not None
+
+    wait_until(lambda: manager.enforce_timeout(task_id) or store.read_status(task_id).is_terminal)
+    assert store.read_metadata(task_id)["failure"] == {"code": "task_timeout"}
+
+
+def test_timeout_keeps_the_record_when_the_kill_cannot_be_confirmed(overdue_task, monkeypatch):
+    manager, store, task_id, identity = overdue_task
+    find_pids = manager._inspector._backend.find_pids
+    send_signal = manager._send_signal
+    killed = []
+
+    def fail_after_the_kill(*args):
+        if killed:
+            raise OSError("cannot list processes")
+        return find_pids(*args)
+
+    monkeypatch.setattr(manager, "_send_signal", lambda *args: killed.append(args[0]) or send_signal(*args))
+    monkeypatch.setattr(manager._inspector._backend, "find_pids", fail_after_the_kill)
+
+    manager.enforce_timeout(task_id)
+
+    assert killed[0] == identity.pid
+    assert store.read_status(task_id) == TaskStatus.RUNNING
+    assert store.read_process(task_id) is not None
+
+
+def test_a_process_of_another_program_that_cannot_be_read_does_not_stop_the_timeout(
+    overdue_task, monkeypatch
+):
+    manager, store, task_id, _ = overdue_task
+    backend = manager._inspector._backend
+    read_environment, find_pids = backend.has_environment_entry, backend.find_pids
+    # For example ssh-agent, whose environment not even its own user can read.
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+
+    def fail_to_read(pid, entry):
+        if pid == other.pid:
+            raise PermissionError(pid)
+        return read_environment(pid, entry)
+
+    monkeypatch.setattr(backend, "has_environment_entry", fail_to_read)
+    monkeypatch.setattr(backend, "find_pids", lambda *args: [*find_pids(*args), other.pid])
+    try:
+        wait_until(lambda: manager.enforce_timeout(task_id) or store.read_status(task_id).is_terminal)
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
 def test_submission_records_the_task_specific_limit(tmp_path, monkeypatch):
     monkeypatch.setattr("pilot.managers.task.control.TaskWorkerControl.wake", lambda self: None)
     from pilot.tasks.backup_site import BackupSiteTask
@@ -174,11 +307,12 @@ def test_invalid_deadline_metadata_does_not_prevent_dead_process_recovery(tmp_pa
     store.create_queued({"task_id": task_id, "command": "build", **metadata})
     store.transition(task_id, TaskStatus.QUEUED, TaskStatus.RUNNING)
     argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+    launch_id = secrets.token_hex(16)
     process = subprocess.Popen(
-        argv, start_new_session=True, env={**os.environ, "BENCH_TASK_LAUNCH_ID": "dead-task"}
+        argv, start_new_session=True, env={**os.environ, "BENCH_TASK_LAUNCH_ID": launch_id}
     )
     try:
-        identity = ProcessInspector().capture(process.pid, argv, "dead-task")
+        identity = ProcessInspector().capture(process.pid, argv, launch_id)
         store.write_process(task_id, process.pid, TaskProcessRecord(task_id, argv, identity).to_dict())
     finally:
         process.kill()

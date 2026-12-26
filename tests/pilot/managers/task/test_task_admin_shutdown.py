@@ -29,11 +29,10 @@ def wait_for_pid(path: Path) -> int:
 
 
 def pid_is_running(pid: int) -> bool:
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().split()[2]
-        return state != "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return False
+    """Asks ps, which also works on macOS."""
+    result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    state = result.stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def stop_process_group(pid: int) -> None:

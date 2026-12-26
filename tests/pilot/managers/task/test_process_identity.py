@@ -229,7 +229,8 @@ def test_macos_finds_owned_processes_without_a_ps_for_each_process(macos_host: F
     [
         ({}, ProcessOwnership.DEAD),
         ({52: (52, "BENCH_TASK_LAUNCH_ID=ours")}, ProcessOwnership.OWNED),
-        ({51: (50, "A=1")}, ProcessOwnership.STALE),
+        # Without the launch id, a group member may still be the task's.
+        ({51: (50, "A=1")}, ProcessOwnership.UNKNOWN),
     ],
 )
 def test_macos_inspects_a_group_without_its_leader(macos_host: FakePs, members, ownership) -> None:
@@ -288,3 +289,29 @@ def test_macos_reports_an_environment_it_cannot_read_as_unknown(macos_host: Fake
     inspector = ProcessInspector(_DarwinPsBackend())
 
     assert inspector.inspect(_macos_identity(), ["python", "task"]) == ProcessOwnership.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("leader_environment", "ownership"),
+    [("BENCH_TASK_LAUNCH_ID=ours", ProcessOwnership.OWNED), (None, ProcessOwnership.UNKNOWN)],
+)
+def test_macos_counts_a_group_member_whose_environment_is_hidden(
+    macos_host: FakePs, monkeypatch, leader_environment, ownership
+) -> None:
+    """macOS shows no environment for its own programs, such as git."""
+
+    def getpgid(pid: int) -> int:
+        if pid not in macos_host.table:
+            raise ProcessLookupError(pid)
+        return macos_host.table[pid][0]
+
+    monkeypatch.setattr("pilot.internal.tasks.process_identity.os.getpgid", getpgid)
+    user = os.getuid()
+    macos_host.table |= {51: (50, "S", user, "git fetch", ""), 52: (52, "S", user, "git other", "")}
+    if leader_environment:
+        macos_host.table[50] = (50, "S", user, "python task", leader_environment)
+
+    members = ProcessInspector(_DarwinPsBackend()).inspect_members(_macos_identity())
+
+    assert members.pop(51) == ownership
+    assert members == ({50: ProcessOwnership.OWNED} if leader_environment else {})

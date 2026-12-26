@@ -274,8 +274,10 @@ class BoundedCallback:
         deadline = time.monotonic() + 3
         parent = {os.getpid()}
         while inspector.owned_pids(record.identity) - parent and time.monotonic() < deadline:
-            controller._signal(record, signal.SIGKILL, exclude_pids=parent)
+            controller._signal_members(record.identity, signal.SIGKILL, exclude_pids=parent)
             time.sleep(0.05)
+        # A descendant that cannot be read stops the group signal, but this child is ours.
+        process.kill()
         process.wait(timeout=3)
 
     @staticmethod
