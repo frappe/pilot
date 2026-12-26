@@ -92,13 +92,12 @@ def test_a_fresh_token_and_a_site_without_one_are_left_alone(bench: Bench) -> No
     assert _read_token(bench, "b.localhost") is None
 
 
-def test_one_broken_site_does_not_stop_the_renewal_of_the_others(bench: Bench) -> None:
+@pytest.mark.parametrize("broken", ["[]", "{", '{"domains": 1, "pilot_auth_token": "due"}'])
+def test_one_broken_site_does_not_stop_the_renewal_of_the_others(bench: Bench, broken: str) -> None:
     old = _token(bench, "b.localhost", -2 * HOUR, HOUR)
-    _set_token(bench, "a.localhost", "due")
+    _set_token(bench, "a.localhost", None)
     _set_token(bench, "b.localhost", old)
-    # Pilot refuses to write a site config that is a symbolic link.
-    config = bench.sites_path / "a.localhost" / "site_config.json"
-    config.symlink_to(config.rename(bench.path / "elsewhere.json"))
+    (bench.sites_path / "a.localhost" / "site_config.json").write_text(broken)
 
     PilotTokenRenewal(bench.path).renew_due()
 

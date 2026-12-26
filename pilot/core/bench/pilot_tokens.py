@@ -40,11 +40,16 @@ class PilotTokenRenewal:
 
         bench = Bench(self.bench_root)
         session = Session(bench)
-        for site in bench.sites():
+        # bench.sites() parses every config first, so one malformed config would fail them all.
+        for config_path in sorted(bench.sites_path.glob("*/site_config.json")):
+            name = config_path.parent.name
+            # A rename leaves a link under the old name for a while.
+            if config_path.parent.is_symlink():
+                continue
             try:
-                self.renew(site, session)
+                self.renew(bench.site(name), session)
             except Exception:
-                logger.exception("Could not renew the Pilot token of %s", site.config.name)
+                logger.exception("Could not renew the Pilot token of %s", name)
 
     @staticmethod
     def renew(site: Site, session: Session) -> None:
