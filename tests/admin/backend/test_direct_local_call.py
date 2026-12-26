@@ -1,7 +1,5 @@
-import asyncio
-
 import pytest
-from quart import Quart
+from flask import Flask
 
 from admin.backend.middleware import is_direct_local_call
 
@@ -21,8 +19,5 @@ from admin.backend.middleware import is_direct_local_call
     ],
 )
 def test_only_an_unproxied_loopback_call_is_direct(peer: str, headers: dict, expected: bool) -> None:
-    async def check() -> bool:
-        async with Quart(__name__).test_request_context("/", headers=headers | {"Remote-Addr": peer}):
-            return is_direct_local_call()
-
-    assert asyncio.run(check()) is expected
+    with Flask(__name__).test_request_context("/", headers=headers, environ_base={"REMOTE_ADDR": peer}):
+        assert is_direct_local_call() is expected

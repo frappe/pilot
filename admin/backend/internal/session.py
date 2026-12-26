@@ -398,19 +398,14 @@ class Session:
         """The store key of a token."""
         return f"token:{hashlib.sha256(token.encode()).hexdigest()}"
 
-<<<<<<< HEAD
-    def _encode(self, ttl: int, scope: str, jti: str | None = None, site: str | None = None) -> str:
-=======
     def _encode(
         self,
         ttl: int,
         scope: str,
         jti: str | None = None,
         site: str | None = None,
-        user: dict | None = None,
         replaces: str | None = None,
     ) -> str:
->>>>>>> 647af9d (feat(auth): Renew site Pilot tokens and keep them out of backups (#1134))
         """A signed token."""
         now = int(time.time())
         payload = {"sub": "admin", "iat": now, "exp": now + ttl, "scope": scope}
@@ -418,13 +413,8 @@ class Session:
             payload["jti"] = jti
         if site:
             payload["site"] = site
-<<<<<<< HEAD
-=======
-        if user:
-            payload["user"] = user
         if replaces:
             payload["replaces"] = replaces
->>>>>>> 647af9d (feat(auth): Renew site Pilot tokens and keep them out of backups (#1134))
         return hs256_jwt.encode(payload, self.ensure_jwt_secret())
 
     def _decode_expired_pilot_token(self, token: str) -> dict | None:
