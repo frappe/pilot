@@ -86,6 +86,9 @@ def test_generated_waf_config_passes_nginx_t(tmp_path: Path) -> None:
 _WAF_PORT = 8975
 _SQL = "1' or '1'='1"
 _CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
+_POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
+    json.dumps({"distinct_id": "other.example.com", "$initial_person_info": {"r": "https://example.com/"}})
+)
 
 
 @pytest.fixture(scope="module")
@@ -113,10 +116,14 @@ def waf_url(tmp_path_factory):
     subprocess.run([*command, "-s", "stop"], check=True)
 
 
-def _get_status(url: str, method: str = "GET", content_type: str | None = None, **fields: str) -> int:
+def _get_status(
+    url: str, method: str = "GET", content_type: str | None = None, cookie: str | None = None, **fields: str
+) -> int:
     """Send `fields` in the body when there is a content type, otherwise in the query string."""
     encoded = urllib.parse.urlencode(fields)
     headers = {"Content-Type": content_type} if content_type else {}
+    if cookie:
+        headers["Cookie"] = cookie
     if encoded and not content_type:
         url = f"{url}?{encoded}"
     body = encoded.encode() if content_type else None
@@ -140,6 +147,7 @@ _FORM = "application/x-www-form-urlencoded"
         ("/api/method/frappe.model.utils.user_settings.save", {"method": "POST", "content_type": _FORM}),
         ("/socket.io/", {"method": "POST", "content_type": "text/plain"}),
         ("/socket.io/", {"sid": _SQL}),
+        ("/login", {"cookie": _POSTHOG}),
     ],
 )
 def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> None:
@@ -156,6 +164,8 @@ def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> 
         ("/api/%2e%2e/backup.sql", {}),
         ("/backup.sql", {}),
         ("/socket.io/", {"q": _SQL}),
+        ("/api/resource/User", {"filters": '{"$in": [1]}'}),
+        ("/login", {"cookie": "note=<script>alert(1)</script>"}),
     ],
 )
 def test_waf_keeps_the_other_checks(waf_url: str, path: str, options: dict) -> None:

@@ -224,6 +224,13 @@ def test_a_module_loaded_from_fedora_module_dir_is_not_loaded_again(tmp_path: Pa
     assert NginxManager._module_already_loaded() is True
 
 
+def test_cookies_skip_only_the_mongodb_operator_check() -> None:
+    overrides = ModSecurityRenderer.render_overrides(WafConfig(enabled=True))
+
+    assert 'ctl:ruleRemoveTargetById=942290;REQUEST_COOKIES"' in overrides
+    assert overrides.count("REQUEST_COOKIES") == 1
+
+
 def test_frappe_rest_methods_pass_the_crs_method_policy() -> None:
     overrides = ModSecurityRenderer.render_overrides(WafConfig(enabled=True))
 

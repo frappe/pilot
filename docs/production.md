@@ -183,6 +183,8 @@ The WAF also accepts these requests that Frappe itself sends, and keeps all othe
 
 The `allow_frappe_requests_in_waf` upgrade patch writes these rules on existing production benches with the WAF enabled.
 
+The WAF does not look for MongoDB operators such as `$in` in cookies (CRS rule `942290`), because Frappe reads only its own cookies. Analytics cookies hold JSON keys such as PostHog's `$initial_person_info`, and a browser can send a cookie of another site under the same parent domain. All other checks still apply to cookies, and query strings and bodies are still checked for MongoDB operators. The `skip_cookies_in_waf_mongodb_check` upgrade patch writes this rule on existing production benches with the WAF enabled.
+
 ## JS Dependencies
 
 Before a build, Pilot installs each app's JS dependencies with the package manager its lockfile names: `pnpm-lock.yaml` uses pnpm, and `yarn.lock` or no lockfile uses yarn. The install uses the frozen lockfile and fails the build when the lockfile is out of date. Pilot checks the app root, the `frontend` and `roster` folders, and each `build_dir` in `[tool.bench.assets]`, and installs where `node_modules` is missing or older than the lockfile. A folder without its own lockfile installs from the app root when the app root workspace lists it. For an app root with `pnpm-lock.yaml`, the folder must be an importer in that lockfile. For other app roots, the folder must match the `workspaces` patterns in `package.json`. Pilot installs pnpm into `~/.local` the first time an app needs it. An app with both lockfiles fails the build.

@@ -32,3 +32,4 @@ resize_mariadb_for_memory_share
 allow_query_in_waf
 rotate_jwt_secrets_again
 allow_frappe_requests_in_waf
+skip_cookies_in_waf_mongodb_check
