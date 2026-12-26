@@ -18,7 +18,7 @@ jobs:
   # Pure Node; runs beside the e2e matrix so it adds no wall-clock time to it.
   cloud-settings:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SELF_HOSTED_RUNNERS == 'true' && !github.event.pull_request.head.repo.fork && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 15
 
     steps:
@@ -60,7 +60,7 @@ jobs:
 
   e2e:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SELF_HOSTED_RUNNERS == 'true' && !github.event.pull_request.head.repo.fork && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     name: e2e (${{ matrix.variant }})
     strategy:
