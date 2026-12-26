@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from pilot.config import BenchConfig
 
@@ -104,6 +107,45 @@ def test_absolute_path_is_rejected(tmp_path: Path) -> None:
         )
         assert response.status_code == 400, path
         assert response.get_json()["error"]["code"] == "invalid_path"
+
+
+@pytest.mark.parametrize(("number", "status"), [(errno.EILSEQ, 400), (errno.EIO, 500)])
+def test_only_a_name_the_file_system_refuses_is_the_clients_error(
+    tmp_path: Path, monkeypatch, number: int, status: int
+) -> None:
+    client = _client(_bench(tmp_path))
+    client.application.config["TESTING"] = False
+
+    def refuse(*_: object, **__: object) -> None:
+        raise OSError(number, "refused")
+
+    for method in ("write_bytes", "mkdir", "rename"):
+        monkeypatch.setattr(Path, method, refuse)
+    query = {"app": "widgets"}
+    responses = [
+        client.put("/api/v1/editor/file", query_string={**query, "path": "a.txt"}, json={"content": "x"}),
+        client.post("/api/v1/editor/create", query_string=query, json={"path": "a.txt", "type": "file"}),
+        client.post("/api/v1/editor/create", query_string=query, json={"path": "a", "type": "dir"}),
+        client.post("/api/v1/editor/rename", query_string=query, json={"from": "hello.py", "to": "a.py"}),
+    ]
+
+    assert [response.status_code for response in responses] == [status] * 4
+    if status == 400:
+        assert {response.get_json()["error"]["code"] for response in responses} == {"invalid_name"}
+
+
+def test_a_name_that_is_too_long_is_refused_in_a_folder_that_does_not_exist_yet(tmp_path: Path) -> None:
+    client = _client(_bench(tmp_path))
+    client.application.config["TESTING"] = False
+
+    response = client.post(
+        "/api/v1/editor/create",
+        query_string={"app": "widgets"},
+        json={"path": f"drafts/{'a' * 300}", "type": "file"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["error"]["code"] == "invalid_name"
 
 
 def test_write_routes_reject_escaping_paths(tmp_path: Path) -> None:
@@ -358,6 +400,29 @@ def test_git_pathspec_magic_cannot_reach_outside_the_app(tmp_path: Path) -> None
         assert response.status_code != 200 or response.get_json()["ok"] is False, route
     assert (apps / "top.txt").read_text() == "changed\n"
     assert _git(apps, "diff", "--cached", "--name-only") == ""
+
+
+def test_discarding_an_untracked_folder_is_refused(tmp_path: Path, monkeypatch) -> None:
+    app_dir = _bench(tmp_path) / "apps" / "widgets"
+    _commit_all(app_dir)
+    (app_dir / "drafts").mkdir()
+    client = _client(app_dir.parent.parent)
+    unlink = Path.unlink
+
+    def unlink_as_macos(path: Path, missing_ok: bool = False) -> None:
+        if path.is_dir() and not path.is_symlink():
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_as_macos)
+
+    response = client.post(
+        "/api/v1/editor/git/discard", query_string={"app": "widgets"}, json={"path": "drafts"}
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["error"]["code"] == "wrong_kind"
+    assert (app_dir / "drafts").is_dir()
 
 
 def test_dot_files_cannot_be_opened_or_changed(tmp_path: Path) -> None:
