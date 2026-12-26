@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -117,12 +118,17 @@ class _ProcessBackend(Protocol):
         """A hash of the command line, in the form this backend can read back from a live process."""
         pass
 
-    def iter_pids(self) -> list[int]:
-        """Every process id on the host."""
+    def find_pids(self, entry: str, pgid: int | None = None) -> list[int]:
+        """Every process that may carry this KEY=value entry or be in the group. The caller
+        checks each one, so this may list too many but never too few."""
         pass
 
     def command_line(self, pid: int) -> str:
         """The process command line as one space-separated string."""
+        pass
+
+    def find_pids_by_command(self, markers: list[str]) -> list[int]:
+        """Every process whose command line may hold every marker, for the caller to check."""
         pass
 
 
@@ -170,6 +176,14 @@ class _ProcSysBackend:
             raise OSError from error
         return [int(entry.name) for entry in entries if entry.name.isdigit()]
 
+    def find_pids(self, entry: str, pgid: int | None = None) -> list[int]:
+        """Every process, because reading one from /proc is cheap."""
+        return self.iter_pids()
+
+    def find_pids_by_command(self, markers: list[str]) -> list[int]:
+        """Every process, because reading one from /proc is cheap."""
+        return self.iter_pids()
+
     def command_line(self, pid: int) -> str:
         """/proc/<pid>/cmdline with NUL separators turned into spaces."""
         raw = (self.proc_root / str(pid) / "cmdline").read_bytes()
@@ -209,23 +223,31 @@ class _DarwinPsBackend:
 
     def has_environment_entry(self, pid: int, entry: str) -> bool:
         """Whether `ps -E` shows this KEY=value entry in the process environment."""
-        try:
-            environment = self._run(["ps", "-E", "-ww", "-p", str(pid), "-o", "command="])
-        except (subprocess.CalledProcessError, OSError):
-            return False
-        return entry in environment
+        return entry in self._run(["ps", "-E", "-ww", "-p", str(pid), "-o", "command="])
 
     def argv_hash(self, argv: list[str]) -> str:
         """SHA-256 of the command line without the executable, as ps shows it."""
         return self._hash(self._drop_executable(" ".join(argv)))
 
-    def iter_pids(self) -> list[int]:
-        """Every process id that ps lists."""
+    def find_pids(self, entry: str, pgid: int | None = None) -> list[int]:
+        """The candidates from one ps listing, because a ps for each process takes many seconds."""
+        listing = self._list_commands("-E")
+        return [pid for pid, group, command in listing if group == pgid or entry in command]
+
+    def find_pids_by_command(self, markers: list[str]) -> list[int]:
+        """The candidates from one ps listing."""
+        listing = self._list_commands()
+        return [pid for pid, _, command in listing if all(marker in command for marker in markers)]
+
+    def _list_commands(self, *options: str) -> list[tuple[int, int, str]]:
+        """The pid, group and command of every process."""
+        argv = ["ps", "-A", *options, "-ww", "-o", "pid=", "-o", "pgid=", "-o", "command="]
         try:
-            listing = self._run(["ps", "-A", "-o", "pid="])
-        except (subprocess.CalledProcessError, OSError) as error:
+            listing = self._run(argv)
+        except (subprocess.SubprocessError, OSError) as error:
             raise OSError(str(error)) from error
-        return [int(token) for token in listing.split()]
+        rows = re.findall(r"^ *(\d+) +(\d+) (.*)$", listing, re.MULTILINE)
+        return [(int(pid), int(group), command) for pid, group, command in rows]
 
     def command_line(self, pid: int) -> str:
         """The full command line that ps shows."""
@@ -255,11 +277,12 @@ class _DarwinPsBackend:
 
     @staticmethod
     def _run(argv: list[str]) -> str:
-        """Stdout of a ps or sysctl command run in the C locale."""
+        """Stdout of a ps or sysctl command run in the C locale. A command line need not be text."""
         result = subprocess.run(
             argv,
             capture_output=True,
             text=True,
+            errors="replace",
             env={**os.environ, "LC_ALL": "C"},
         )
         if result.returncode != 0 or not result.stdout.strip():
@@ -360,7 +383,7 @@ class ProcessInspector:
         if identity.boot_id != self._read_boot_id():
             return set()
         owned = set()
-        for pid in self._iter_pids():
+        for pid in self._find_pids(identity.launch_id):
             try:
                 snapshot = self._read_process(pid)
                 if (
@@ -388,7 +411,7 @@ class ProcessInspector:
         """Live pid whose command line contains every marker."""
         if hint_pid is not None and self._command_matches(hint_pid, markers):
             return hint_pid
-        for pid in self._iter_pids():
+        for pid in self._backend.find_pids_by_command(markers):
             if pid != hint_pid and self._command_matches(pid, markers):
                 return pid
         return None
@@ -426,7 +449,7 @@ class ProcessInspector:
     def _inspect_group(self, identity: ProcessIdentity) -> ProcessOwnership:
         """The ownership of the process group as a whole."""
         try:
-            pids = self._iter_pids()
+            pids = self._find_pids(identity.launch_id, identity.pgid)
         except OSError:
             return ProcessOwnership.UNKNOWN
 
@@ -506,6 +529,6 @@ class ProcessInspector:
         """The backend's hash of a command line."""
         return self._backend.argv_hash(argv)
 
-    def _iter_pids(self) -> list[int]:
-        """Every process id the backend lists."""
-        return self._backend.iter_pids()
+    def _find_pids(self, launch_id: str, pgid: int | None = None) -> list[int]:
+        """Every process that may carry this launch id or be in the group."""
+        return self._backend.find_pids(f"{_LAUNCH_ID_ENV}={launch_id}", pgid)
