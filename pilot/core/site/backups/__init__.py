@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from pilot.config.backup import BackupConfig
 from pilot.config.site_backup import clear_retention, read_retention, write_retention
+from pilot.core.site.backups.config import remove_pilot_token
 from pilot.core.site.backups.retention import BackupRetentionPolicy
 from pilot.integrations.s3.backups import OffsiteBackup
 from pilot.internal.atomic_file import exclusive_file_lock
@@ -77,6 +78,8 @@ class SiteBackups:
                 argv.append("--with-files")
             # cwd matters: frappe's bench helper reads apps.txt from the current dir.
             run_command(argv, cwd=self.site.bench.sites_path, stream_output=True)
+            for config in Path(staging).glob("*-site_config_backup.json"):
+                config.write_bytes(remove_pilot_token(config.read_bytes()))
             files = self._publish(sorted(Path(staging).iterdir()))
         timestamp = parse_backup_timestamp(files[0].name) if files else None
         if not timestamp:

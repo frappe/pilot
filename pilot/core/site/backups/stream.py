@@ -1,4 +1,5 @@
 import contextlib
+import io
 import os
 import tempfile
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -6,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
+from pilot.core.site.backups.config import remove_pilot_token
 from pilot.exceptions import BenchError
 from pilot.integrations.s3.backups import OffsiteBackup
 
@@ -75,11 +77,19 @@ class SiteBackupStream:
         """A failed upload drains its FIFO, so the backup never blocks writing to it."""
         with open(reader.path, "rb") as reader.file:
             try:
-                self.offsite.upload_stream(self.site.config.name, timestamp, reader.path.name, reader)
+                is_config = reader.path.name.endswith(BACKUP_PATH_FLAGS["--backup-path-conf"])
+                body = self.read_config(reader) if is_config else reader
+                self.offsite.upload_stream(self.site.config.name, timestamp, reader.path.name, body)
             except Exception:
                 while reader.file.read(1024 * 1024):
                     pass
                 raise
+
+    def read_config(self, reader: FifoReader) -> io.BytesIO:
+        """The whole site config without the Pilot token. The reader's size becomes the uploaded size."""
+        config = remove_pilot_token(b"".join(iter(lambda: reader.read(1024 * 1024), b"")))
+        reader.size = len(config)
+        return io.BytesIO(config)
 
     def run_backup(self, readers: dict[str, FifoReader]) -> None:
         """Frappe closes the database file between its header and the dump, so pilot holds
