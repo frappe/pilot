@@ -102,10 +102,12 @@ class AdminServer(uvicorn.Server):
 def serve(sockets: list[socket.socket] | None) -> None:
     """Serve the Admin until it stops. The task worker takes the stop signals before uvicorn does, so
     uvicorn passes a signal on to it, and the worker drains once the requests are done."""
+    from pilot.core.bench.pilot_tokens import PilotTokenRenewal
     from pilot.managers.task import TaskWorkerControl
 
     arguments = get_arguments()
     TaskWorkerControl(Path(arguments.bench_root)).start_background_worker()
+    PilotTokenRenewal(Path(arguments.bench_root)).start(threading.Event())
     # uvicorn raises Ctrl+C again once it has stopped, as its own command line expects.
     with contextlib.suppress(KeyboardInterrupt):
         AdminServer(get_server_config(arguments.port)).run(sockets=sockets)

@@ -128,13 +128,15 @@ class PilotDaemon:
             return None
 
     def start_work(self) -> None:
-        """Start the task worker, and the monitor lease on a Linux host."""
+        """Start the task worker, the Pilot token renewal, and the monitor lease on a Linux host."""
+        from pilot.core.bench.pilot_tokens import PilotTokenRenewal
         from pilot.core.server.daemon.monitor import MonitorLease
         from pilot.internal.tasks.worker import task_workers
         from pilot.managers.platform import HostPlatform
 
         self.worker = task_workers.start(self.bench_root)
         threading.Thread(target=self.keep_workers_alive, name="worker-watch", daemon=True).start()
+        PilotTokenRenewal(self.bench_root).start(self.draining)
         if HostPlatform().is_linux:
             self.monitor = MonitorLease(self.monitor_stop)
             self.monitor.start()

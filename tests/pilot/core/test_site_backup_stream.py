@@ -1,5 +1,6 @@
 import errno
 import gzip
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -47,7 +48,7 @@ def fake_frappe_backup(fail: bool = False):
         with open(paths["--backup-path-db"], "ab") as dump:
             dump.write(gzip.compress(DUMP))
         with open(paths["--backup-path-conf"], "w") as config:
-            config.write("{}")
+            config.write('{"encryption_key": "kept", "pilot_auth_token": "host-only"}')
         if fail:
             raise CommandError("frappe backup failed", returncode=1)
         for flag in ("--backup-path-files", "--backup-path-private-files"):
@@ -72,6 +73,8 @@ def test_stream_uploads_every_file_whole_and_leaves_nothing_on_disk(tmp_path, mo
 
     database = f"{timestamp}-site1_local-database.sql.gz"
     assert gzip.decompress(offsite.uploaded[database]) == b"-- begin frappe metadata\n" + DUMP
+    config = json.loads(offsite.uploaded[f"{timestamp}-site1_local-site_config_backup.json"])
+    assert config == {"encryption_key": "kept"}
     assert sorted(offsite.uploaded) == sorted(sizes)
     assert sizes == {name: len(data) for name, data in offsite.uploaded.items()}
     assert list((tmp_path / "sites" / "site1.local" / "backups").iterdir()) == []
