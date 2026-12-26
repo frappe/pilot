@@ -387,10 +387,11 @@ class TaskQueueMachine(RuleBasedStateMachine):
         """Run the fair processes until nothing changes, as weak fairness would."""
         self.host.blind = False
         self.resume_worker()
-        if self.task_worker._drain.is_set() and self.worker_step == "reconcile":
-            self.restart_worker()
         for _ in range(40):
             before = self.snapshot()
+            # A drain during a task takes effect only once the task ended.
+            if self.task_worker._drain.is_set() and self.worker_step == "reconcile":
+                self.restart_worker()
             for task in TASKS:
                 self.create_queued(task)
                 self.wrapper_reads_status(task)
