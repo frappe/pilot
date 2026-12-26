@@ -486,7 +486,7 @@ test('Razorpay explains its mandate limit for a card and for UPI', async ({ page
 
   await chooseTrialPlan(page)
   await expect(page.getByText('Razorpay shows a high limit. We charge only your monthly bill and refund the ₹1 setup payment.')).toBeVisible()
-  await page.getByText('UPI', { exact: true }).click()
+  await page.getByText('UPI Autopay', { exact: true }).click()
   await expect(page.getByText('Razorpay asks you to approve payments up to your spending limit.')).toBeVisible()
 })
 
@@ -499,7 +499,7 @@ test('Razorpay needs a phone number before it opens', async ({ page }) => {
   })
 
   await chooseTrialPlan(page)
-  await expect(page.getByText('UPI', { exact: true })).toBeVisible()
+  await expect(page.getByText('UPI Autopay', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Continue with Razorpay' }).click()
 
   await expect(page.getByText('Enter a phone number. Razorpay needs it to save a card.')).toBeVisible()
@@ -805,4 +805,120 @@ test('the Card choice names only the networks a gateway takes now', async ({ pag
 
   await chooseTrialPlan(page)
   await expect(page.getByText('Visa, Mastercard', { exact: true })).toBeVisible()
+})
+
+const PAY_WITH = [
+  { instrument: 'Card', networks: ['visa', 'mastercard', 'rupay', 'diners'] },
+  { instrument: 'UPI', networks: ['upi'] },
+  { instrument: 'Netbanking', networks: [] },
+]
+
+const paidInRupees = (credit: object, blocker = 'no_settlement_source', overrides = {}) => ({
+  message: {
+    ...billing({ onTrial: null }),
+    currency: 'INR',
+    credit: { note: '', warning: true, available: false, amount: '₹ 0.00', pay_with: PAY_WITH, ...credit },
+    next_bill: {
+      amount: '₹ 4,177.20', subtotal: '₹ 3,540.00', tax: '₹ 637.20', tax_type: 'GST', charge_on: '2027-01-01', days_left: 9,
+      lines: [], blockers: [{ code: blocker, title: '', fix: null }],
+    },
+    ...overrides,
+  },
+})
+
+test('a team without enough credit adds some once, and the panel confirms it', async ({ page, context }) => {
+  let paid = false
+  await context.route('https://pay.example.test/**', (route) => route.fulfill({ body: 'checkout' }))
+  const calls = await openBilling(page, {
+    get_billing: () => paidInRupees(paid ? { amount: '₹ 5,000.00', available: true, warning: false } : {}),
+    get_account_url: accountLinks,
+    create_topup_checkout: () => ({ message: { reference: 'ref-1', checkout_url: 'https://pay.example.test/1' } }),
+    get_checkout_status: () => ({ message: { status: paid ? 'paid' : 'pending' } }),
+  })
+
+  await expect(page.getByText(/^Add credit before/)).toBeVisible()
+  await expect(page.getByText('Low credit')).toBeVisible()
+  await page.getByRole('button', { name: 'Add credit' }).first().click()
+  await expect(page.getByRole('img', { name: 'RuPay' })).toBeVisible()
+  await page.getByRole('button', { name: 'Continue to payment' }).click()
+  await expect(page.getByText('Enter an amount above ₹0.')).toBeVisible()
+  expect(callCount(calls, 'create_topup_checkout')).toBe(0)
+
+  await page.getByRole('button', { name: '₹ 5,000' }).click()
+  await expect(page.getByRole('radio', { name: /Card/ })).toBeChecked()
+  await page.getByRole('radio', { name: /Netbanking/ }).click()
+  await page.keyboard.press('ArrowUp')
+  await expect(page.getByRole('radio', { name: /UPI/ })).toBeFocused()
+  await page.getByRole('button', { name: 'Continue to payment' }).click()
+  await expect(page.getByText('Finish paying in the checkout tab')).toBeVisible()
+  expect(calls.find((call) => call.method === 'create_topup_checkout')?.form.get('amount')).toBe('5000')
+  expect(calls.find((call) => call.method === 'create_topup_checkout')?.form.get('instrument')).toBe('UPI')
+
+  await page.getByRole('button', { name: 'Check payment' }).click()
+  await expect(page.getByText(/We haven't received the payment yet/)).toBeVisible()
+  paid = true
+  await page.getByRole('button', { name: 'Check payment' }).click()
+  await expect(page.getByText('Covers your next payment.')).toBeVisible()
+  await expect(page.getByText('Finish paying in the checkout tab')).toHaveCount(0)
+})
+
+test('credit that covers the next payment asks for nothing', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => paidInRupees({ amount: '₹ 9,000.00', available: true, warning: false }, 'no_active_method'),
+    get_account_url: accountLinks,
+  })
+
+  await expect(page.getByText('Covers your next payment.')).toBeVisible()
+  await expect(page.getByText(/^Add (a card|credit) before/)).toHaveCount(0)
+  await expect(page.getByText('Low credit')).toHaveCount(0)
+})
+
+test('a refused top-up shows the reason in the form', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => paidInRupees({ amount: '₹ 100.00', available: true }, 'on_session_mode'),
+    get_account_url: accountLinks,
+    create_topup_checkout: () => ({ status: 417, body: { _server_messages: JSON.stringify([JSON.stringify({ message: 'Payments are paused.' })]) } }),
+  })
+
+  await expect(page.getByText("Your credit won't cover your next payment")).toBeVisible()
+  await page.getByRole('button', { name: 'Add credit' }).first().click()
+  await page.getByRole('button', { name: '₹ 1,000', exact: true }).click()
+  await page.getByRole('button', { name: 'Continue to payment' }).click()
+  await expect(page.getByText('Payments are paused.')).toBeVisible()
+})
+
+test('adding credit asks for missing billing details first', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => paidInRupees({}, 'no_settlement_source', { profile_complete: false }),
+    get_account_url: accountLinks,
+    get_billing_profile: () => ({ message: { ...completeProfile().message, currency: 'INR', country: 'India', state: 'Maharashtra', phone: '+91 9876543210' } }),
+    save_billing_profile: () => ({ message: { saved: true } }),
+  })
+
+  await page.getByRole('button', { name: 'Add credit' }).first().click()
+  await expect(page.getByText('Step 1 of 2')).toBeVisible()
+  await page.getByRole('button', { name: /^(Save|Continue)/ }).click()
+  await expect(page.getByText('Step 2 of 2')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Continue to payment' })).toBeVisible()
+})
+
+test('an older Central that sends no choices still sells credit', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => paidInRupees({ pay_with: undefined }),
+    get_account_url: accountLinks,
+  })
+
+  await page.getByRole('button', { name: 'Add credit' }).first().click()
+  await expect(page.getByRole('button', { name: 'Continue to payment' })).toBeVisible()
+  await expect(page.getByRole('radio')).toHaveCount(0)
+})
+
+test('a team billed in USD is asked for a card, not credit', async ({ page }) => {
+  await openBilling(page, {
+    get_billing: () => paidInRupees({ amount: '$0.00' }, 'no_settlement_source', { currency: 'USD' }),
+    get_account_url: accountLinks,
+  })
+
+  await expect(page.getByText(/^Add a card before/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add credit' })).toHaveCount(0)
 })

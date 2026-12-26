@@ -3,7 +3,7 @@ import type { BillingSummary } from '@frappe/cloud-sdk'
 import { Button } from 'frappe-ui'
 import { List, ListCell, ListRow } from 'frappe-ui/list'
 import { computed, ref } from 'vue'
-import { formatDueDate } from '../invoicePayment'
+import { canAddCredit, formatDueDate } from '../invoicePayment'
 import { useTranslation } from '../translation'
 import AiCreditsMeter from './AiCreditsMeter.vue'
 import BillBreakdown from './BillBreakdown.vue'
@@ -17,7 +17,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
-const emit = defineEmits<{ 'change-plan': []; 'change-card': []; 'edit-details': [] }>()
+const emit = defineEmits<{ 'add-credit': []; 'change-plan': []; 'change-card': []; 'edit-details': [] }>()
 
 const isBreakdownOpen = ref(false)
 const bill = computed(() => props.billing.next_bill)
@@ -33,9 +33,12 @@ const billDetail = computed(() => {
   return bill.value.tax ? __('{0} · includes {1} {2}', [due, bill.value.tax, bill.value.tax_type]) : due
 })
 
-const creditDetail = computed(() =>
-  card.value && props.billing.credit?.available ? __('Your {0} credit is used first.', [props.billing.credit.amount]) : '',
-)
+const creditDetail = computed(() => {
+  const { available, warning } = props.billing.credit
+  if (!available) return ''
+  if (card.value) return __('Used first. {0} pays the rest.', [card.value.label])
+  return warning ? __('Not enough for your next payment.') : __('Covers your next payment.')
+})
 </script>
 
 <template>
@@ -78,12 +81,20 @@ const creditDetail = computed(() =>
         </ListRow>
 
         <BillingRow
-          :label="__('Pay with')"
-          :value="card ? card.label : __('No card added')"
+          v-if="canAddCredit(billing) || billing.credit.available"
+          :label="__('Credit')"
+          :value="billing.credit.amount"
           :detail="creditDetail"
+        >
+          <Button v-if="canAddCredit(billing)" :label="__('Add credit')" @click="emit('add-credit')" />
+        </BillingRow>
+
+        <BillingRow
+          :label="__('Automatic payment')"
+          :value="card ? card.label : __('Not set up')"
           :is-empty="!card"
         >
-          <Button :label="card ? __('Change card') : __('Add card')" @click="emit('change-card')" />
+          <Button :label="card ? __('Change') : __('Set up')" @click="emit('change-card')" />
         </BillingRow>
 
         <BillingRow :label="__('Billing details')" :value="__('Name, address and tax ID on your invoices')">

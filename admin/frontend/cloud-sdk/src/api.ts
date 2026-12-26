@@ -63,6 +63,9 @@ export const getInvoicePdf = (invoice: string) => call<InvoicePdf>('get_invoice_
 export const createInvoiceCheckout = (invoice: string, redirectUrl: string) =>
   call<PaymentCheckout>('create_invoice_checkout', { invoice, redirect_url: redirectUrl })
 
+export const createTopupCheckout = (amount: number, redirectUrl: string, instrument?: string) =>
+  call<PaymentCheckout>('create_topup_checkout', { amount, redirect_url: redirectUrl, ...(instrument && { instrument }) })
+
 /** `status` is `paid` once the gateway captured the payment, else `pending`. */
 export const getCheckoutStatus = (reference: string) =>
   call<{ status: 'paid' | 'pending' | string }>('get_checkout_status', { reference })
