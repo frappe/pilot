@@ -98,6 +98,7 @@ class SiteProvisioner:
         self.install_apps(site, on_progress)
         self.write_pilot_communication_config(site)
         self.bench.write_common_site_config()
+        self.bench.resize_pgbouncer_pools(on_progress)
         extra_config = dict(self.site_config)
         if self.disable_scheduler:
             extra_config["pause_scheduler"] = 1

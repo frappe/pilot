@@ -446,6 +446,8 @@ class BenchConfig:
             "mariadb.port": self.mariadb.port,
             "postgres.port": self.postgres.port,
         }
+        if self.postgres.pgbouncer:
+            ports["postgres.pgbouncer_port"] = self.postgres.pgbouncer_port
         for name, port in ports.items():
             if not (self.port_min <= port <= self.port_max):
                 raise ConfigError(

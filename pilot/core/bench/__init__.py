@@ -610,6 +610,25 @@ class Bench:
                 f"Drop them first, then retry."
             )
 
+    def check_pgbouncer(self) -> None:
+        """Fail when `postgres.pgbouncer` is on but PgBouncer cannot run here."""
+        from pilot.core.bench.production import BenchProduction
+
+        BenchProduction(self).check_pgbouncer()
+
+    def setup_pgbouncer(self) -> list[str]:
+        """Start PgBouncer when `postgres.pgbouncer` is on and point the sites at the right address.
+        Return the sites whose login PgBouncer refused."""
+        from pilot.core.bench.production import BenchProduction
+
+        return BenchProduction(self).setup_pgbouncer()
+
+    def resize_pgbouncer_pools(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
+        """Share PostgreSQL's connections again after a site is added or dropped."""
+        from pilot.core.bench.production import BenchProduction
+
+        BenchProduction(self).resize_pgbouncer_pools(on_progress)
+
     def setup_nginx(self, on_progress: Callable[[str], None] = lambda message: None) -> None:
         """Write and install the nginx config for this production bench."""
         from pilot.core.bench.production import BenchProduction

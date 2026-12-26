@@ -56,7 +56,7 @@ class SiteDatabaseClone:
         """Drop only the generated destination database and its login."""
         name = self.generated_database_name
         if self.config["db_type"] == "postgres":
-            self.postgres_admin_sql(f'DROP DATABASE IF EXISTS "{name}";\nDROP ROLE IF EXISTS "{name}";')
+            self.postgres_admin_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE);\nDROP ROLE IF EXISTS "{name}";')
         else:
             from pilot.managers.database import MariaDBManager
 
