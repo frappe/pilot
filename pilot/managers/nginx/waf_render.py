@@ -37,6 +37,22 @@ class ModSecurityRenderer:
         "skip": "pass,ctl:ruleEngine=Off",
     }
 
+    # Requests that Frappe itself sends and the CRS refuses. Each rule drops one check, only where the
+    # value is harmless. They must load before the CRS rules. Ids 1003 to 1009 are reserved for them.
+    frappe_request_rules = (
+        # Socket.IO sends its packets as text/plain, and a random session id can look like SQL.
+        'SecRule REQUEST_FILENAME "@streq /socket.io/" "id:1003,phase:1,pass,nolog,t:none,'
+        'ctl:ruleRemoveById=920420,ctl:ruleRemoveTargetById=942100;ARGS:sid"',
+        # API paths end in method and document names, such as user_settings.save, not in file extensions.
+        r'SecRule REQUEST_FILENAME "@rx ^/api/(?!.*\.\.)" "id:1004,phase:1,pass,nolog,t:none,t:urlDecodeUni,'
+        'ctl:ruleRemoveById=920440"',
+        # Forms and number cards send the whole document as JSON, which the JSON-in-SQL check refuses.
+        'SecAction "id:1005,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942550;ARGS:doc"',
+        # Lists ask for all columns with exactly ["*"]. Any other value of `fields` is still checked.
+        'SecRule &ARGS:fields "@eq 1" "id:1006,phase:2,pass,nolog,t:none,chain"\n'
+        r'    SecRule ARGS:fields "@rx ^\[\x22\*\x22\]$" "t:none,ctl:ruleRemoveTargetById=942100;ARGS:fields"',
+    )
+
     def __init__(self, bench: "Bench") -> None:
         self.bench = bench
 
@@ -83,9 +99,9 @@ class ModSecurityRenderer:
             # libmodsecurity 3.0.16+ rejects a second one.
         )
 
-    @staticmethod
-    def render_overrides(waf: "WafConfig") -> str:
-        """The CRS paranoia and threshold overrides."""
+    @classmethod
+    def render_overrides(cls, waf: "WafConfig") -> str:
+        """The CRS paranoia, threshold and Frappe request overrides."""
         lines = [
             f'SecAction "id:1000,phase:1,pass,nolog,'
             f"setvar:tx.blocking_paranoia_level={waf.paranoia},"
@@ -97,6 +113,7 @@ class ModSecurityRenderer:
             # admin also use PUT, PATCH and DELETE, and the Frappe 16 desk reads with QUERY.
             "SecAction \"id:1002,phase:1,pass,nolog,"
             "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE QUERY'\"",
+            *cls.frappe_request_rules,
         ]
         for index, path in enumerate(waf.exempt_paths):
             lines.append(
