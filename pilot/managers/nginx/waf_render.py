@@ -37,7 +37,7 @@ class ModSecurityRenderer:
         "skip": "pass,ctl:ruleEngine=Off",
     }
 
-    # Requests that Frappe itself sends and the CRS refuses. Each rule drops one check, only where the
+    # Requests that Frappe and browsers send and the CRS refuses. Each rule drops one check, only where the
     # value is harmless. They must load before the CRS rules. Ids 1003 to 1009 are reserved for them.
     frappe_request_rules = (
         # Socket.IO sends its packets as text/plain, and a random session id can look like SQL.
@@ -51,6 +51,9 @@ class ModSecurityRenderer:
         # Lists ask for all columns with exactly ["*"]. Any other value of `fields` is still checked.
         'SecRule &ARGS:fields "@eq 1" "id:1006,phase:2,pass,nolog,t:none,chain"\n'
         r'    SecRule ARGS:fields "@rx ^\[\x22\*\x22\]$" "t:none,ctl:ruleRemoveTargetById=942100;ARGS:fields"',
+        # Frappe reads only its own cookies. Analytics cookies hold JSON keys such as PostHog's
+        # $initial_person_info, which the MongoDB check reads as the $in operator.
+        'SecAction "id:1007,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942290;REQUEST_COOKIES"',
     )
 
     def __init__(self, bench: "Bench") -> None:
