@@ -24,15 +24,13 @@ class SlowQueryProvider(WindowedLogProvider):
         """The slow query overview."""
         from pilot.config import BenchConfig
         from pilot.config.monitor import slow_query_log_path
-        from pilot.core.database import make_database
-        from pilot.core.database.engines import MariaDB
+        from pilot.core.database.host import DatabaseHost
         from pilot.core.database.slow_queries import SlowQueryLog
 
         config = BenchConfig.read(self._bench_root)
         if config.db_type != "mariadb":
             return {"enabled": False, "unsupported": True, "sites": [], "counts": [], "durations": []}
-        database = make_database(config)
-        if not isinstance(database, MariaDB) or not database.is_slow_log_enabled():
+        if not DatabaseHost.for_config(config, self._bench_root.parent).is_slow_log_enabled:
             return {"enabled": False, "sites": [], "counts": [], "durations": []}
 
         site_by_db = self._site_by_db()

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.exceptions import DatabaseError
 from pilot.tasks import Task, step
 
@@ -30,16 +29,20 @@ class SetPerformanceSchemaTask(Task):
         lambda self: f"{'Enabling' if self.state == 'enabled' else 'Disabling'} Performance Schema",
     )
     def configure(self) -> None:
-        """Change the Performance Schema setting."""
-        DatabaseQuickActions(self.bench.config).set_performance_schema(
-            self.state == "enabled",
-            restart_executor=self.restart,
-        )
+        """Change the Performance Schema setting, with the restart in its own step."""
+        with ExitStack() as restart_step:
 
-    @step("restart", "Restarting MariaDB", icon="lucide-refresh-cw")
-    def restart(self, callback: Callable[[], None]) -> None:
-        """Run the restart in a step."""
-        callback()
+            def show_restart(progress: str) -> None:
+                if progress == "restart_started":
+                    restart_step.enter_context(
+                        self.step("restart", "Restarting MariaDB", "lucide-refresh-cw")
+                    )
+                elif progress == "restart_failed":
+                    self.mark_step_failed("restart")
+                else:
+                    restart_step.close()
+
+            self.bench.database_host.set_performance_schema(self.state == "enabled", on_progress=show_restart)
 
 
 if __name__ == "__main__":

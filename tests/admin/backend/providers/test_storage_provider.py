@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 from pilot.config import BenchConfig
 from pilot.core.database.base import StorageComponent
 
+ENGINE = "pilot.core.database.host.handlers.make_database"
+
 
 def _write_bench(bench_root: Path, db_type: str = "mariadb") -> None:
     bench_root.mkdir(parents=True, exist_ok=True)
@@ -46,7 +48,7 @@ def test_mariadb_breakdown_shapes_schemas_and_reconciles_core(tmp_path: Path) ->
     ]
     db = _mock_database({"site1_db": 500, "mysql": 100}, components, str(tmp_path))
 
-    with patch("admin.backend.providers.server.storage.make_database", return_value=db):
+    with patch(ENGINE, return_value=db):
         breakdown = StorageProvider(tmp_path)._database_breakdown(1000)
 
     assert breakdown == DatabaseBreakdown(
@@ -76,7 +78,7 @@ def test_postgres_breakdown_reports_wal_and_server_log(tmp_path: Path) -> None:
     ]
     db = _mock_database({"site1_db": 500, "postgres": 60}, components, "/pg/data")
 
-    with patch("admin.backend.providers.server.storage.make_database", return_value=db):
+    with patch(ENGINE, return_value=db):
         breakdown = StorageProvider(tmp_path)._database_breakdown(2000)
 
     assert breakdown.engine == "postgres"
@@ -94,7 +96,7 @@ def test_core_bytes_is_unknown_without_a_measured_data_directory(tmp_path: Path)
     _write_bench(tmp_path)
     db = _mock_database({"site1_db": 500}, [StorageComponent("binlog", "binary log", 50)], None)
 
-    with patch("admin.backend.providers.server.storage.make_database", return_value=db):
+    with patch(ENGINE, return_value=db):
         breakdown = StorageProvider(tmp_path)._database_breakdown(None)
 
     assert breakdown.core_bytes is None

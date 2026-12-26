@@ -12,6 +12,7 @@ from pilot.core.bench import Bench
 from pilot.core.bench.storage import BenchStorage
 
 measure_database_directory = BenchStorage.get_database_directory_bytes
+ENGINE = "pilot.core.database.host.handlers.make_database"
 
 
 @pytest.fixture(autouse=True)
@@ -198,9 +199,10 @@ def test_database_directory_is_measured_when_readable(tmp_path: Path) -> None:
     data_dir.mkdir()
     (data_dir / "ibdata1").write_bytes(b"x" * 65536)
     bench = Bench(tmp_path)
-    bench._db = Mock(get_data_directory=Mock(return_value=str(data_dir)))
+    engine = Mock(get_data_directory=Mock(return_value=str(data_dir)))
 
-    assert measure_database_directory(bench.storage) >= 65536
+    with patch(ENGINE, return_value=engine):
+        assert measure_database_directory(bench.storage) >= 65536
 
 
 @pytest.mark.parametrize(
@@ -210,6 +212,6 @@ def test_database_directory_is_measured_when_readable(tmp_path: Path) -> None:
 def test_database_directory_is_none_when_it_cannot_be_measured(tmp_path: Path, get_data_directory) -> None:
     _write_bench(tmp_path)
     bench = Bench(tmp_path)
-    bench._db = Mock(get_data_directory=get_data_directory)
 
-    assert measure_database_directory(bench.storage) is None
+    with patch(ENGINE, return_value=Mock(get_data_directory=get_data_directory)):
+        assert measure_database_directory(bench.storage) is None

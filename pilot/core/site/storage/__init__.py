@@ -118,7 +118,7 @@ class SiteStorageCollector:
         ask - each site owns a file under its own directory."""
         if self.bench.config.db_type == "sqlite":
             return {site.config.name: DiskUsage(site.path / "db").bytes for site in sites}
-        sizes = self.bench.db.get_schema_sizes()
+        sizes = self.bench.database_host.get_schema_sizes()
         return {
             site.config.name: sizes.get(site.config_file.read().get("db_name", ""), 0)
             for site in sites

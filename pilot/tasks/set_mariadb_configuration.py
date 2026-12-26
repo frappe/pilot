@@ -4,7 +4,6 @@ import json
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pilot.core.database.configurations import DatabaseConfigurations
 from pilot.exceptions import DatabaseError
 from pilot.tasks import Task, step
 
@@ -27,7 +26,7 @@ class SetMariaDBConfigurationTask(Task):
             value = json.loads(self.value_json)
         except (TypeError, json.JSONDecodeError) as exc:
             raise DatabaseError("The MariaDB configuration value is invalid.") from exc
-        DatabaseConfigurations(self.bench.config).set(self.variable, value)
+        self.bench.database_host.set_configuration(self.variable, value)
 
 
 if __name__ == "__main__":

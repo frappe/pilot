@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from pilot.core.bench.site_aliases import SiteAliases
     from pilot.core.bench.site_templates import SiteTemplates
     from pilot.core.bench.storage import BenchStorage
-    from pilot.core.database import Database
+    from pilot.core.database.host import DatabaseHost
     from pilot.core.notification import NotificationStore
     from pilot.core.notification.notifier import Notifier
     from pilot.core.site import Site
@@ -48,7 +48,6 @@ class Bench:
 
         self.config = config
         self.path = bench_path
-        self._db: "Database | None" = None
 
     @staticmethod
     def _resolve_path(path_or_name: str | Path) -> Path:
@@ -92,13 +91,11 @@ class Bench:
         ).run(on_progress)
 
     @property
-    def db(self) -> "Database":
-        """The bench database connection, created on first use."""
-        if self._db is None:
-            from pilot.core.database import make_database
+    def database_host(self) -> "DatabaseHost":
+        """The host that runs this bench's database server."""
+        from pilot.core.database.host import DatabaseHost
 
-            self._db = make_database(self.config)
-        return self._db
+        return DatabaseHost.for_config(self.config, self.path.parent)
 
     def clone(self, name: str, on_progress=print, *, branch="default", app_branches=None) -> "Bench":
         """Clone this bench under a new name."""

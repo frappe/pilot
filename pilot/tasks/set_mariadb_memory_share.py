@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.tasks import Task, step
 
 
@@ -20,7 +19,7 @@ class SetMariaDBMemoryShareTask(Task):
     @step("configure", lambda self: f"Set the database memory split to {round(self.memory_share * 100)}%")
     def run(self) -> None:
         """Set the MariaDB memory share."""
-        DatabaseQuickActions(self.bench.config).set_memory_share(self.memory_share, self.bench.path.parent)
+        self.bench.database_host.set_memory_share(self.memory_share)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.exceptions import DatabaseError
 from pilot.tasks import Task, step
 
@@ -26,7 +25,7 @@ class SetMaxDatabaseConnectionsTask(Task):
         """Set max_connections."""
         if type(self.max_connections) is not int:
             raise DatabaseError("Max DB connections must be a whole number.")
-        DatabaseQuickActions(self.bench.config).set_max_connections(self.max_connections)
+        self.bench.database_host.set_max_connections(self.max_connections)
 
 
 if __name__ == "__main__":
