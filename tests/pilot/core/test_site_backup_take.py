@@ -49,6 +49,20 @@ def test_a_backup_returns_its_own_run_while_another_one_is_written(tmp_path: Pat
     ]
 
 
+def test_a_backup_leaves_the_pilot_token_out_of_its_site_config(tmp_path: Path, no_estimate) -> None:
+    bench, _ = _site_with_backups(tmp_path)
+
+    def frappe_backup(argv, **kwargs):
+        staging = Path(argv[argv.index("--backup-path") + 1])
+        config = {"encryption_key": "kept", "pilot_auth_token": "host-only"}
+        (staging / "20261015_020000-site1-site_config_backup.json").write_text(json.dumps(config))
+
+    with patch("pilot.internal.command.run_command", side_effect=frappe_backup):
+        _, files = bench.site("site1.localhost").backups.take(with_files=False)
+
+    assert json.loads(files[0].read_text()) == {"encryption_key": "kept"}
+
+
 def test_a_backup_never_overwrites_a_run_from_the_same_second(tmp_path: Path, no_estimate) -> None:
     bench, backups = _site_with_backups(tmp_path)
     (backups / "20261015_020000-site1-database.sql.gz").write_text("other run")

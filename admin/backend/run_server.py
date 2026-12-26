@@ -50,6 +50,7 @@ def main() -> None:
     if not skip_watchdog:
         from admin.backend.watchdog import AdminProcessOwner, install_idle_watchdog
 
+<<<<<<< HEAD
         install_idle_watchdog(
             app,
             bench_root,
@@ -61,6 +62,20 @@ def main() -> None:
     # werkzeug's reloader spawns (WERKZEUG_RUN_MAIN is set in that child).
     if args.dev and not os.environ.get("WERKZEUG_RUN_MAIN"):
         _start_vite_watch()
+=======
+def serve(sockets: list[socket.socket] | None) -> None:
+    """Serve the Admin until it stops. The task worker takes the stop signals before uvicorn does, so
+    uvicorn passes a signal on to it, and the worker drains once the requests are done."""
+    from pilot.core.bench.pilot_tokens import PilotTokenRenewal
+    from pilot.managers.task import TaskWorkerControl
+
+    arguments = get_arguments()
+    TaskWorkerControl(Path(arguments.bench_root)).start_background_worker()
+    PilotTokenRenewal(Path(arguments.bench_root)).start(threading.Event())
+    # uvicorn raises Ctrl+C again once it has stopped, as its own command line expects.
+    with contextlib.suppress(KeyboardInterrupt):
+        AdminServer(get_server_config(arguments.port)).run(sockets=sockets)
+>>>>>>> 647af9d (feat(auth): Renew site Pilot tokens and keep them out of backups (#1134))
 
     if not args.dev or os.environ.get("WERKZEUG_RUN_MAIN"):
         from pilot.managers.task import TaskWorkerControl
