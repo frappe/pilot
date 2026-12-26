@@ -11,6 +11,8 @@ from pilot.config.monitor import get_central_request_log
 from pilot.exceptions import BenchError
 from pilot.internal.jsonl_log import utc_now
 
+DEFAULT_TIMEOUT = 10  # seconds
+
 
 class CentralClientError(BenchError):
     """A Central call failed. `status_code` is Central's status when it answered
@@ -57,6 +59,7 @@ class CentralClient:
     """Central transport using this host's pilot token."""
 
     TOKEN_HEADER = "X-Pilot-Token"
+    SITE_HEADER = "X-Pilot-Site"
 
     def datum_token(self) -> dict[str, Any]:
         """The JWT to present to Datum, for metrics and logs alike, plus its TTL, resource
@@ -120,13 +123,18 @@ class CentralClient:
         http_method: str,
         data: dict[str, Any] | None = None,
         query: dict[str, str] | None = None,
+        site: str | None = None,
+        timeout: int = DEFAULT_TIMEOUT,
     ) -> Any:
         """Call a Central pilot-API method, returning its result with the
-        ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable."""
+        ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable.
+        `site` names the site that the call is for; the caller must have authorized it."""
         endpoint, token = self._credentials()
 
         # Cloudflare's Browser Integrity Check blocks urllib's default User-Agent with HTTP 403.
         headers = {self.TOKEN_HEADER: token, "User-Agent": "pilot"}
+        if site:
+            headers[self.SITE_HEADER] = site
         body = None
         if data is not None:
             # Frappe dispatches a body-level cmd before the method in the URL.
@@ -140,7 +148,7 @@ class CentralClient:
             url = f"{url}?{urllib.parse.urlencode(query)}"
         request = urllib.request.Request(url, data=body, method=http_method, headers=headers)
         try:
-            payload = self._send(request, endpoint)
+            payload = self._send(request, endpoint, timeout)
         except CentralClientError:
             self._record(method_path, "failed")
             raise
@@ -151,10 +159,10 @@ class CentralClient:
         return payload
 
     @staticmethod
-    def _send(request: urllib.request.Request, endpoint: str) -> Any:
+    def _send(request: urllib.request.Request, endpoint: str, timeout: int) -> Any:
         """One request. Raises CentralClientError when Central rejects it or cannot be reached."""
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode())
         except urllib.error.HTTPError as exc:
             body = exc.read()
