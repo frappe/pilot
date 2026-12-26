@@ -42,6 +42,8 @@ Only these routes answer without a session: `GET /health`, `GET /bootstrap`, and
 
 A `?sid=<token>` link is exchanged for a session cookie by `POST /auth/session`. Setup links (`Session.issue_setup_link_token`) live one hour and mint a 3-hour session; a password login mints the full 24 hours.
 
+A login token from Central can have a `user` claim, `{"email": "...", "full_name": "..."}`, that names who signed in. Pilot copies it into the session, also when 2FA setup or `POST /auth/sessions/revoke/all` replaces that session. The audit log records the email as `actor`. The claim grants nothing. `actor` is empty for a token without the claim, such as a password login.
+
 ## Response Shape
 
 Prefer small response models that match UI needs. Include stable ids, names, status, and task ids. Avoid returning raw config objects when only a few fields are needed.
