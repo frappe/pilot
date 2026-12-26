@@ -100,6 +100,21 @@ def test_host_owner_detects_site_alias(tmp_path: Path) -> None:
     assert BenchDirectory.siblings_of(benches / "beta").get_host_owner("www.shop.example.com") == "alpha"
 
 
+def test_host_owner_skips_malformed_domains_and_reads_the_rest(tmp_path: Path) -> None:
+    benches = tmp_path / "benches"
+    sites = ["broken.localhost", "shop.localhost"]
+    bench = _make_bench(benches, "alpha", admin_domain="alpha-admin.localhost", sites=sites)
+    broken = bench / "sites" / "broken.localhost" / "site_config.json"
+    broken.write_text('{"domains": 1, "cert_name": "pinned.example.com"}')
+    (bench / "sites" / "shop.localhost" / "site_config.json").write_text('{"domains": ["www.example.com"]}')
+
+    directory = BenchDirectory.siblings_of(benches / "beta")
+
+    assert directory.get_host_owner("fresh.localhost") is None
+    assert directory.get_host_owner("pinned.example.com") == "alpha"
+    assert directory.get_host_owner("www.example.com") == "alpha"
+
+
 def test_normalize_host() -> None:
     assert normalize_host("Admin.Example.COM.") == "admin.example.com"
     assert normalize_host("") == ""

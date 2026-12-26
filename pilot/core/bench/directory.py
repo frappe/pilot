@@ -84,7 +84,9 @@ class BenchDirectory:
         if not isinstance(config, dict):
             return set()
         hosts = set()
-        for alias in config.get("domains", []) or []:
+        domains = config.get("domains")
+        # One malformed site must not block new sites on every bench of the host.
+        for alias in domains if isinstance(domains, list) else []:
             name = alias.get("domain") if isinstance(alias, dict) else alias
             if name:
                 hosts.add(normalize_host(str(name)))
