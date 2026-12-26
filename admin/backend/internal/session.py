@@ -390,9 +390,9 @@ class Session:
         configured = config.get("pilot_auth_token") if isinstance(config, dict) else None
         if not isinstance(configured, str):
             return False
-        return hmac.compare_digest(configured, token) or self._was_just_replaced(token, configured)
+        return hmac.compare_digest(configured, token) or self._is_recently_replaced(token, configured)
 
-    def _was_just_replaced(self, token: str, current: str) -> bool:
+    def _is_recently_replaced(self, token: str, current: str) -> bool:
         """Whether the site's current token replaced this one a moment ago."""
         claims = self._decode_local(current)
         if claims is None or time.time() - claims["iat"] > self.REPLACED_PILOT_TOKEN_SECONDS:

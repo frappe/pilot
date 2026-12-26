@@ -40,7 +40,6 @@ class PilotTokenRenewal:
 
         bench = Bench(self.bench_root)
         session = Session(bench)
-        # bench.sites() parses every config first, so one malformed config would fail them all.
         for config_path in sorted(bench.sites_path.glob("*/site_config.json")):
             name = config_path.parent.name
             # A rename leaves a link under the old name for a while.
