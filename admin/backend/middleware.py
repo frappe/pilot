@@ -40,7 +40,7 @@ def is_request_authenticated(bench) -> bool:
     token = token or request.cookies.get("sid")
     if not token:
         return False
-    claims = decode_session_token(token, bench, client_ip())
+    claims = decode_session_token(token, bench, client_ip(), is_direct=is_direct_local_call())
     if claims is None:
         return False
     g.jwt_claims = claims
@@ -73,11 +73,11 @@ def session_cookie() -> tuple[str, str]:
     return ("pilot_sid", "/_pilot/") if is_site_mount() else ("sid", "/")
 
 
-def decode_session_token(token: str, bench, ip: str = "unknown") -> dict | None:
+def decode_session_token(token: str, bench, ip: str = "unknown", is_direct: bool = False) -> dict | None:
     """Verify a token via Session (local HS256, then the bench's remote JWKS keys)."""
     from admin.backend.internal.session import Session
 
-    return Session(bench).verify_token(token, ip)
+    return Session(bench).verify_token(token, ip, is_direct=is_direct)
 
 
 def is_bench_scoped() -> bool:
@@ -223,6 +223,19 @@ def is_cross_site_cookie_request() -> bool:
     if request.method in frozenset({"GET", "HEAD", "OPTIONS"}) or g.jwt_token != request.cookies.get("sid"):
         return False
     return request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+
+
+def is_direct_local_call() -> bool:
+    """Whether a process on this host called the Admin itself. nginx also connects over loopback,
+    but it always adds these headers, and its caller cannot remove them."""
+    if "X-Real-IP" in request.headers or "X-Forwarded-For" in request.headers:
+        return False
+    try:
+        peer = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return False
+    # A dual-stack socket reports an IPv4 caller as ::ffff:127.0.0.1.
+    return (getattr(peer, "ipv4_mapped", None) or peer).is_loopback
 
 
 def client_ip(default: str = "unknown") -> str:

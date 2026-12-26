@@ -150,7 +150,9 @@ class Session:
 
     DEFAULT_TTL = 24 * 3600
     LOGIN_TTL = 5 * 60
-    PILOT_TOKEN_TTL = 365 * 24 * 3600
+    PILOT_TOKEN_TTL = 3 * 3600
+    # Frappe caches a site's config for one minute, so the site still sends the token it had before.
+    REPLACED_PILOT_TOKEN_SECONDS = 2 * 60
     # The setup link, and so the session redeeming it, live 3h - shorter than a password
     # login because the link travels in a URL, over plain http.
     SETUP_SESSION_TTL = 3 * 3600
@@ -231,21 +233,37 @@ class Session:
             raise ValueError("Site name is required.")
         return self.issue_session_token(scope="site", site=site, ttl=ttl)[0]
 
-    def issue_pilot_token(self, site: str) -> str:
-        """Mint the long-lived site token stored in site_config.json. It has no jti: it is
-        accepted while it matches that file, so revoking sessions does not cut the site off."""
+    def issue_pilot_token(self, site: str, replaces: str = "") -> str:
+        """Mint the site token stored in site_config.json. It has no jti: it is accepted while
+        it matches that file, so revoking sessions does not cut the site off. The token it
+        replaces is accepted for a moment more."""
         if not site:
             raise ValueError("Site name is required.")
-        return self._encode(ttl=self.PILOT_TOKEN_TTL, scope="site", site=site)
+        replaced_key = self._token_key(replaces) if replaces else None
+        return self._encode(ttl=self.PILOT_TOKEN_TTL, scope="site", site=site, replaces=replaced_key)
 
-    def verify_token(self, token: str, ip: str = "unknown") -> dict | None:
+    def is_pilot_token_due(self, token: str, site: str) -> bool:
+        """Whether the site's Pilot token needs a replacement: less than half its life is left, or
+        it is invalid, for another site or issued for longer than a Pilot token lives now."""
+        claims = self._decode_local(token)
+        if claims is None or claims.get("site") != site:
+            return True
+        remaining = claims["exp"] - time.time()
+        return not self.PILOT_TOKEN_TTL / 2 < remaining <= self.PILOT_TOKEN_TTL
+
+    def verify_token(self, token: str, ip: str = "unknown", is_direct: bool = False) -> dict | None:
         """Verify a token: local HS256 first, then the bench's JWKS keys if configured.
 
         A local token must also be one this bench issued. A token whose jti has been revoked
         is rejected. Otherwise its entry in the active tracker is refreshed with this
         request's IP and time.
+
+        `is_direct` marks a call from this host that no proxy forwarded. A host that slept past
+        the expiry wakes with an expired Pilot token, and such a call may use it until the renewal.
         """
         claims = self._decode_local(token)
+        if claims is None and is_direct:
+            claims = self._decode_expired_pilot_token(token)
         is_local = claims is not None
         if claims is None:
             claims = self._decode_jwks(token)
@@ -370,7 +388,16 @@ class Session:
         except (OSError, json.JSONDecodeError) as exc:
             raise ConfigError("Site configuration is unavailable.") from exc
         configured = config.get("pilot_auth_token") if isinstance(config, dict) else None
-        return isinstance(configured, str) and hmac.compare_digest(configured, token)
+        if not isinstance(configured, str):
+            return False
+        return hmac.compare_digest(configured, token) or self._was_just_replaced(token, configured)
+
+    def _was_just_replaced(self, token: str, current: str) -> bool:
+        """Whether the site's current token replaced this one a moment ago."""
+        claims = self._decode_local(current)
+        if claims is None or time.time() - claims["iat"] > self.REPLACED_PILOT_TOKEN_SECONDS:
+            return False
+        return hmac.compare_digest(claims.get("replaces", ""), self._token_key(token))
 
     @staticmethod
     def _token_key(token: str) -> str:
@@ -384,6 +411,7 @@ class Session:
         jti: str | None = None,
         site: str | None = None,
         user: dict | None = None,
+        replaces: str | None = None,
     ) -> str:
         """A signed token."""
         now = int(time.time())
@@ -394,9 +422,18 @@ class Session:
             payload["site"] = site
         if user:
             payload["user"] = user
+        if replaces:
+            payload["replaces"] = replaces
         return hs256_jwt.encode(payload, self.ensure_jwt_secret())
 
-    def _decode_local(self, token: str) -> dict | None:
+    def _decode_expired_pilot_token(self, token: str) -> dict | None:
+        """The claims of a Pilot token whatever its expiry, or None for any other token."""
+        claims = self._decode_local(token, verify_expiry=False)
+        if claims is None or claims.get("jti") or claims.get("scope") != "site":
+            return None
+        return claims
+
+    def _decode_local(self, token: str, verify_expiry: bool = True) -> dict | None:
         """The claims of a locally signed token, or None."""
         import jwt
 
@@ -404,7 +441,12 @@ class Session:
         if not token or not secret:
             return None
         try:
-            return jwt.decode(token, secret, algorithms=["HS256"], options={"require": ["exp"]})
+            return jwt.decode(
+                token,
+                secret,
+                algorithms=["HS256"],
+                options={"require": ["exp"], "verify_exp": verify_expiry},
+            )
         except jwt.InvalidTokenError:
             return None
 
