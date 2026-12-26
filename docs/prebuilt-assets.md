@@ -157,7 +157,17 @@ git clone https://github.com/frappe/pilot
 pilot/scripts/build-app-assets.sh <app checkout> <frappe branch> <output dir>
 ```
 
-It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps also needs uv, which the script installs into `~/.local` when it is missing. It installs JS dependencies with the same rules as Pilot on a server. See [JS dependencies](production.md#js-dependencies). When yarn or pnpm is missing, it installs the tool into `~/.local`. It writes the archive and its checksum to the output directory.
+It needs git, Python 3.11 or later, and Node.js 24. An app with Studio apps or gettext translations also needs uv, which the script installs into `~/.local` when it is missing. It installs JS dependencies with the same rules as Pilot on a server. See [JS dependencies](production.md#js-dependencies). When yarn or pnpm is missing, it installs the tool into `~/.local`. It writes the archive and its checksum to the output directory.
+
+## Translations
+
+For apps with gettext sources on supported Frappe versions, CI compiles the app's
+translations into the existing asset archive. Pilot checks the compiler and source
+files against the checkout, verifies all catalogs and replaces only changed files
+in `sites/assets/locale`. Other apps and locally added catalogs are left alone.
+
+A compiler or source mismatch falls back to a local build. Archives without
+translations still install as before. JS dependency installation is unchanged.
 
 ## Troubleshooting
 

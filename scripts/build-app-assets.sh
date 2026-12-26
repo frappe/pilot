@@ -50,7 +50,9 @@ EOF
 # A substitution, so a malformed pyproject.toml stops the build.
 spa_output=$(spa_settings)
 spas=()
-[ -n "$spa_output" ] && mapfile -t spas <<< "$spa_output"
+if [ -n "$spa_output" ]; then
+    while IFS= read -r spa; do spas+=("$spa"); done <<< "$spa_output"
+fi
 has_build_script() {
     python3 -c 'import json, sys; sys.exit("build" not in json.load(open(sys.argv[1])).get("scripts", {}))' \
         "$app_dir/package.json" 2>/dev/null
@@ -94,7 +96,7 @@ for slug in $required_output; do
         branch_args=(--branch "$frappe_branch")
     fi
     echo "==> Checking out required app $slug"
-    git clone --quiet --depth 1 "${branch_args[@]}" "$github_url/$slug" "$bench/apps/${slug##*/}"
+    git clone --quiet --depth 1 ${branch_args[@]+"${branch_args[@]}"} "$github_url/$slug" "$bench/apps/${slug##*/}"
 done
 # A copy, not a symlink: frappe-ui finds the app by walking up the real path to apps/.
 cp -a "$app_dir" "$bench/apps/$app"
@@ -119,11 +121,12 @@ if [ "$app" != frappe ]; then
     install_js_dependencies "$bench/apps/frappe"
 fi
 build_dirs=()
-for spa in "${spas[@]}"; do
+# Bash 3 treats an empty array as unset under nounset.
+for spa in ${spas[@]+"${spas[@]}"}; do
     read -r build_dir _ _ <<< "$spa"
     [ "$build_dir" != "-" ] && build_dirs+=("$build_dir")
 done
-install_js_dependencies "$app_dir" "${build_dirs[@]}"
+install_js_dependencies "$app_dir" ${build_dirs[@]+"${build_dirs[@]}"}
 
 # As `bench build` does: bundles import "<app>/public/node_modules/...", such as Frappe's desk.bundle.scss.
 for name in "${apps[@]}"; do
@@ -154,23 +157,37 @@ has_studio_apps() {
 }
 # The `after_app_build` hook builds them in Python into <app>/public/app_builds, so this needs
 # Frappe's Python package. The build reads no database, so mysqlclient and its headers are left out.
-if [ -f "$bench/apps/frappe/studio/frontend/package.json" ] && has_studio_apps; then
-    echo "==> Building Studio apps"
+prepare_python() {
+    [ ! -x "$work/env/bin/python" ] || return 0
     command -v uv > /dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
-    install_js_dependencies "$bench/apps/frappe/studio/frontend"
     echo "mysqlclient; python_version < '0'" > "$work/overrides.txt"
     # Editable, so Frappe finds the editor in this clone; uv takes the Python Frappe requires.
     (cd "$bench/apps/frappe" && uv venv --quiet "$work/env")
     VIRTUAL_ENV="$work/env" uv pip install --quiet --override "$work/overrides.txt" -e "$bench/apps/frappe"
+}
+if [ -f "$bench/apps/frappe/studio/frontend/package.json" ] && has_studio_apps; then
+    echo "==> Building Studio apps"
+    install_js_dependencies "$bench/apps/frappe/studio/frontend"
+    prepare_python
     (cd "$bench/sites" && PYTHONPATH="$app_dir" "$work/env/bin/python" -c \
         'import sys; from frappe.studio.build import build_standard_apps; build_standard_apps(sys.argv[1:])' "$app")
+fi
+
+# Older branches cannot direct the compiler to a separate output directory.
+if [ -f "$bench/apps/frappe/frappe/gettext/translate.py" ] &&
+    grep -q FRAPPE_BENCH_ROOT "$bench/apps/frappe/frappe/utils/__init__.py" &&
+    compgen -G "$app_dir/$app/locale/*.po" >/dev/null; then
+    echo "==> Compiling translations for $app"
+    prepare_python
+    (cd "$bench" && PYTHONPATH="$pilot_root:$app_dir" "$work/env/bin/python" \
+        "$pilot_root/scripts/build-translations.py" "$app" "$work/translations")
 fi
 
 # esbuild bundles are optional (an app may only ship a SPA); declared SPA paths are not.
 paths=()
 [ -d "$app_dir/$app/public/dist" ] && paths+=("$app/public/dist")
 [ -d "$app_dir/$app/public/app_builds" ] && paths+=("$app/public/app_builds")
-for spa in "${spas[@]}"; do
+for spa in ${spas[@]+"${spas[@]}"}; do
     read -r _ out index <<< "$spa"
     for path in "$out" "$index"; do
         [ "$path" = "-" ] && continue
@@ -186,7 +203,7 @@ while IFS= read -r path; do
     path=${path%/}
     case "$path" in */node_modules | */node_modules/*) continue ;; esac
     covered=
-    for published in "${paths[@]}"; do
+    for published in ${paths[@]+"${paths[@]}"}; do
         case "$path" in "$published" | "$published"/*) covered=1 ;; esac
     done
     [ -z "$covered" ] && paths+=("$path")
@@ -218,7 +235,8 @@ print(json.dumps(manifest, indent=1))
 EOF
 archive="$app-$commit.tar.gz"
 tar_args=(-C "$work" manifest.json)
+[ ! -d "$work/translations" ] || tar_args+=(translations)
 [ ${#paths[@]} -gt 0 ] && tar_args+=(-C "$app_dir" "${paths[@]}")
 tar -czf "$out_dir/$archive" "${tar_args[@]}"
-(cd "$out_dir" && sha256sum "$archive" > "$archive.sha256")
+(cd "$out_dir" && shasum -a 256 "$archive" > "$archive.sha256")
 echo "==> Wrote $out_dir/$archive"

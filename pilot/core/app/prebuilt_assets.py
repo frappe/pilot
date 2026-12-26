@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pilot.core.app import translation_assets
 from pilot.exceptions import BenchError
 
 if TYPE_CHECKING:
@@ -95,7 +96,11 @@ class PrebuiltAssets:
                 return False
             if digest != expected:
                 raise BenchError(f"Prebuilt assets for {name} do not match their checksum.")
-            self._swap_in(archive, Path(work) / "files", commit)
+            try:
+                self._swap_in(archive, Path(work) / "files", commit)
+            except translation_assets.IncompatibleTranslations as error:
+                print(f"  Building from source: {error}")
+                return False
         return True
 
     @property
@@ -134,6 +139,9 @@ class PrebuiltAssets:
                 raise BenchError(f"Prebuilt assets list {str(path)!r} but do not contain it.")
         self.asset_maps = self._asset_maps(manifest)
         self._validate_asset_files(extracted, paths)
+        translations = extracted / "translations"
+        if translations.is_dir():
+            translation_assets.install(self.app.bench.path, self.app.path, self.app.module_name, translations)
         self.has_studio_apps = Path(self.app.module_name, "public", "app_builds") in paths
         has_own = (extracted / self.app.module_name / APP_PAGE_ISLAND_DIR).is_dir()
         # Other apps' pages still live in the shared build: keep it, so Frappe's page build moves them.
