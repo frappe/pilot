@@ -83,6 +83,10 @@ class ModSecurityRenderer:
         r'    SecRule REQUEST_FILENAME "@rx \.number_card\.(?:get_result|get_percentage_difference)$" '
         '"t:none,t:urlDecodeUni,'
         'ctl:ruleRemoveTargetById=932130;ARGS:doc,ctl:ruleRemoveTargetById=933135;ARGS:doc"',
+        # The desk names a new, unsaved document new-<doctype>-<hash>, and new-item and new-event read as
+        # PowerShell cmdlets. A saved document keeps the PowerShell check.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1011,phase:2,pass,nolog,t:none,chain"\n'
+        r'    SecRule ARGS:doc "@rx \x22__islocal\x22\s*:\s*1\b" "t:none,ctl:ruleRemoveTargetById=932120;ARGS:doc"',
     )
 
     def __init__(self, bench: "Bench") -> None:

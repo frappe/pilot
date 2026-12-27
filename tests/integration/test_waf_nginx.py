@@ -88,11 +88,15 @@ _SQL = "1' or '1'='1"
 _CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
 _XSS_DOC = '{"description": "onclick=alert(1)"}'
 _SAVED_DOC = json.dumps({"doctype": "Sales Order", "items": [{"item_code": "A", "item_tax_rate": "{}"}]})
+_NEW_ITEM = json.dumps({"doctype": "Item", "__islocal": 1, "name": "new-item-qrx2t1", "item_code": "A"})
 _DYNAMIC_CARD = json.dumps(
     {
         "doctype": "Number Card",
         "dynamic_filters_json": '[["Sales Invoice","posting_date",">=","${frappe.datetime.get_today()}"]]',
     }
+)
+_POWERSHELL_DOC = json.dumps(
+    {"doctype": "ToDo", "name": "abc", "description": "powershell -enc ZQBj ; Invoke-WebRequest http://x"}
 )
 _FILTER_PAGE = "/desk/sales-order?name=" + urllib.parse.quote('["like","%a%"]')
 _POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
@@ -183,6 +187,10 @@ _FORM = "application/x-www-form-urlencoded"
             {"method": "POST", "content_type": _FORM, "doc": _SAVED_DOC},
         ),
         (
+            "/api/method/frappe.desk.form.save.savedocs",
+            {"method": "POST", "content_type": _FORM, "doc": _NEW_ITEM},
+        ),
+        (
             "/api/method/frappe.desk.doctype.number_card.number_card.get_result",
             {"method": "QUERY", "content_type": _FORM, "doc": _DYNAMIC_CARD},
         ),
@@ -226,6 +234,15 @@ def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> 
         ("/socket.io/", {"q": _SQL}),
         ("/api/resource/User", {"filters": '{"$in": [1]}'}),
         ("/login", {"cookie": "note=<script>alert(1)</script>"}),
+        # A saved document keeps the PowerShell check.
+        (
+            "/api/method/frappe.desk.form.save.savedocs",
+            {"method": "POST", "content_type": _FORM, "doc": _POWERSHELL_DOC},
+        ),
+        (
+            "/api/method/frappe.desk.doctype.number_card.number_card.get_result",
+            {"method": "QUERY", "content_type": _FORM, "doc": _POWERSHELL_DOC},
+        ),
         # Only a Referer from the site's own desk skips the libinjection SQL check.
         ("/api/method/ping", {"referer": "http://evil.example/desk?q=" + urllib.parse.quote(_SQL)}),
         ("/api/method/ping", {"referer": f"http://127.0.0.1:{_WAF_PORT}/blog?q=" + urllib.parse.quote(_SQL)}),
