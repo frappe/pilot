@@ -86,6 +86,7 @@ def test_generated_waf_config_passes_nginx_t(tmp_path: Path) -> None:
 _WAF_PORT = 8975
 _SQL = "1' or '1'='1"
 _CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
+_XSS_DOC = '{"description": "onclick=alert(1)"}'
 _POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
     json.dumps({"distinct_id": "other.example.com", "$initial_person_info": {"r": "https://example.com/"}})
 )
@@ -148,6 +149,15 @@ _FORM = "application/x-www-form-urlencoded"
         ("/socket.io/", {"method": "POST", "content_type": "text/plain"}),
         ("/socket.io/", {"sid": _SQL}),
         ("/login", {"cookie": _POSTHOG}),
+        # A POSTed document body is stored data, not an attack.
+        (
+            "/api/method/frappe.desk.form.save.savedocs",
+            {"method": "POST", "content_type": _FORM, "doc": _SQL},
+        ),
+        (
+            "/api/method/frappe.desk.form.save.savedocs",
+            {"method": "POST", "content_type": _FORM, "doc": _XSS_DOC},
+        ),
     ],
 )
 def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> None:
@@ -159,7 +169,25 @@ def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> 
     [
         ("/api/resource/User", {"fields": _SQL}),
         ("/api/resource/User", {"other": '["*"]'}),
+        # A non-doc argument, and a query-string `doc`, still get the checks.
+        (
+            "/api/method/frappe.desk.form.save.savedocs",
+            {"method": "POST", "content_type": _FORM, "other": _SQL},
+        ),
         ("/api/method/get_result", {"doc": _SQL}),
+        # Print rendering uses `doc` without a save, so it keeps the checks on every route to it.
+        (
+            "/api/method/frappe.utils.print_format.download_pdf",
+            {"method": "POST", "content_type": _FORM, "doc": _XSS_DOC},
+        ),
+        (
+            "/api/v2/method/frappe.www.printview.get_html_and_style",
+            {"method": "POST", "content_type": _FORM, "doc": _SQL},
+        ),
+        (
+            "/api/method/frappe.utils.print_format%2Edownload_pdf",
+            {"method": "POST", "content_type": _FORM, "doc": _SQL},
+        ),
         ("/api/method/get_result", {"method": "POST", "content_type": "text/plain"}),
         ("/api/%2e%2e/backup.sql", {}),
         ("/backup.sql", {}),
