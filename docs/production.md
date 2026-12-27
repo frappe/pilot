@@ -184,7 +184,7 @@ The WAF also accepts these requests that Frappe itself sends, and keeps all othe
 - List filters in the `Referer` header. The desk keeps list filters as JSON in the page URL, and the browser sends that URL as the `Referer` of each request from the page. A `Referer` from a `/desk` or `/app` page of the same host skips the libinjection SQL check (CRS rule `942100`). Every other `Referer` keeps it.
 - API paths and desk routes that end in a name with a dot, such as `user_settings.save` or `/desk/user/someone@example.com`. Files, such as those under `/files/`, keep the check.
 
-The `allow_frappe_requests_in_waf` upgrade patch writes these rules on existing production benches with the WAF enabled.
+The `allow_frappe_requests_in_waf` and `accept_frappe_desk_requests_in_waf` upgrade patches write these rules on existing production benches with the WAF enabled.
 
 The WAF does not look for MongoDB operators such as `$in` in cookies (CRS rule `942290`), because Frappe reads only its own cookies. Analytics cookies hold JSON keys such as PostHog's `$initial_person_info`, and a browser can send a cookie of another site under the same parent domain. All other checks still apply to cookies, and query strings and bodies are still checked for MongoDB operators. The `skip_cookies_in_waf_mongodb_check` upgrade patch writes this rule on existing production benches with the WAF enabled.
 
