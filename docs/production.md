@@ -178,10 +178,13 @@ The WAF also accepts these requests that Frappe itself sends, and keeps all othe
 
 - Realtime messages of `/socket.io/`, which use the content type `text/plain`.
 - Lists that ask for all columns with exactly `fields=["*"]`.
-- The whole document a form POSTs as JSON in `doc`, which skips the SQL injection and XSS checks. Frappe runs parameterized queries and cleans HTML when it saves a document, so SQL- or script-like text in a field is not an attack. The print and email endpoints that render a `doc` without saving it, such as `download_pdf` and `get_html_and_style`, keep the checks. A GET and every other argument, header and cookie also keep them.
-- API paths that end in a name with a dot, such as `user_settings.save`.
+- The whole document a form sends as JSON in `doc`, which skips the SQL injection and XSS checks. A form POSTs `doc` to save it, and the Frappe 16 desk sends it with `QUERY` to read, for example when it opens a form or loads a number card. Frappe runs parameterized queries and cleans HTML when it saves a document, so SQL- or script-like text in a field is not an attack. The print and email endpoints that render a `doc` without saving it, such as `download_pdf` and `get_html_and_style`, keep the checks, except the JSON SQL injection check (CRS rule `942550`), which matches the empty `{}` of any document's JSON fields. A GET and every other argument, header and cookie also keep the checks.
+- The name of a new, unsaved document, such as `new-item-1` or `new-event-1`, which the PowerShell check (CRS rule `932120`) reads as a cmdlet. Only a `doc` that has `"__islocal": 1` skips that check.
+- The dynamic filters of a number card, such as `${frappe.datetime.get_today()}`, which the browser evaluates. Only `doc` of `number_card.get_result` and `number_card.get_percentage_difference` skips the shell expression and PHP variable checks (CRS rules `932130` and `933135`).
+- List filters in the `Referer` header. The desk keeps list filters as JSON in the page URL, and the browser sends that URL as the `Referer` of each request from the page. A `Referer` from a `/desk` or `/app` page of the same host skips the libinjection SQL check (CRS rule `942100`). Every other `Referer` keeps it.
+- API paths and desk routes that end in a name with a dot, such as `user_settings.save` or `/desk/user/someone@example.com`. Files, such as those under `/files/`, keep the check.
 
-The `allow_frappe_requests_in_waf` upgrade patch writes these rules on existing production benches with the WAF enabled.
+The `allow_frappe_requests_in_waf` and `accept_frappe_desk_requests_in_waf` upgrade patches write these rules on existing production benches with the WAF enabled.
 
 The WAF does not look for MongoDB operators such as `$in` in cookies (CRS rule `942290`), because Frappe reads only its own cookies. Analytics cookies hold JSON keys such as PostHog's `$initial_person_info`, and a browser can send a cookie of another site under the same parent domain. All other checks still apply to cookies, and query strings and bodies are still checked for MongoDB operators. The `skip_cookies_in_waf_mongodb_check` upgrade patch writes this rule on existing production benches with the WAF enabled.
 

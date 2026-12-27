@@ -87,6 +87,18 @@ _WAF_PORT = 8975
 _SQL = "1' or '1'='1"
 _CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
 _XSS_DOC = '{"description": "onclick=alert(1)"}'
+_SAVED_DOC = json.dumps({"doctype": "Sales Order", "items": [{"item_code": "A", "item_tax_rate": "{}"}]})
+_NEW_ITEM = json.dumps({"doctype": "Item", "__islocal": 1, "name": "new-item-qrx2t1", "item_code": "A"})
+_DYNAMIC_CARD = json.dumps(
+    {
+        "doctype": "Number Card",
+        "dynamic_filters_json": '[["Sales Invoice","posting_date",">=","${frappe.datetime.get_today()}"]]',
+    }
+)
+_POWERSHELL_DOC = json.dumps(
+    {"doctype": "ToDo", "name": "abc", "description": "powershell -enc ZQBj ; Invoke-WebRequest http://x"}
+)
+_FILTER_PAGE = "/desk/sales-order?name=" + urllib.parse.quote('["like","%a%"]')
 _POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
     json.dumps({"distinct_id": "other.example.com", "$initial_person_info": {"r": "https://example.com/"}})
 )
@@ -118,13 +130,20 @@ def waf_url(tmp_path_factory):
 
 
 def _get_status(
-    url: str, method: str = "GET", content_type: str | None = None, cookie: str | None = None, **fields: str
+    url: str,
+    method: str = "GET",
+    content_type: str | None = None,
+    cookie: str | None = None,
+    referer: str | None = None,
+    **fields: str,
 ) -> int:
     """Send `fields` in the body when there is a content type, otherwise in the query string."""
     encoded = urllib.parse.urlencode(fields)
     headers = {"Content-Type": content_type} if content_type else {}
     if cookie:
         headers["Cookie"] = cookie
+    if referer:
+        headers["Referer"] = referer
     if encoded and not content_type:
         url = f"{url}?{encoded}"
     body = encoded.encode() if content_type else None
@@ -158,6 +177,28 @@ _FORM = "application/x-www-form-urlencoded"
             "/api/method/frappe.desk.form.save.savedocs",
             {"method": "POST", "content_type": _FORM, "doc": _XSS_DOC},
         ),
+        # The Frappe 16 desk reads with QUERY and sends the open document in `doc`.
+        (
+            "/api/method/get_round_off_applicable_accounts",
+            {"method": "QUERY", "content_type": _FORM, "doc": _SAVED_DOC},
+        ),
+        (
+            "/api/method/frappe.www.printview.get_html_and_style",
+            {"method": "POST", "content_type": _FORM, "doc": _SAVED_DOC},
+        ),
+        (
+            "/api/method/frappe.desk.form.save.savedocs",
+            {"method": "POST", "content_type": _FORM, "doc": _NEW_ITEM},
+        ),
+        (
+            "/api/method/frappe.desk.doctype.number_card.number_card.get_result",
+            {"method": "QUERY", "content_type": _FORM, "doc": _DYNAMIC_CARD},
+        ),
+        (
+            "/api/method/frappe.desk.doctype.number_card.number_card.get_percentage_difference",
+            {"method": "QUERY", "content_type": _FORM, "doc": _DYNAMIC_CARD},
+        ),
+        ("/desk/user/someone@example.com", {}),
     ],
 )
 def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> None:
@@ -194,6 +235,19 @@ def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> 
         ("/socket.io/", {"q": _SQL}),
         ("/api/resource/User", {"filters": '{"$in": [1]}'}),
         ("/login", {"cookie": "note=<script>alert(1)</script>"}),
+        ("/files/backup.sql", {}),
+        # A saved document keeps the PowerShell check.
+        (
+            "/api/method/frappe.desk.form.save.savedocs",
+            {"method": "POST", "content_type": _FORM, "doc": _POWERSHELL_DOC},
+        ),
+        (
+            "/api/method/frappe.desk.doctype.number_card.number_card.get_result",
+            {"method": "QUERY", "content_type": _FORM, "doc": _POWERSHELL_DOC},
+        ),
+        # Only a Referer from the site's own desk skips the libinjection SQL check.
+        ("/api/method/ping", {"referer": "http://evil.example/desk?q=" + urllib.parse.quote(_SQL)}),
+        ("/api/method/ping", {"referer": f"http://127.0.0.1:{_WAF_PORT}/blog?q=" + urllib.parse.quote(_SQL)}),
     ],
 )
 def test_waf_keeps_the_other_checks(waf_url: str, path: str, options: dict) -> None:
@@ -203,3 +257,9 @@ def test_waf_keeps_the_other_checks(waf_url: str, path: str, options: dict) -> N
 def test_waf_checks_fields_that_is_sent_twice(waf_url: str) -> None:
     query = urllib.parse.urlencode([("fields", '["*"]'), ("fields", _SQL)])
     assert _get_status(f"{waf_url}/api/resource/User?{query}") == 403
+
+
+def test_waf_accepts_list_filters_in_a_desk_referer(waf_url: str) -> None:
+    assert (
+        _get_status(f"{waf_url}/api/method/frappe.desk.reportview.get", referer=waf_url + _FILTER_PAGE) == 200
+    )
