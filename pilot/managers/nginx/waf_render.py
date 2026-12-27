@@ -37,6 +37,12 @@ class ModSecurityRenderer:
         "skip": "pass,ctl:ruleEngine=Off",
     }
 
+    # The print and email endpoints that render a `doc` without saving it.
+    rendering_endpoints = (
+        r"\.(?:download_pdf|print_by_server|render_letterhead_for_print"
+        r"|get_html_and_style|get_rendered_raw_commands|get_email_template)$"
+    )
+
     # Requests that Frappe and browsers send and the CRS refuses. Each rule drops one check, only where the
     # value is harmless. They must load before the CRS rules. Ids 1003 to 1009 are reserved for them.
     frappe_request_rules = (
@@ -50,8 +56,7 @@ class ModSecurityRenderer:
         # cleans HTML on save and runs parameterized queries, so `doc` skips the SQLi and XSS checks, except where
         # print or email rendering uses it without a save.
         'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1005,phase:1,pass,nolog,t:none,chain"\n'
-        r'    SecRule REQUEST_FILENAME "!@rx \.(?:download_pdf|print_by_server|render_letterhead_for_print'
-        r'|get_html_and_style|get_rendered_raw_commands|get_email_template)$" "t:none,t:urlDecodeUni,'
+        f'    SecRule REQUEST_FILENAME "!@rx {rendering_endpoints}" "t:none,t:urlDecodeUni,'
         "ctl:ruleRemoveTargetByTag=attack-sqli;ARGS:doc,"
         'ctl:ruleRemoveTargetByTag=attack-xss;ARGS:doc"',
         # Lists ask for all columns with exactly ["*"]. Any other value of `fields` is still checked.
@@ -67,6 +72,11 @@ class ModSecurityRenderer:
         '"id:1008,phase:1,pass,nolog,t:none,capture,chain"\n'
         '    SecRule TX:1 "@streq %{REQUEST_HEADERS.host}" "t:none,'
         'ctl:ruleRemoveTargetById=942100;REQUEST_HEADERS:Referer"',
+        # Print rendering keeps the SQLi and XSS checks on `doc`, except the JSON SQLi check, which matches
+        # the empty {} of any document's JSON fields. Rendering builds no SQL from `doc`.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1009,phase:1,pass,nolog,t:none,chain"\n'
+        f'    SecRule REQUEST_FILENAME "@rx {rendering_endpoints}" "t:none,t:urlDecodeUni,'
+        'ctl:ruleRemoveTargetById=942550;ARGS:doc"',
     )
 
     def __init__(self, bench: "Bench") -> None:

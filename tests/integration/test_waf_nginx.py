@@ -172,6 +172,10 @@ _FORM = "application/x-www-form-urlencoded"
             "/api/method/get_round_off_applicable_accounts",
             {"method": "QUERY", "content_type": _FORM, "doc": _SAVED_DOC},
         ),
+        (
+            "/api/method/frappe.www.printview.get_html_and_style",
+            {"method": "POST", "content_type": _FORM, "doc": _SAVED_DOC},
+        ),
     ],
 )
 def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> None:
