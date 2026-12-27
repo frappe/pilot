@@ -88,6 +88,7 @@ _SQL = "1' or '1'='1"
 _CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
 _XSS_DOC = '{"description": "onclick=alert(1)"}'
 _SAVED_DOC = json.dumps({"doctype": "Sales Order", "items": [{"item_code": "A", "item_tax_rate": "{}"}]})
+_FILTER_PAGE = "/desk/sales-order?name=" + urllib.parse.quote('["like","%a%"]')
 _POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
     json.dumps({"distinct_id": "other.example.com", "$initial_person_info": {"r": "https://example.com/"}})
 )
@@ -119,13 +120,20 @@ def waf_url(tmp_path_factory):
 
 
 def _get_status(
-    url: str, method: str = "GET", content_type: str | None = None, cookie: str | None = None, **fields: str
+    url: str,
+    method: str = "GET",
+    content_type: str | None = None,
+    cookie: str | None = None,
+    referer: str | None = None,
+    **fields: str,
 ) -> int:
     """Send `fields` in the body when there is a content type, otherwise in the query string."""
     encoded = urllib.parse.urlencode(fields)
     headers = {"Content-Type": content_type} if content_type else {}
     if cookie:
         headers["Cookie"] = cookie
+    if referer:
+        headers["Referer"] = referer
     if encoded and not content_type:
         url = f"{url}?{encoded}"
     body = encoded.encode() if content_type else None
@@ -200,6 +208,9 @@ def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> 
         ("/socket.io/", {"q": _SQL}),
         ("/api/resource/User", {"filters": '{"$in": [1]}'}),
         ("/login", {"cookie": "note=<script>alert(1)</script>"}),
+        # Only a Referer from the site's own desk skips the libinjection SQL check.
+        ("/api/method/ping", {"referer": "http://evil.example/desk?q=" + urllib.parse.quote(_SQL)}),
+        ("/api/method/ping", {"referer": f"http://127.0.0.1:{_WAF_PORT}/blog?q=" + urllib.parse.quote(_SQL)}),
     ],
 )
 def test_waf_keeps_the_other_checks(waf_url: str, path: str, options: dict) -> None:
@@ -209,3 +220,9 @@ def test_waf_keeps_the_other_checks(waf_url: str, path: str, options: dict) -> N
 def test_waf_checks_fields_that_is_sent_twice(waf_url: str) -> None:
     query = urllib.parse.urlencode([("fields", '["*"]'), ("fields", _SQL)])
     assert _get_status(f"{waf_url}/api/resource/User?{query}") == 403
+
+
+def test_waf_accepts_list_filters_in_a_desk_referer(waf_url: str) -> None:
+    assert (
+        _get_status(f"{waf_url}/api/method/frappe.desk.reportview.get", referer=waf_url + _FILTER_PAGE) == 200
+    )

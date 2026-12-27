@@ -60,6 +60,13 @@ class ModSecurityRenderer:
         # Frappe reads only its own cookies. Analytics cookies hold JSON keys such as PostHog's
         # $initial_person_info, which the MongoDB check reads as the $in operator.
         'SecAction "id:1007,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942290;REQUEST_COOKIES"',
+        # The desk keeps list filters as JSON in the page URL, so the browser repeats them in Referer, where
+        # libinjection reads ["like","%a%"] as SQL. Only a Referer from this site's own desk skips the check, and
+        # Frappe only stores Referer through the ORM.
+        r'SecRule REQUEST_HEADERS:Referer "@rx ^https?://([^/?#]+)/(?:desk|app)(?:[/?#]|$)" '
+        '"id:1008,phase:1,pass,nolog,t:none,capture,chain"\n'
+        '    SecRule TX:1 "@streq %{REQUEST_HEADERS.host}" "t:none,'
+        'ctl:ruleRemoveTargetById=942100;REQUEST_HEADERS:Referer"',
     )
 
     def __init__(self, bench: "Bench") -> None:
