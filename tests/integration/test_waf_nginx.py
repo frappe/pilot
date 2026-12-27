@@ -87,6 +87,7 @@ _WAF_PORT = 8975
 _SQL = "1' or '1'='1"
 _CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
 _XSS_DOC = '{"description": "onclick=alert(1)"}'
+_SAVED_DOC = json.dumps({"doctype": "Sales Order", "items": [{"item_code": "A", "item_tax_rate": "{}"}]})
 _POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
     json.dumps({"distinct_id": "other.example.com", "$initial_person_info": {"r": "https://example.com/"}})
 )
@@ -157,6 +158,11 @@ _FORM = "application/x-www-form-urlencoded"
         (
             "/api/method/frappe.desk.form.save.savedocs",
             {"method": "POST", "content_type": _FORM, "doc": _XSS_DOC},
+        ),
+        # The Frappe 16 desk reads with QUERY and sends the open document in `doc`.
+        (
+            "/api/method/get_round_off_applicable_accounts",
+            {"method": "QUERY", "content_type": _FORM, "doc": _SAVED_DOC},
         ),
     ],
 )

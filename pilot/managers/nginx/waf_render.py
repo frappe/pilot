@@ -46,9 +46,10 @@ class ModSecurityRenderer:
         # API paths end in method and document names, such as user_settings.save, not in file extensions.
         r'SecRule REQUEST_FILENAME "@rx ^/api/(?!.*\.\.)" "id:1004,phase:1,pass,nolog,t:none,t:urlDecodeUni,'
         'ctl:ruleRemoveById=920440"',
-        # A form POSTs the whole document in `doc`. Frappe cleans HTML on save and runs parameterized queries, so a
-        # POSTed `doc` skips the SQLi and XSS checks, except where print or email rendering uses it without a save.
-        'SecRule REQUEST_METHOD "@streq POST" "id:1005,phase:1,pass,nolog,t:none,chain"\n'
+        # A form sends the whole document in `doc`: it POSTs a save, and the Frappe 16 desk reads with QUERY. Frappe
+        # cleans HTML on save and runs parameterized queries, so `doc` skips the SQLi and XSS checks, except where
+        # print or email rendering uses it without a save.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1005,phase:1,pass,nolog,t:none,chain"\n'
         r'    SecRule REQUEST_FILENAME "!@rx \.(?:download_pdf|print_by_server|render_letterhead_for_print'
         r'|get_html_and_style|get_rendered_raw_commands|get_email_template)$" "t:none,t:urlDecodeUni,'
         "ctl:ruleRemoveTargetByTag=attack-sqli;ARGS:doc,"
