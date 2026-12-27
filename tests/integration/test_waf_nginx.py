@@ -88,6 +88,12 @@ _SQL = "1' or '1'='1"
 _CARD = json.dumps({"doctype": "Number Card", "filters_json": '[["User","enabled","=","1",false]]'})
 _XSS_DOC = '{"description": "onclick=alert(1)"}'
 _SAVED_DOC = json.dumps({"doctype": "Sales Order", "items": [{"item_code": "A", "item_tax_rate": "{}"}]})
+_DYNAMIC_CARD = json.dumps(
+    {
+        "doctype": "Number Card",
+        "dynamic_filters_json": '[["Sales Invoice","posting_date",">=","${frappe.datetime.get_today()}"]]',
+    }
+)
 _FILTER_PAGE = "/desk/sales-order?name=" + urllib.parse.quote('["like","%a%"]')
 _POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
     json.dumps({"distinct_id": "other.example.com", "$initial_person_info": {"r": "https://example.com/"}})
@@ -175,6 +181,14 @@ _FORM = "application/x-www-form-urlencoded"
         (
             "/api/method/frappe.www.printview.get_html_and_style",
             {"method": "POST", "content_type": _FORM, "doc": _SAVED_DOC},
+        ),
+        (
+            "/api/method/frappe.desk.doctype.number_card.number_card.get_result",
+            {"method": "QUERY", "content_type": _FORM, "doc": _DYNAMIC_CARD},
+        ),
+        (
+            "/api/method/frappe.desk.doctype.number_card.number_card.get_percentage_difference",
+            {"method": "QUERY", "content_type": _FORM, "doc": _DYNAMIC_CARD},
         ),
     ],
 )

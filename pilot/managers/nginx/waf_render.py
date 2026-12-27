@@ -44,7 +44,7 @@ class ModSecurityRenderer:
     )
 
     # Requests that Frappe and browsers send and the CRS refuses. Each rule drops one check, only where the
-    # value is harmless. They must load before the CRS rules. Ids 1003 to 1009 are reserved for them.
+    # value is harmless. They must load before the CRS rules. Ids 1003 to 1019 are reserved for them.
     frappe_request_rules = (
         # Socket.IO sends its packets as text/plain, and a random session id can look like SQL.
         'SecRule REQUEST_FILENAME "@streq /socket.io/" "id:1003,phase:1,pass,nolog,t:none,'
@@ -77,6 +77,12 @@ class ModSecurityRenderer:
         'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1009,phase:1,pass,nolog,t:none,chain"\n'
         f'    SecRule REQUEST_FILENAME "@rx {rendering_endpoints}" "t:none,t:urlDecodeUni,'
         'ctl:ruleRemoveTargetById=942550;ARGS:doc"',
+        # A number card's dynamic filters hold desk JavaScript such as ${frappe.datetime.get_today()}, which the
+        # browser evaluates. The server runs it neither as a shell command nor as PHP.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1010,phase:1,pass,nolog,t:none,chain"\n'
+        r'    SecRule REQUEST_FILENAME "@rx \.number_card\.(?:get_result|get_percentage_difference)$" '
+        '"t:none,t:urlDecodeUni,'
+        'ctl:ruleRemoveTargetById=932130;ARGS:doc,ctl:ruleRemoveTargetById=933135;ARGS:doc"',
     )
 
     def __init__(self, bench: "Bench") -> None:
