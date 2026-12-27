@@ -231,10 +231,10 @@ def test_cookies_skip_only_the_mongodb_operator_check() -> None:
     assert overrides.count("REQUEST_COOKIES") == 1
 
 
-def test_posted_document_body_skips_only_sql_and_xss_checks() -> None:
+def test_document_body_skips_only_sql_and_xss_checks() -> None:
     overrides = ModSecurityRenderer.render_overrides(WafConfig(enabled=True))
 
-    assert 'SecRule REQUEST_METHOD "@streq POST" "id:1005' in overrides
+    assert 'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1005' in overrides
     assert "download_pdf|print_by_server" in overrides
     assert "ctl:ruleRemoveTargetByTag=attack-sqli;ARGS:doc" in overrides
     assert "ctl:ruleRemoveTargetByTag=attack-xss;ARGS:doc" in overrides

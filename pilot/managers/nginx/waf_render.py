@@ -37,20 +37,27 @@ class ModSecurityRenderer:
         "skip": "pass,ctl:ruleEngine=Off",
     }
 
+    # The print and email endpoints that render a `doc` without saving it.
+    rendering_endpoints = (
+        r"\.(?:download_pdf|print_by_server|render_letterhead_for_print"
+        r"|get_html_and_style|get_rendered_raw_commands|get_email_template)$"
+    )
+
     # Requests that Frappe and browsers send and the CRS refuses. Each rule drops one check, only where the
-    # value is harmless. They must load before the CRS rules. Ids 1003 to 1009 are reserved for them.
+    # value is harmless. They must load before the CRS rules. Ids 1003 to 1019 are reserved for them.
     frappe_request_rules = (
         # Socket.IO sends its packets as text/plain, and a random session id can look like SQL.
         'SecRule REQUEST_FILENAME "@streq /socket.io/" "id:1003,phase:1,pass,nolog,t:none,'
         'ctl:ruleRemoveById=920420,ctl:ruleRemoveTargetById=942100;ARGS:sid"',
-        # API paths end in method and document names, such as user_settings.save, not in file extensions.
-        r'SecRule REQUEST_FILENAME "@rx ^/api/(?!.*\.\.)" "id:1004,phase:1,pass,nolog,t:none,t:urlDecodeUni,'
-        'ctl:ruleRemoveById=920440"',
-        # A form POSTs the whole document in `doc`. Frappe cleans HTML on save and runs parameterized queries, so a
-        # POSTed `doc` skips the SQLi and XSS checks, except where print or email rendering uses it without a save.
-        'SecRule REQUEST_METHOD "@streq POST" "id:1005,phase:1,pass,nolog,t:none,chain"\n'
-        r'    SecRule REQUEST_FILENAME "!@rx \.(?:download_pdf|print_by_server|render_letterhead_for_print'
-        r'|get_html_and_style|get_rendered_raw_commands|get_email_template)$" "t:none,t:urlDecodeUni,'
+        # API paths and desk routes end in method and document names, such as user_settings.save or a user
+        # named after an email address, not in file extensions. Files under /files/ keep the check.
+        r'SecRule REQUEST_FILENAME "@rx ^/(?:api|desk|app)/(?!.*\.\.)" "id:1004,phase:1,pass,nolog,t:none,'
+        't:urlDecodeUni,ctl:ruleRemoveById=920440"',
+        # A form sends the whole document in `doc`: it POSTs a save, and the Frappe 16 desk reads with QUERY. Frappe
+        # cleans HTML on save and runs parameterized queries, so `doc` skips the SQLi and XSS checks, except where
+        # print or email rendering uses it without a save.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1005,phase:1,pass,nolog,t:none,chain"\n'
+        f'    SecRule REQUEST_FILENAME "!@rx {rendering_endpoints}" "t:none,t:urlDecodeUni,'
         "ctl:ruleRemoveTargetByTag=attack-sqli;ARGS:doc,"
         'ctl:ruleRemoveTargetByTag=attack-xss;ARGS:doc"',
         # Lists ask for all columns with exactly ["*"]. Any other value of `fields` is still checked.
@@ -59,6 +66,28 @@ class ModSecurityRenderer:
         # Frappe reads only its own cookies. Analytics cookies hold JSON keys such as PostHog's
         # $initial_person_info, which the MongoDB check reads as the $in operator.
         'SecAction "id:1007,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942290;REQUEST_COOKIES"',
+        # The desk keeps list filters as JSON in the page URL, so the browser repeats them in Referer, where
+        # libinjection reads ["like","%a%"] as SQL. Only a Referer from this site's own desk skips the check, and
+        # Frappe only stores Referer through the ORM.
+        r'SecRule REQUEST_HEADERS:Referer "@rx ^https?://([^/?#]+)/(?:desk|app)(?:[/?#]|$)" '
+        '"id:1008,phase:1,pass,nolog,t:none,capture,chain"\n'
+        '    SecRule TX:1 "@streq %{REQUEST_HEADERS.host}" "t:none,'
+        'ctl:ruleRemoveTargetById=942100;REQUEST_HEADERS:Referer"',
+        # Print rendering keeps the SQLi and XSS checks on `doc`, except the JSON SQLi check, which matches
+        # the empty {} of any document's JSON fields. Rendering builds no SQL from `doc`.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1009,phase:1,pass,nolog,t:none,chain"\n'
+        f'    SecRule REQUEST_FILENAME "@rx {rendering_endpoints}" "t:none,t:urlDecodeUni,'
+        'ctl:ruleRemoveTargetById=942550;ARGS:doc"',
+        # A number card's dynamic filters hold desk JavaScript such as ${frappe.datetime.get_today()}, which the
+        # browser evaluates. The server runs it neither as a shell command nor as PHP.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1010,phase:1,pass,nolog,t:none,chain"\n'
+        r'    SecRule REQUEST_FILENAME "@rx \.number_card\.(?:get_result|get_percentage_difference)$" '
+        '"t:none,t:urlDecodeUni,'
+        'ctl:ruleRemoveTargetById=932130;ARGS:doc,ctl:ruleRemoveTargetById=933135;ARGS:doc"',
+        # The desk names a new, unsaved document new-<doctype>-<hash>, and new-item and new-event read as
+        # PowerShell cmdlets. A saved document keeps the PowerShell check.
+        'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1011,phase:2,pass,nolog,t:none,chain"\n'
+        r'    SecRule ARGS:doc "@rx \x22__islocal\x22\s*:\s*1\b" "t:none,ctl:ruleRemoveTargetById=932120;ARGS:doc"',
     )
 
     def __init__(self, bench: "Bench") -> None:
