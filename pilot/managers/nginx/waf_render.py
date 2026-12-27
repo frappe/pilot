@@ -49,9 +49,10 @@ class ModSecurityRenderer:
         # Socket.IO sends its packets as text/plain, and a random session id can look like SQL.
         'SecRule REQUEST_FILENAME "@streq /socket.io/" "id:1003,phase:1,pass,nolog,t:none,'
         'ctl:ruleRemoveById=920420,ctl:ruleRemoveTargetById=942100;ARGS:sid"',
-        # API paths end in method and document names, such as user_settings.save, not in file extensions.
-        r'SecRule REQUEST_FILENAME "@rx ^/api/(?!.*\.\.)" "id:1004,phase:1,pass,nolog,t:none,t:urlDecodeUni,'
-        'ctl:ruleRemoveById=920440"',
+        # API paths and desk routes end in method and document names, such as user_settings.save or a user
+        # named after an email address, not in file extensions. Files under /files/ keep the check.
+        r'SecRule REQUEST_FILENAME "@rx ^/(?:api|desk|app)/(?!.*\.\.)" "id:1004,phase:1,pass,nolog,t:none,'
+        't:urlDecodeUni,ctl:ruleRemoveById=920440"',
         # A form sends the whole document in `doc`: it POSTs a save, and the Frappe 16 desk reads with QUERY. Frappe
         # cleans HTML on save and runs parameterized queries, so `doc` skips the SQLi and XSS checks, except where
         # print or email rendering uses it without a save.

@@ -182,7 +182,7 @@ The WAF also accepts these requests that Frappe itself sends, and keeps all othe
 - The name of a new, unsaved document, such as `new-item-1` or `new-event-1`, which the PowerShell check (CRS rule `932120`) reads as a cmdlet. Only a `doc` that has `"__islocal": 1` skips that check.
 - The dynamic filters of a number card, such as `${frappe.datetime.get_today()}`, which the browser evaluates. Only `doc` of `number_card.get_result` and `number_card.get_percentage_difference` skips the shell expression and PHP variable checks (CRS rules `932130` and `933135`).
 - List filters in the `Referer` header. The desk keeps list filters as JSON in the page URL, and the browser sends that URL as the `Referer` of each request from the page. A `Referer` from a `/desk` or `/app` page of the same host skips the libinjection SQL check (CRS rule `942100`). Every other `Referer` keeps it.
-- API paths that end in a name with a dot, such as `user_settings.save`.
+- API paths and desk routes that end in a name with a dot, such as `user_settings.save` or `/desk/user/someone@example.com`. Files, such as those under `/files/`, keep the check.
 
 The `allow_frappe_requests_in_waf` upgrade patch writes these rules on existing production benches with the WAF enabled.
 

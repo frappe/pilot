@@ -198,6 +198,7 @@ _FORM = "application/x-www-form-urlencoded"
             "/api/method/frappe.desk.doctype.number_card.number_card.get_percentage_difference",
             {"method": "QUERY", "content_type": _FORM, "doc": _DYNAMIC_CARD},
         ),
+        ("/desk/user/someone@example.com", {}),
     ],
 )
 def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> None:
@@ -234,6 +235,7 @@ def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> 
         ("/socket.io/", {"q": _SQL}),
         ("/api/resource/User", {"filters": '{"$in": [1]}'}),
         ("/login", {"cookie": "note=<script>alert(1)</script>"}),
+        ("/files/backup.sql", {}),
         # A saved document keeps the PowerShell check.
         (
             "/api/method/frappe.desk.form.save.savedocs",
