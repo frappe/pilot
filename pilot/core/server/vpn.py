@@ -126,12 +126,11 @@ class ServerVpn:
     def _refuse_own_ports(self, vpn: VpnConfig) -> None:
         """Raise when the VPN would reach a process of Pilot without nginx. Redis has no password, and the
         web process trusts the headers that it gets."""
-        from pilot.core.bench.creator import BenchCreator
         from pilot.managers.nginx import TUNNEL_LISTEN
 
         own = {int(address.rpartition(":")[2]) for address in (TUNNEL_LISTEN.http, TUNNEL_LISTEN.https)}
         for bench in self._benches:
-            own |= BenchCreator.get_configured_ports(bench.config)
+            own |= bench.config.own_ports
         if vpn.wireguard and (ports := sorted(own.intersection(vpn.wireguard.ports))):
             raise ConfigError(f"Pilot uses port {ports[0]} itself, so the VPN cannot open it.")
 

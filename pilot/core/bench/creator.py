@@ -43,10 +43,12 @@ class BenchCreator:
 
     def run(self, on_progress: Callable[[str], None] = lambda message: None) -> "Bench":
         """Create the bench under a lock on its directory and return it."""
+        from pilot.config.vpn import vpn_change_lock
         from pilot.internal.atomic_file import exclusive_file_lock
 
-        self.target_directory.parent.mkdir(parents=True, exist_ok=True)
-        with exclusive_file_lock(self.target_directory.parent / "bench-creation"):
+        benches_dir = self.target_directory.parent
+        benches_dir.mkdir(parents=True, exist_ok=True)
+        with exclusive_file_lock(benches_dir / "bench-creation"), vpn_change_lock(benches_dir):
             return self.create(on_progress)
 
     def create(self, on_progress: Callable[[str], None]) -> "Bench":
@@ -125,7 +127,7 @@ class BenchCreator:
         used = {
             port
             for _, config in BenchDirectory.siblings_of(bench_path).iter_configs()
-            for port in self.get_configured_ports(config)
+            for port in config.own_ports
         }
         if tunnel := CommonConfig.read(bench_path.parent).vpn.wireguard:
             used.update(tunnel.ports)
@@ -134,18 +136,6 @@ class BenchCreator:
         while self.has_ports_in_use(bases, used, offset):
             offset += 1
         return offset
-
-    @staticmethod
-    def get_configured_ports(config) -> set[int]:
-        """Every port a bench config uses."""
-        return {
-            config.http_port,
-            config.socketio_port,
-            config.redis.cache_port,
-            config.redis.queue_port,
-            config.admin.port,
-            config.admin.port + 1,
-        }
 
     def has_ports_in_use(self, bases: list[int], used: set[int], offset: int) -> bool:
         """Whether any port at this offset is taken by a bench or a live listener."""

@@ -7,11 +7,15 @@ from unittest.mock import patch
 
 import pytest
 
+from pilot.config import BenchConfig
 from pilot.config.common import CommonConfig
 from pilot.config.vpn import VpnConfig, VpnNetwork, WireGuardTunnel
+from pilot.core.bench import Bench
+from pilot.core.bench.config_patch import ConfigPatch
 from pilot.core.bench.creator import BenchCreator
 from pilot.core.server import Server
 from pilot.exceptions import CommandError, ConfigError, VpnInUseError
+from pilot.internal.atomic_file import exclusive_file_lock
 from pilot.managers.nginx import NginxManager
 from pilot.managers.wireguard import WireGuardClient
 
@@ -163,6 +167,42 @@ def test_new_bench_does_not_take_a_port_that_the_vpn_opens(host: Host, monkeypat
     host.server.vpn.set_ports([443, 13002])
 
     assert creator._pick_port_offset(path) == 3
+
+
+def test_bench_does_not_move_to_a_port_that_the_vpn_opens(host: Host) -> None:
+    host.server.vpn.connect("Home", WIREGUARD_FILE)
+    host.server.vpn.set_ports([443, 18000])
+    bench = host.server.bench(host.server.benches_dir / "main")
+
+    with pytest.raises(ConfigError, match="The VPN opens port 18000"):
+        ConfigPatch(bench_config={"bench": {"http_port": 18000}}).apply(bench)
+    assert BenchConfig.read(bench.path).http_port == 8000
+
+    ConfigPatch(bench_config={"bench": {"http_port": 18001}}).apply(bench)
+    assert BenchConfig.read(bench.path).http_port == 18001
+
+
+@pytest.mark.parametrize("change", ["patch", "create"])
+def test_vpn_does_not_change_while_a_bench_takes_ports(host: Host, monkeypatch, change: str) -> None:
+    is_locked = []
+
+    def look(*_) -> bool:
+        try:
+            with exclusive_file_lock(host.server.benches_dir / "vpn", blocking=False):
+                is_locked.append(False)
+        except BlockingIOError:
+            is_locked.append(True)
+        return False
+
+    monkeypatch.setattr(BenchCreator, "_port_is_live", staticmethod(look))
+    monkeypatch.setattr(BenchConfig, "check_new_ports", look)
+    if change == "patch":
+        bench = host.server.bench(host.server.benches_dir / "main")
+        ConfigPatch(bench_config={"bench": {"http_port": 18001}}).apply(bench)
+    else:
+        Bench.create_at(host.server.benches_dir / "second", "second")
+
+    assert is_locked and all(is_locked)
 
 
 def test_rollback_does_not_undo_the_change_of_another_person(host: Host) -> None:
