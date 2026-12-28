@@ -174,7 +174,12 @@ def _bench(root: Path, backend_port: int, port: int, https_port: int) -> Bench:
         wireguard=WireGuardTunnel("Home", "10.8.0.12", key, key, "vpn.test:51820", ["10.8.0.0/24"]),
     )
     config.central.enabled = True
-    config.central.hostname_aliases = [HostnameAlias("site", "site-*.zone.test", "private.test", True)]
+    config.central.hostname_aliases = [
+        HostnameAlias("site", "site-*.zone.test", "private.test", True),
+        HostnameAlias("site", "open-*.zone.test", "open.test", False),
+        HostnameAlias("admin", "admin-*.zone.test", "pilot.test", False),
+        HostnameAlias("admin", "old-*.zone.test", "pilot.test", True),
+    ]
     config.letsencrypt.webroot_path = root / "acme"
     challenge = root / "acme" / ".well-known" / "acme-challenge"
     challenge.mkdir(parents=True)
@@ -369,6 +374,21 @@ def test_pilot_behind_the_vpn(edge: Edge, path: str, headers: dict, status: int)
 def test_pilot_behind_the_vpn_closes_its_sign_in_on_sites(edge: Edge) -> None:
     assert edge.request("/_pilot/login", host="open.test").status == 403
     assert edge.request("/_pilot/login", host="open.test", ip=VPN_DEVICE).status == 200
+
+
+@pytest.mark.parametrize(
+    ("host", "path", "status"),
+    [
+        ("admin-a1.zone.test", "/api/v1/settings", 200),
+        ("old-a1.zone.test", "/api/v1/settings", 301),
+        ("open-a1.zone.test", "/_pilot/login", 200),
+    ],
+)
+def test_alias_of_pilot_opens_only_on_the_vpn(edge: Edge, host: str, path: str, status: int) -> None:
+    assert edge.request(path, host=host, ip=VPN_DEVICE).status == status
+    assert edge.request(path, host=host).status == 403
+    # Only the edge proxy can say who the client is.
+    assert edge.request(path, host=host, ip=VPN_DEVICE, source="127.0.0.2").status == 403
 
 
 def test_readiness_check_of_an_alias_carries_no_command(edge: Edge) -> None:

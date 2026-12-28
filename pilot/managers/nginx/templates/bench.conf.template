@@ -30,7 +30,15 @@ server {
 {{ startup_recovery }}
 {{ vpn_required }}
     set $pilot_access {{ alias.access }};
+    {% if alias.is_vpn_checked %}
+    {% for ip in proxy_servers %}
+    set_real_ip_from   {{ ip }};
+    {% endfor %}
+    real_ip_header     X-Forwarded-For;
+    real_ip_recursive  on;
+    if ($pilot_on_vpn) { set $pilot_access vpn; }
     if ($pilot_access = refused) { return 460; }
+    {% endif %}
 
     location /.well-known/acme-challenge/ {
         allow all;

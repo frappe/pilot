@@ -222,6 +222,7 @@ class NginxConfigRenderer:
             pending=False,
             redirect=f"{scheme}://{mapping.target}" if mapping.redirect else "",
             access=self._admin_access,
+            is_vpn_checked=self._is_vpn_checked(self._admin_access),
             proxy_pass=f"http://127.0.0.1:{admin.internal_port}",
             read_timeout=PROXY_READ_TIMEOUT,
             site="",
@@ -234,7 +235,10 @@ class NginxConfigRenderer:
         entry = next((entry for entry in sites if entry[0].name == mapping.target), None)
         if entry is None:
             return SimpleNamespace(
-                server_name=vm_hostname_pattern(mapping.pattern), pending=True, access="public"
+                server_name=vm_hostname_pattern(mapping.pattern),
+                pending=True,
+                access="public",
+                is_vpn_checked=False,
             )
 
         site, tls_domains = entry
@@ -250,6 +254,7 @@ class NginxConfigRenderer:
             # Only the main domain checks the VPN rules of a site.
             redirect=f"{scheme}://{target}" if mapping.redirect or site.access.is_restricted else "",
             access="public",
+            is_vpn_checked=self._is_vpn_checked("public"),
             proxy_pass=f"http://bench-{self.bench.config.name}",
             read_timeout=self.web_read_timeout,
             site=site.name,
