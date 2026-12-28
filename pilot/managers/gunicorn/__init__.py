@@ -23,15 +23,14 @@ class GunicornManager:
         return self.bench.config_path / "gunicorn.conf.py"
 
     @property
-<<<<<<< HEAD
     def admin_config_path(self) -> Path:
         """The Admin gunicorn config file."""
         return self.bench.config_path / "admin-gunicorn.conf.py"
-=======
+
+    @property
     def request_guard_path(self) -> Path:
         """The copy of the VPN check that the web process loads. A sandboxed one cannot read Pilot itself."""
         return self.bench.config_path / "request_guard.py"
->>>>>>> 6f581f3 (feat(vpn): Open sites, paths and Pilot only on the VPN (#1142))
 
     def generate_config(self) -> None:
         """Write the gunicorn config."""
