@@ -301,12 +301,9 @@ class Session:
             claims = self._decode_expired_pilot_token(token)
         is_local = claims is not None
         if claims is None:
-            claims = self._decode_jwks(token)
+            claims = self._decode_remote(token)
         if claims is None or (is_local and not self.is_issued_here(claims, token)):
             logging.warning("Rejected unknown or invalid session token from %s", ip)
-            return None
-        # Central's clock can run a little behind this host's.
-        if not is_local and claims["iat"] + self.JWKS_CLOCK_LEEWAY_SECONDS < RevokedTokens(self.bench).cutoff:
             return None
         if (
             is_local
@@ -324,10 +321,18 @@ class Session:
 
     def is_from_central(self, token: str) -> bool:
         """Whether the token is valid and not revoked, and Central signed it, not this bench."""
-        if self._decode_local(token) is not None or (claims := self._decode_jwks(token)) is None:
+        if self._decode_local(token) is not None or (claims := self._decode_remote(token)) is None:
             return False
         jti = claims.get("jti")
         return not jti or jti not in RevokedTokens(self.bench)
+
+    def _decode_remote(self, token: str) -> dict | None:
+        """The claims of a remote token issued after the last time every session was ended, or None."""
+        claims = self._decode_jwks(token)
+        # Central's clock can run a little behind this host's.
+        if claims and claims["iat"] + self.JWKS_CLOCK_LEEWAY_SECONDS < RevokedTokens(self.bench).cutoff:
+            return None
+        return claims
 
     def is_issued_here(self, claims: dict, token: str) -> bool:
         """Whether this bench issued the local token: its jti is registered, or it is a
