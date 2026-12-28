@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -68,3 +69,17 @@ def test_apps_carry_follow_branch_from_bench_toml(tmp_path: Path) -> None:
 
     assert inventory.app("myapp").config.follow_branch is True
     assert follow_branch_by_name == {"frappe": False, "myapp": True}
+
+
+def test_names_that_nginx_cannot_serve_are_left_out(tmp_path: Path) -> None:
+    config = {"domains": ["ok.example.com", "a.com; }"], "host_name": "https://x.com; }"}
+    for name in ("site_1.localhost", "bad name"):
+        (tmp_path / "sites" / name).mkdir(parents=True)
+        (tmp_path / "sites" / name / "site_config.json").write_text(json.dumps(config))
+    bench = MagicMock(sites_path=tmp_path / "sites")
+
+    (site,) = BenchInventory(bench).sites()
+
+    assert site.config.name == "site_1.localhost"
+    assert [domain.name for domain in site.config.domains] == ["ok.example.com"]
+    assert site.config.primary_domain == ""

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pilot.exceptions import BenchError
+from pilot.internal.validators import is_server_name
 
 if TYPE_CHECKING:
     from pilot.config import AppConfig
@@ -76,7 +78,7 @@ class BenchInventory:
         return [App(app_config, self.bench) for app_config in self.bench.config.apps]
 
     def sites(self) -> list["Site"]:
-        """Every site directory with a site_config.json."""
+        """Every site directory with a site_config.json and a name nginx can serve."""
         from pilot.core.site import Site
 
         if not self.bench.sites_path.is_dir():
@@ -89,6 +91,9 @@ class BenchInventory:
             if site_dir.is_symlink():
                 continue
             if site_dir.is_dir() and config_path.exists():
+                if not is_server_name(site_dir.name):
+                    logging.warning("Ignored the site folder %r: its name is not a hostname.", site_dir.name)
+                    continue
                 raw = self._read_site_config(config_path)
                 result.append(Site(self._site_config(site_dir.name, raw), self.bench))
         return result
@@ -100,20 +105,19 @@ class BenchInventory:
         apps_txt.write_text("\n".join(names) + "\n" if names else "")
 
     def _site_config(self, name: str, raw: dict):
-        """The site config built from a raw site_config.json."""
+        """The site config built from a raw site_config.json, without the domains nginx cannot serve."""
         from pilot.config import RoutePolicy, SiteConfig, SiteDomain
         from pilot.config.site_access import SiteAccess
 
         domains = [SiteDomain.from_entry(entry) for entry in (raw.get("domains") or [])]
-        domains = [domain for domain in domains if domain.name]
-        host_name = (raw.get("host_name") or "").strip()
-        primary = host_name.split("://", 1)[-1] if host_name else ""
+        domains = [domain for domain in domains if is_server_name(domain.name)]
+        primary = str(raw.get("host_name") or "").strip().split("://", 1)[-1]
         return SiteConfig(
             name=name,
             apps=[],
             ssl=bool(raw.get("ssl")),
             domains=domains,
-            primary_domain=primary,
+            primary_domain=primary if is_server_name(primary) else "",
             cert_name=str(raw.get("cert_name") or ""),
             route=RoutePolicy.from_dict(raw["route"]) if raw.get("route") else None,
             access=SiteAccess.from_site_config(raw),

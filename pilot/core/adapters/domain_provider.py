@@ -21,6 +21,7 @@ from pilot.exceptions import (
 )
 from pilot.internal.atomic_file import exclusive_file_lock, replace_private_text_locked
 from pilot.internal.hostnames import normalize_host
+from pilot.internal.validators import validate_hostname
 from pilot.managers.platform import HostPlatform
 
 if TYPE_CHECKING:
@@ -71,6 +72,8 @@ class DomainRouteProvider:
     def check_new_site_name(self, name: str) -> None:
         """Let the provider refuse a reserved or taken name before the site exists."""
         host = normalize_host(name)
+        if error := validate_hostname(host, "Site name"):
+            raise DomainConflictError(error)
         self._ask_provider("generate-dns-records", host, site=host)
 
     def register(self, site_name: str, domain: str) -> RoutePolicy | None:
@@ -243,6 +246,8 @@ class DomainRouteProvider:
         domain = normalize_host(domain)
         if not domain:
             raise DomainConflictError("A domain is required.")
+        if error := validate_hostname(domain, "Domain"):
+            raise DomainConflictError(error)
         if domain == normalize_host(self.bench.config.admin.domain):
             raise DomainConflictError(f"{domain} is already used by this bench's admin domain.")
         for site in self.bench.sites():
