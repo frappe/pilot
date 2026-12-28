@@ -130,6 +130,8 @@ With `enabled = false`, `pilot start` does not run the Admin. `pilot dev setup` 
 
 Nginx proxies admin traffic to `port + 1` on localhost. In production, `admin.domain` is required. `allow_bench_management` permits this admin to manage sibling benches and defaults to enabled only for development installs. The database analyzer, database settings and the MariaDB restart do not need it.
 
+`is_vpn_only = true` opens the Admin only on the [VPN](vpn.md). Change it in Settings, which also updates nginx.
+
 A production site calls Pilot at the loopback `pilot_endpoint` in its `site_config.json`, independently of DNS or `admin.domain`. The browser loads Cloud Settings assets from `cloud_settings_embed_url = "/_pilot"`; nginx serves `/_pilot/embed/cloud-settings/` on the site's origin. API calls still pass through Frappe with the server-held site token. `cloud_server_url` holds the public admin URL for dashboard links and follows admin domain changes. Development benches without nginx retain the public admin embed URL. The `serve_site_embeds_locally` upgrade patch publishes nginx routes before updating existing production site configs and clearing their caches. Set `allow_site_to_pilot_communication = false` to skip writing these keys into new sites, so Frappe treats them as self-hosted (its `is_v2_site` check reads `pilot_endpoint` and `pilot_auth_token`).
 
 A site's `pilot_auth_token` lives for 3 hours. Pilot checks every site's token once a minute and replaces one that has less than half its life left, or that an older Pilot issued for a year. The replaced token works for two more minutes, because Frappe caches a site config for one minute. A host that slept longer wakes with an expired token: Pilot accepts it until the replacement, but only from a call that a process on the host makes itself, never through nginx. Pilot leaves the token out of the site config in a backup. A site with Frappe's backup encryption keeps it, inside the encrypted file.
@@ -249,6 +251,10 @@ endpoint = "https://telemetry-svc.par-1.frappe.cloud"
 token = ""
 enabled = true
 
+[[vpn.networks]]
+name = "Office"
+address = "203.0.113.7/32"
+
 [admin]
 jwks_url = "https://issuer.example.com/jwks.json"
 jwks_audience = "bench-fleet"
@@ -351,6 +357,10 @@ https_port = 8443
 ```
 
 Run `pilot setup nginx` on each production bench after a change. The front proxy must forward public ports 80 and 443 to these ports. The HTTP to HTTPS redirect goes to port 443, and Let's Encrypt checks domains on port 80. To keep TLS in Pilot, use TCP passthrough on 443.
+
+### VPN Networks
+
+`[[vpn.networks]]` lists the fixed addresses that count as on the VPN, and `[vpn.wireguard]` holds the WireGuard client file with its private key. Change them in Settings, which also updates nginx and the client. See [VPN](vpn.md).
 
 ### Automatic Updates
 
