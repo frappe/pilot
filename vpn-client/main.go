@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
+
+const closeDelay = 300 * time.Millisecond
 
 func main() {
 	log.SetFlags(0)
@@ -21,9 +25,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if err := run(ctx, config, os.Args[2]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run keeps the server on the VPN until the context ends.
+func run(ctx context.Context, config Config, statusPath string) error {
 	tunnel, err := openTunnel(config)
 	if err != nil {
-		log.Fatalf("open the tunnel: %v", err)
+		return fmt.Errorf("open the tunnel: %w", err)
 	}
 	defer tunnel.close()
 
@@ -31,16 +42,19 @@ func main() {
 	for port, target := range config.Forwards {
 		listener, err := tunnel.listen(port)
 		if err != nil {
-			log.Fatalf("listen on port %d: %v", port, err)
+			return fmt.Errorf("listen on port %d: %w", port, err)
 		}
-		go func() { failed <- forward(listener, target) }()
+		go func() { failed <- forward(ctx, listener, target) }()
 	}
-	go tunnel.watch(ctx, os.Args[2])
+	go tunnel.watch(ctx, statusPath)
 
 	select {
 	case <-ctx.Done():
+		// The devices must hear that their connections closed. Else a browser waits for an answer that never comes.
+		time.Sleep(closeDelay)
+		return nil
 	case err := <-failed:
-		log.Fatalf("forward connections: %v", err)
+		return fmt.Errorf("forward connections: %w", err)
 	}
 }
 

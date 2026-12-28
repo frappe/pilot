@@ -18,6 +18,7 @@ import (
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 )
 
 const (
@@ -41,18 +42,10 @@ func TestDeviceOnTheVpnReachesTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client, err := openTunnel(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.close()
-	for port, target := range config.Forwards {
-		listener, err := client.listen(port)
-		if err != nil {
-			t.Fatal(err)
-		}
-		go forward(listener, target)
-	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	status, stopped := filepath.Join(folder, "status.json"), make(chan error, 1)
+	go func() { stopped <- run(ctx, config, status) }()
 	go echo(nginx)
 
 	if answer := ask(t, server, 22, "SSH-2.0"); answer != "SSH-2.0" {
@@ -67,15 +60,28 @@ func TestDeviceOnTheVpnReachesTheServer(t *testing.T) {
 		t.Errorf("nginx got the wrong request: %q", answer)
 	}
 
-	status := filepath.Join(folder, "status.json")
-	stopped, stop := context.WithCancel(context.Background())
-	stop()
-	client.watch(stopped, status)
-	saved := readStatus(t, status)
+	var saved map[string]int64
+	for deadline := time.Now().Add(10 * time.Second); saved["last_handshake"] == 0 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		saved = readStatus(t, status)
+	}
 	for _, key := range []string{"updated", "last_handshake"} {
 		if age := time.Now().Unix() - saved[key]; age < 0 || age > 60 {
 			t.Errorf("%s is %d seconds old", key, age)
 		}
+	}
+
+	open := dial(t, server, 80)
+	defer open.Close()
+	io.WriteString(open, "GET /slow")
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	if err := <-stopped; err != nil {
+		t.Error(err)
+	}
+	open.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadAll(open); err != nil {
+		t.Errorf("a device does not learn that the client stopped: %v", err)
 	}
 }
 
@@ -134,12 +140,7 @@ func startServer(t *testing.T, private, peer string) (*netstack.Net, string) {
 // ask sends a request to the client through the tunnel and returns the whole answer.
 func ask(t *testing.T, server *netstack.Net, port uint16, request string) string {
 	t.Helper()
-	deadline, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	connection, err := server.DialContextTCPAddrPort(deadline, netip.AddrPortFrom(netip.MustParseAddr(clientAddress), port))
-	if err != nil {
-		t.Fatal(err)
-	}
+	connection := dial(t, server, port)
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(20 * time.Second))
 	io.WriteString(connection, request)
@@ -149,6 +150,24 @@ func ask(t *testing.T, server *netstack.Net, port uint16, request string) string
 		t.Fatal(err)
 	}
 	return string(answer)
+}
+
+// dial connects to the client through the tunnel, and waits until the client listens.
+func dial(t *testing.T, server *netstack.Net, port uint16) *gonet.TCPConn {
+	t.Helper()
+	address := netip.AddrPortFrom(netip.MustParseAddr(clientAddress), port)
+	deadline, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		connection, err := server.DialContextTCPAddrPort(deadline, address)
+		if err == nil {
+			return connection
+		}
+		if deadline.Err() != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // echo answers each connection with everything that it got.

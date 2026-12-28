@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -10,20 +11,21 @@ import (
 
 type halfCloser interface{ CloseWrite() error }
 
-// forward hands each connection to the target until the listener fails.
-func forward(listener net.Listener, target Forward) error {
+// forward hands each connection to the target until the listener fails. The end of the context closes them.
+func forward(ctx context.Context, listener net.Listener, target Forward) error {
 	for {
 		client, err := listener.Accept()
 		if err != nil {
 			return err
 		}
-		go serve(client, target)
+		go serve(ctx, client, target)
 	}
 }
 
 // serve copies one connection both ways, until the program on this host closes it.
-func serve(client net.Conn, target Forward) {
+func serve(ctx context.Context, client net.Conn, target Forward) {
 	defer client.Close()
+	defer context.AfterFunc(ctx, func() { client.Close() })()
 	server, err := net.DialTimeout("tcp", target.Target, 5*time.Second)
 	if err != nil {
 		log.Printf("connect to %s: %v", target.Target, err)
