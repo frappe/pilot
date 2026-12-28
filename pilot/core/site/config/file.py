@@ -14,13 +14,13 @@ class SiteConfigFile:
     """A site's site_config.json. Writes hold the file lock and refuse a path that leaves the bench."""
 
     PROTECTED_USER_KEYS = PublicConfig.PROTECTED_KEYS - {"host_name"} | {"encryption_key"}
-    PROTECTED_USER_KEY_PREFIXES = ("db_", "pilot_")
+    MANAGED_KEY_PREFIXES = ("db_", "pilot_", "redis_")
 
     @classmethod
     def validate_user_keys(cls, values: dict) -> None:
         """Refuse Pilot-managed keys that must not be overwritten via direct CLI config edits."""
         for key in values:
-            if key in cls.PROTECTED_USER_KEYS or key.startswith(cls.PROTECTED_USER_KEY_PREFIXES):
+            if key in cls.PROTECTED_USER_KEYS or key.startswith(cls.MANAGED_KEY_PREFIXES):
                 raise BenchError(f"Config key '{key}' is managed by Pilot and cannot be set directly.")
 
     def __init__(self, sites_root: Path, site_name: str) -> None:
@@ -83,11 +83,14 @@ class SiteConfigFile:
 
     def update_public(self, patch: dict) -> dict:
         """Apply an Admin patch and return what the caller may now read."""
-        with exclusive_file_lock(self.path):
+        if managed := [key for key in patch if key.startswith(self.MANAGED_KEY_PREFIXES)]:
+            raise BenchError(f"Config key '{managed[0]}' is managed by Pilot and cannot be set directly.")
+        config_path = self.safe_path
+        with exclusive_file_lock(config_path):
             current = self.read()
             public = PublicConfig(current)
             if error := public.get_patch_error(patch):
                 raise BenchError(error)
             merged = public.merge(patch)
-            replace_private_text_locked(self.path, json.dumps(merged, indent=1))
+            replace_private_text_locked(config_path, json.dumps(merged, indent=1))
         return PublicConfig(merged).visible
