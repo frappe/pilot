@@ -58,6 +58,7 @@ def test_wireguard_file_that_cannot_work_is_refused(old: str, new: str, message:
     ("address", "message"),
     [
         ("0.0.0.0/0", "every address"),
+        ("fe80::1%a 1; }", "not an IP address"),
         ("::/0", "every address"),
         ("127.0.0.1", "this server itself"),
         ("203.0.113.0/24", "holds a proxy server"),

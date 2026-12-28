@@ -17,6 +17,8 @@ from pilot.internal.atomic_file import exclusive_file_lock
 def parse_network(value: str) -> str:
     """The network in its normal form. Raises for a network that holds every address or this host."""
     try:
+        if "%" in value:
+            raise ValueError("Python accepts any text after a %, as the interface of an IPv6 address.")
         network = ipaddress.ip_network(value.strip(), strict=False)
     except ValueError as error:
         raise ConfigError(f"'{value}' is not an IP address or a network such as 10.8.0.0/24.") from error
