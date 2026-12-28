@@ -1,0 +1,7 @@
+    error_page 460 =403 @vpn_required;
+    location @vpn_required {
+        if ($request_method !~ "^(?:GET|HEAD)$") { return 403; }
+        root {{ error_dir }};
+        add_header Cache-Control "no-store";
+        try_files /vpn.html =403;
+    }

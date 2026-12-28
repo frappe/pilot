@@ -69,6 +69,7 @@ def restart_admins_with_new_code() -> None:
             restart_admin_with_new_code(bench_path)
         except subprocess.CalledProcessError:
             failed.append(bench_path.name)
+    Server().vpn.client.restart_with_new_program()
     if failed:
         raise BenchError(f"Could not restart the admin of: {', '.join(failed)}")
 

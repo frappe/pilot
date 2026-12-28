@@ -89,6 +89,7 @@ def register_blueprints(app: Quart) -> None:
     from admin.backend.api.v1.stats import stats_bp
     from admin.backend.api.v1.tasks import task_worker_bp, tasks_bp
     from admin.backend.api.v1.updates import updates_bp
+    from admin.backend.api.v1.vpn import vpn_bp
 
     app.register_blueprint(core_bp, url_prefix=API_V1_PREFIX)
     app.register_blueprint(setup_bp, url_prefix=f"{API_V1_PREFIX}/setup")
@@ -113,6 +114,7 @@ def register_blueprints(app: Quart) -> None:
     app.register_blueprint(editor_bp, url_prefix=f"{API_V1_PREFIX}/editor")
     app.register_blueprint(editor_bp, url_prefix=f"{API_V1_PREFIX}/sites/<name>/editor", name="site_editor")
     app.register_blueprint(ssh_keys_bp, url_prefix=f"{API_V1_PREFIX}/ssh-keys")
+    app.register_blueprint(vpn_bp, url_prefix=f"{API_V1_PREFIX}/vpn")
     app.register_blueprint(stats_bp, url_prefix=API_V1_PREFIX)
     app.register_blueprint(notifications_bp, url_prefix=API_V1_PREFIX)
 

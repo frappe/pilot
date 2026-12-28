@@ -13,11 +13,13 @@ from pilot.exceptions import BenchError
 if TYPE_CHECKING:
     from pilot.config import S3Config, SiteConfig
     from pilot.core.app import App, NewAppOptions, RevisionPin
+    from pilot.core.bench.admin_vpn import AdminVpnAccess
     from pilot.core.bench.backups import BenchBackups
     from pilot.core.bench.certificates import BenchCertificates
     from pilot.core.bench.hostname_aliases import HostnameAliases
     from pilot.core.bench.migration.store import MigrationStore
     from pilot.core.bench.processes import BenchProcesses
+    from pilot.core.bench.request_guard import BenchRequestGuard
     from pilot.core.bench.site_aliases import SiteAliases
     from pilot.core.bench.site_templates import SiteTemplates
     from pilot.core.bench.storage import BenchStorage
@@ -673,6 +675,20 @@ class Bench:
             cwd=self.sites_path,
             timeout=120,
         )
+
+    @property
+    def admin_vpn(self) -> "AdminVpnAccess":
+        """Whether only the VPN opens the Admin."""
+        from pilot.core.bench.admin_vpn import AdminVpnAccess
+
+        return AdminVpnAccess(self)
+
+    @property
+    def request_guard(self) -> "BenchRequestGuard":
+        """The VPN check in the web process."""
+        from pilot.core.bench.request_guard import BenchRequestGuard
+
+        return BenchRequestGuard(self)
 
     @property
     def admin_internal_endpoint(self) -> str:

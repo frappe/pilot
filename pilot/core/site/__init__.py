@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from pilot.core.site.failed_jobs import SiteFailedJobs
     from pilot.core.site.frappe_cloud import SiteFrappeCloud
     from pilot.core.site.history import SiteHistoryReader
+    from pilot.core.site.vpn_access import SiteVpnAccess
 
 RELOCATE_RENAMED_BLOBS_METHOD = "frappe.storage.relocate.relocate_renamed_site_blobs"
 
@@ -80,6 +81,13 @@ class Site:
         from pilot.core.site.domains import SiteDomains
 
         return SiteDomains(self)
+
+    @property
+    def vpn_access(self) -> "SiteVpnAccess":
+        """The requests that need the VPN."""
+        from pilot.core.site.vpn_access import SiteVpnAccess
+
+        return SiteVpnAccess(self)
 
     @cached_property
     def frappe_cloud(self) -> "SiteFrappeCloud":

@@ -182,6 +182,11 @@ jobs:
           echo "::group::journal (user)"
           journalctl --user -n 300 --no-pager || true
           echo "::endgroup::"
+          echo "::group::nginx (system)"
+          sudo systemctl --no-pager status nginx || true
+          sudo journalctl -u nginx -n 60 --no-pager || true
+          sudo ss -ltnp || true
+          echo "::endgroup::"
           echo "::group::bench logs"
           tail -n 80 benches/ci-bench/logs/*.log 2>/dev/null || true
           echo "::endgroup::"

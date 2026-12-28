@@ -100,6 +100,14 @@ class InsufficientDiskSpaceError(BenchError):
         return f"{size / 1024:.0f} KB"
 
 
+class VpnInUseError(BenchError):
+    """The last VPN cannot go while pages need it, because nobody could open them."""
+
+    def __init__(self, users: list[str]) -> None:
+        super().__init__(f"This VPN is in use by {', '.join(users)}. Open them to everyone first.")
+        self.users = users
+
+
 class CronError(BenchError):
     pass
 

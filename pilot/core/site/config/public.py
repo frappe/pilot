@@ -33,6 +33,7 @@ class PublicConfig:
             "retiring_db_user",
             "route",
             "ssl",
+            "vpn_access",
         }
     )
     SECRET_MASK = "********"

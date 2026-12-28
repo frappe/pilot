@@ -118,6 +118,7 @@ def _source_config(tmp_path: Path) -> Path:
         "redis_cache": "redis://source",
         "host_name": "https://source.example.com",
         "pilot_auth_token": "source-token",
+        "vpn_access": {"default": "everyone", "rules": []},
         "maintenance_mode": 1,
         "email_sender_name": "Source",
         "domains": ["shop.source.example.com"],

@@ -7,6 +7,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from pilot.config.site_access import SITE_ACCESS_KEY, SiteAccess
 from pilot.core.bench.artifacts import BenchArtifacts
 from pilot.core.site.provisioning import (
     SiteProvisioner,
@@ -91,6 +92,7 @@ class SiteClone:
         if site.config.route:
             routing["route"] = site.config.route.to_dict()
         config["host_name"] = site_url(self.name, routing, self.bench.config)
+        site.vpn_access.load_request_guard(SiteAccess.from_site_config(config))
         PrivateFile(site.path / "site_config.json").write_text(json.dumps(config, indent=2))
         self.prepare(site, database, on_progress)
         with CloneRuntime(self.bench, allow_existing=True):
@@ -175,6 +177,8 @@ class SiteClone:
             "maintenance_mode": 1,
             "host_name": f"http://{self.name}:{self.bench.config.http_port}",
         }
+        if SITE_ACCESS_KEY in original:
+            config[SITE_ACCESS_KEY] = original[SITE_ACCESS_KEY]
         if original.get("encryption_key"):
             config["encryption_key"] = original["encryption_key"]
         if engine == "mariadb":
