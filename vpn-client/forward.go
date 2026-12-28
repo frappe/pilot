@@ -1,0 +1,58 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"time"
+)
+
+type halfCloser interface{ CloseWrite() error }
+
+// forward hands each connection to the target until the listener fails.
+func forward(listener net.Listener, target string) error {
+	for {
+		client, err := listener.Accept()
+		if err != nil {
+			return err
+		}
+		go serve(client, target)
+	}
+}
+
+// serve copies one connection both ways. nginx closes idle connections, which ends the copy.
+func serve(client net.Conn, target string) {
+	defer client.Close()
+	server, err := net.DialTimeout("tcp", target, 5*time.Second)
+	if err != nil {
+		log.Printf("connect to nginx: %v", err)
+		return
+	}
+	defer server.Close()
+	if _, err := io.WriteString(server, proxyHeader(client.RemoteAddr(), client.LocalAddr())); err != nil {
+		return
+	}
+	go func() {
+		io.Copy(server, client)
+		closeWrite(server)
+	}()
+	io.Copy(client, server)
+	closeWrite(client)
+}
+
+// proxyHeader tells nginx the address of the VPN device, in PROXY protocol version 1.
+func proxyHeader(source, destination net.Addr) string {
+	from, to := source.(*net.TCPAddr), destination.(*net.TCPAddr)
+	family := "TCP6"
+	if from.IP.To4() != nil {
+		family = "TCP4"
+	}
+	return fmt.Sprintf("PROXY %s %s %s %d %d\r\n", family, from.IP, to.IP, from.Port, to.Port)
+}
+
+func closeWrite(connection net.Conn) {
+	if half, ok := connection.(halfCloser); ok {
+		half.CloseWrite()
+	}
+}

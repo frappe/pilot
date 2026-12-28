@@ -42,6 +42,12 @@ jobs:
           cd admin/frontend/in-app-embed
           npm ci
           npm run build
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: vpn-client/go.mod
+          cache-dependency-path: vpn-client/go.sum
+      - name: Build WireGuard client
+        run: scripts/build-vpn-client.sh amd64 arm64
       - name: Stamp version
         run: echo "$TAG" > VERSION
       - name: Package release tarball
