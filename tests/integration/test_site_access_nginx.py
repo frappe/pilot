@@ -268,6 +268,7 @@ def test_only_the_edge_proxy_reaches_a_site(edge: Edge) -> None:
 
     assert direct("/desk") == 403
     assert direct("/.well-known/acme-challenge/token") == 200
+    assert direct("/.well-known/acme-challenge/missing") == 404
     # nginx reads this as /desk, so the certificate exception must not let it in.
     assert direct("/.well-known/acme-challenge/../../desk") == 403
 

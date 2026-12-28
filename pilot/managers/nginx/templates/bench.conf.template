@@ -178,7 +178,7 @@ server {
     real_ip_header     X-Forwarded-For;
     real_ip_recursive  on;
     set $bench_from_proxy {{ proxy_gate_variable }};
-    if ($uri ~ "^/\.well-known/acme-challenge/") { set $bench_from_proxy 1; }
+    if ($uri ~ "^/(?:\.well-known/acme-challenge|_errors)/") { set $bench_from_proxy 1; }
     if ($bench_from_proxy = 0) { return 403; }
     set $pilot_scheme $http_x_forwarded_proto;
     if ($pilot_scheme = "") { set $pilot_scheme $scheme; }
@@ -277,7 +277,7 @@ server {
     real_ip_header     {% if vhost.proxy_protocol %}proxy_protocol{% else %}X-Forwarded-For{% endif %};
     real_ip_recursive  on;
     set $bench_from_proxy {{ proxy_gate_variable }};
-    if ($uri ~ "^/\.well-known/acme-challenge/") { set $bench_from_proxy 1; }
+    if ($uri ~ "^/(?:\.well-known/acme-challenge|_errors)/") { set $bench_from_proxy 1; }
     if ($bench_from_proxy = 0) { return 403; }
     set $pilot_scheme $http_x_forwarded_proto;
     if ($pilot_scheme = "") { set $pilot_scheme $scheme; }
