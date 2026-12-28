@@ -57,7 +57,7 @@ class SiteBackupStream:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         slug = self.site.config.name.replace(".", "_")
         flags = list(BACKUP_PATH_FLAGS)[: 4 if with_files else 2]
-        self.site.backups.directory.mkdir(parents=True, exist_ok=True)
+        self.site.backups.create_directory()
         with tempfile.TemporaryDirectory(prefix=".stream-", dir=self.site.backups.directory) as staging:
             readers = {
                 flag: FifoReader(Path(staging) / f"{timestamp}-{slug}-{BACKUP_PATH_FLAGS[flag]}")

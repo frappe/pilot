@@ -52,6 +52,15 @@ def _second_factor_error(bench: Bench, otp: str):
     return None
 
 
+def _step_up_error(bench: Bench, data: dict):
+    """Ask for a code again before a change to how the bench is signed in to. Without 2FA there is
+    nothing to ask for: Central's users never know a password."""
+    two_factor = TwoFactorAuthentication(bench)
+    if not two_factor.is_enabled or two_factor.verify_second_factor(str(data.get("otp", ""))):
+        return None
+    return error_response("invalid_otp", "Enter a code from one of your devices, or a recovery code.", 422)
+
+
 @auth_bp.get("/session")
 @allow_unauthenticated
 def get_session():
@@ -168,9 +177,6 @@ def _validate_login(data: dict, bench):
     sid = data.get("sid")
     if sid is not None:
         payload = decode_session_token(sid, bench, client_ip())
-        jti = payload.get("jti") if payload else None
-        expires = payload.get("exp") if payload else None
-        used_logins = current_app.extensions["used_logins"]
         if payload is None and _is_storage_full(bench):
             return error_response(
                 "storage_full",
@@ -178,19 +184,18 @@ def _validate_login(data: dict, bench):
                 "Free up space or upgrade the storage.",
                 507,
             ), None
-        if (
-            payload is None
-            or not jti
-            or not expires
-            or payload.get("scope", "bench") != "bench"
-            or not used_logins.use(jti, expires)
-        ):
+        if not Session(bench).redeem_login_token(payload):
             return error_response(
                 "invalid_login_token",
                 "Invalid or expired sign-in link.",
                 401,
             ), None
         return None, payload
+    if bench.config.central.is_awaiting_bootstrap:
+        # Until then the password is the one every machine from the same image has.
+        return error_response(
+            "session_unavailable", "This server is still starting. Try again in a minute.", 503
+        ), None
     if not bench.config.admin.password:
         return error_response(
             "session_unavailable",
@@ -210,6 +215,8 @@ def change_admin_password():
     bench_root = ApiRequest.get_bench_root()
     bench = Bench(bench_root)
     data = ApiRequest.get_json_body()
+    if blocked := _step_up_error(bench, data):
+        return blocked
 
     new_password = str(data.get("new_password", ""))
     if error := _validate_new_password(bench, new_password):
@@ -245,6 +252,8 @@ def start_two_factor_enrollment():
     """Register a device and hand back its setup key, shown only here."""
     bench = ApiRequest.get_bench()
     data = ApiRequest.get_json_body()
+    if blocked := _step_up_error(bench, data):
+        return blocked
     try:
         enrollment = TwoFactorAuthentication(bench).start_enrollment(str(data.get("name", "")))
     except TwoFactorError as error:
@@ -290,6 +299,11 @@ def remove_two_factor_credential(name: str):
     """Remove a device. Dropping the last confirmed one turns 2FA off."""
     bench = ApiRequest.get_bench()
     two_factor = TwoFactorAuthentication(bench)
+    # An enrollment nobody confirmed protects nothing, so dropping one needs no code.
+    if name in two_factor.store.confirmed() and (
+        blocked := _step_up_error(bench, ApiRequest.read_json() or {})
+    ):
+        return blocked
     if not two_factor.remove_credential(name):
         return error_response("unknown_credential", "No such device.", 404)
     bench.audit_action(
@@ -352,6 +366,8 @@ def revoke_session(jti: str):
 def regenerate_recovery_codes():
     """Replace the whole set. Any code saved from the previous set stops working."""
     bench = ApiRequest.get_bench()
+    if blocked := _step_up_error(bench, ApiRequest.read_json() or {}):
+        return blocked
     codes = TwoFactorAuthentication(bench).generate_recovery_codes()
     bench.audit_action("session", {"event": "recovery_codes_regenerated"})
     return jsonify({"recovery_codes": codes})

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
+import time
 from pathlib import Path
 
 from pilot.config import PostgresConfig
 from pilot.exceptions import DatabaseError
+from pilot.internal.atomic_file import atomic_write_private_text
 from pilot.internal.command import run_command
 from pilot.managers.database.base import UserOwnedDBManager
 from pilot.managers.platform import HostPlatform
@@ -116,7 +119,16 @@ class PostgresManager(UserOwnedDBManager):
             self.data_dir.parent.mkdir(parents=True, exist_ok=True)
             self.socket_dir.mkdir(parents=True, exist_ok=True)
             # No --username: the bootstrap superuser is the bench OS user.
-            run_command([self._server_binary("initdb"), "-D", str(self.data_dir)])
+            # initdb's default lets every local user in without a password.
+            run_command(
+                [
+                    self._server_binary("initdb"),
+                    "-D",
+                    str(self.data_dir),
+                    "--auth-local=peer",
+                    "--auth-host=scram-sha-256",
+                ]
+            )
             self._move_generated_config_into_config_dir()
             self._install_unit()
         self.enable_and_start()
@@ -135,6 +147,31 @@ class PostgresManager(UserOwnedDBManager):
             + f"\nhba_file = '{self.config_dir / 'pg_hba.conf'}'\n"
             + f"ident_file = '{self.config_dir / 'pg_ident.conf'}'\n"
         )
+
+    @property
+    def host_access_path(self) -> Path:
+        """The file that says who may connect, and how."""
+        return self.config_dir / "pg_hba.conf"
+
+    @property
+    def is_password_optional(self) -> bool:
+        """Whether the server lets a local connection in without a password."""
+        lines = self.host_access_path.read_text().splitlines()
+        return any(re.match(r"(local|host\w*)\s.*\strust\b", line) for line in lines)
+
+    def require_passwords(self) -> None:
+        """Ask TCP connections for a password, and let the bench user in by name on the socket."""
+        text = self.host_access_path.read_text()
+        text = re.sub(r"(?m)^(local[ \t].*[ \t])trust\b", r"\1peer", text)
+        text = re.sub(r"(?m)^(host\w*[ \t].*[ \t])trust\b", r"\1scram-sha-256", text)
+        self.write_host_access(text)
+
+    def write_host_access(self, text: str) -> None:
+        """Save pg_hba.conf and let the running server read it. Open connections stay."""
+        atomic_write_private_text(self.host_access_path, text)
+        run_command([self._server_binary("pg_ctl"), "reload", "-D", str(self.data_dir)])
+        # The server reads the file a moment after the signal.
+        time.sleep(1)
 
     def _ensure_port_available(self) -> None:
         """Fail if an unowned process is already listening on the configured port."""
@@ -190,6 +227,10 @@ class PostgresManager(UserOwnedDBManager):
     def has_valid_credentials(self, password: str | None = None) -> bool:
         """Check admin credentials using PGPASSWORD, never argv."""
         pw = self.config.root_password if password is None else password
+        return self.has_valid_login(self.config.admin_user, pw, "postgres")
+
+    def has_valid_login(self, user: str, password: str, database: str) -> bool:
+        """Whether the server lets this user into the database over TCP, as Frappe connects."""
         psql = self._psql()
         if not psql:
             return False
@@ -202,15 +243,15 @@ class PostgresManager(UserOwnedDBManager):
                     "-p",
                     str(self.config.port),
                     "-U",
-                    self.config.admin_user,
+                    user,
                     "-d",
-                    "postgres",
+                    database,
                     "-tAc",
                     "SELECT 1",
                 ],
                 env={
                     **os.environ,
-                    "PGPASSWORD": pw,
+                    "PGPASSWORD": password,
                     "PGCONNECT_TIMEOUT": str(self.client_timeout),
                 },
                 capture_output=True,

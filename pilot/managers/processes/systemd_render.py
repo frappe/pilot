@@ -58,6 +58,11 @@ def _quote(argument: str) -> str:
     return argument.replace("%", "%%").replace("$", "$$")
 
 
+def _path(path: object) -> str:
+    """A path in a directive that takes the rest of the line, where only % specifiers are expanded."""
+    return str(path).replace("%", "%%")
+
+
 def _render_env(env: dict) -> str:
     """The Environment lines."""
     lines = []
@@ -126,14 +131,14 @@ class SystemdRenderer(ServiceRenderer):
     @override
     def render(self, pd: ProcessDefinition) -> str:
         """The service unit of a process."""
-        working_dir = f"WorkingDirectory={pd.working_dir}\n" if pd.working_dir else ""
+        working_dir = f"WorkingDirectory={_path(pd.working_dir)}\n" if pd.working_dir else ""
         env = _render_env(pd.env)
         stop = f"TimeoutStopSec={pd.stop_timeout}\n" if pd.stop_timeout is not None else ""
         kill_mode = "KillMode=mixed\n" if pd.stop_main_process_only else ""
         pre = f"ExecStartPre={_exec(pd.pre_run)}\n" if pd.pre_run else ""
         post = f"ExecStopPost={_exec(pd.post_run)}\n" if pd.post_run else ""
         restart = "on-failure" if pd.restart_on_failure else "no"
-        remove_socket = f"ExecStartPre=/bin/rm -f {pd.socket_file}\n" if pd.socket_file else ""
+        remove_socket = f"ExecStartPre=/bin/rm -f {_quote(str(pd.socket_file))}\n" if pd.socket_file else ""
         sandbox = "".join(f"{line}\n" for line in self._sandbox_lines(pd))
         return (
             f"[Unit]\n"
@@ -149,8 +154,8 @@ class SystemdRenderer(ServiceRenderer):
             f"Restart={restart}\n"
             f"LimitNOFILE=65535\n"
             f"{stop}{kill_mode}{sandbox}"
-            f"StandardOutput=append:{pd.log_file}\n"
-            f"StandardError=append:{pd.log_file}.error.log\n"
+            f"StandardOutput=append:{_path(pd.log_file)}\n"
+            f"StandardError=append:{_path(pd.log_file)}.error.log\n"
         )
 
     def _sandbox_lines(self, pd: ProcessDefinition) -> list[str]:
@@ -241,7 +246,7 @@ class SystemdRenderer(ServiceRenderer):
             f"Description={self.bench_name} {pd.name} (socket)\n"
             f"StopPropagatedFrom={self.bench_name}.target\n\n"
             f"[Socket]\n"
-            f"ListenStream={pd.listen_address}\n"
+            f"ListenStream={_path(pd.listen_address)}\n"
             # a unix socket carries the bench's tokens, so only the bench user may connect
             + ("SocketMode=0600\n" if (pd.listen_address or "").startswith("/") else "")
         )

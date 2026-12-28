@@ -40,11 +40,13 @@ def _mint(key=_RSA, alg: str = "RS256", kid: str = "rsa-key", **claims) -> str:
         "sub": "admin",
         "scope": "bench",
         "aud": AUDIENCE,
+        "iat": int(time.time()),
         "exp": int(time.time()) + 300,
+        "jti": secrets.token_urlsafe(8),
         **claims,
     }
-    if payload.get("aud") is None:  # _mint(aud=None) omits the claim entirely
-        payload.pop("aud")
+    # _mint(aud=None) omits the claim entirely
+    payload = {name: value for name, value in payload.items() if value is not None}
     return jwt.encode(payload, key, algorithm=alg, headers={"kid": kid})
 
 
@@ -66,8 +68,9 @@ def _local(secret: str, **claims) -> str:
 @pytest.fixture(autouse=True)
 def _stub_fetch(monkeypatch, tmp_path):
     monkeypatch.setattr(PyJWKClient, "fetch_data", lambda self: _jwks_document())
-    (tmp_path / "benches").mkdir()
-    monkeypatch.setattr(_Bench, "path", tmp_path / "benches" / "current", raising=False)
+    # Next to the bench that _client() creates.
+    monkeypatch.setattr(_Bench, "path", tmp_path / "benches" / "other", raising=False)
+    _Bench.path.mkdir(parents=True)
     JwksCache._refreshing.clear()
     JwksCache._last_forced_fetch.clear()
     Session._staged_jwks_configs.clear()
@@ -397,7 +400,7 @@ def test_jwks_sid_login_requires_jti(tmp_path: Path) -> None:
     # A token without a jti must not be exchangeable for a session (else it is
     # replayable until expiry).
     client = _client(tmp_path)
-    assert client.post("/api/v1/auth/session", json={"sid": _mint()}).status_code == 401
+    assert client.post("/api/v1/auth/session", json={"sid": _mint(jti=None)}).status_code == 401
 
 
 def test_jwks_sid_login_is_single_use(tmp_path: Path) -> None:
@@ -437,3 +440,22 @@ def test_jwks_site_scoped_bearer_is_enforced(tmp_path: Path) -> None:
     )
     assert ok.status_code != 403
     assert denied.status_code == 403
+
+
+@pytest.mark.parametrize("claim", ["iat", "jti", "scope"])
+def test_token_without_a_required_claim_rejected(claim: str) -> None:
+    assert _verify(_mint(**{claim: None})) is None
+
+
+def test_revoking_all_sessions_also_refuses_older_remote_tokens(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    older, newer = _mint(iat=int(time.time()) - 60), _mint(iat=int(time.time()) + 5)
+    client.post("/api/v1/auth/session", json={"sid": _mint()})
+    assert client.post("/api/v1/auth/sessions/revoke/all").status_code == 200
+
+    def status(token: str) -> int:
+        fresh = client.application.test_client()
+        return fresh.get("/api/v1/benches", headers={"Authorization": f"Bearer {token}"}).status_code
+
+    assert status(older) == 401
+    assert status(newer) != 401

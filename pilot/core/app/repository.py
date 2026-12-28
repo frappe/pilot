@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from pilot.core.app.revisions import RevisionPin
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.command import run_command
+from pilot.internal.validators import is_git_revision
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -115,7 +116,7 @@ class AppRepository:
             (
                 release
                 for release in Marketplace.releases(marketplace_entry["name"])
-                if release.get("branch") == self.app.config.branch and release.get("commit")
+                if release.get("branch") == self.app.config.branch and is_git_revision(release.get("commit"))
             ),
             None,
         )
@@ -184,7 +185,7 @@ class AppRepository:
 
         remote, environment = self.remote_url, self.git_env
         result = subprocess.run(
-            ["git", "ls-remote", "--symref", remote, "HEAD"],
+            ["git", "ls-remote", "--symref", "--", remote, "HEAD"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -194,7 +195,7 @@ class AppRepository:
             if line.startswith("ref: refs/heads/"):
                 return line.split("refs/heads/")[1].split()[0]
         refs = subprocess.run(
-            ["git", "ls-remote", "--heads", remote],
+            ["git", "ls-remote", "--heads", "--", remote],
             capture_output=True,
             text=True,
             timeout=10,
@@ -214,6 +215,8 @@ class AppRepository:
 
     def clone_rev(self, commit: str) -> None:
         """Clone the repository at one commit."""
+        if not is_git_revision(commit):
+            raise BenchError(f"Not a valid commit: {commit!r}")
         # Git fetches a commit on its own only by its full SHA; a short one is found in the full history.
         if len(commit) == 40 and self.depth_flags and not self.app.path.exists():
             try:
@@ -223,7 +226,7 @@ class AppRepository:
                 shutil.rmtree(self.app.path, ignore_errors=True)
 
         run_command(
-            ["git", "clone", self.remote_url, str(self.app.path)],
+            ["git", "clone", "--", self.remote_url, str(self.app.path)],
             env=self.git_env,
             stream_output=True,
         )
@@ -258,10 +261,10 @@ class AppRepository:
                 [
                     "git",
                     "clone",
-                    self.remote_url,
-                    "--branch",
-                    branch,
+                    f"--branch={branch}",
                     *self.depth_flags,
+                    "--",
+                    self.remote_url,
                     str(self.app.path),
                 ],
                 env=self.git_env,
@@ -318,11 +321,10 @@ class AppRepository:
             "-C",
             str(self.app.path),
             "fetch",
-            "origin",
-            self.app.config.branch,
         ]
         if self.is_shallow:
             cmd.append("--depth=1")  # an app cloned before a dev install stays as it is
+        cmd += ["--", "origin", self.app.config.branch]
         run_command(cmd, env=self.git_env)
         run_command(
             [
@@ -391,6 +393,7 @@ class AppRepository:
                 str(self.app.path),
                 "fetch",
                 *unshallow_flag,
+                "--",
                 "origin",
                 self.app.config.branch,
             ],

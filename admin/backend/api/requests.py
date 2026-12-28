@@ -28,9 +28,14 @@ class ApiRequest:
         return Bench(cls.get_bench_root())
 
     @staticmethod
-    def get_json_body() -> dict:
+    def read_json() -> Any:
+        """The JSON body, or None."""
+        return request.get_json(silent=True)
+
+    @classmethod
+    def get_json_body(cls) -> dict:
         """The JSON object body; raise a 400 malformed_request problem for anything else."""
-        data = request.get_json(silent=True)
+        data = cls.read_json()
         if not isinstance(data, dict):
             raise ApiProblem("malformed_request", "Expected a JSON object.", 400)
         return data

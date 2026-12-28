@@ -51,7 +51,7 @@ def is_sudo_rs() -> bool:
 
 def _grant(bench_user: str, commands: list[str]) -> str:
     """The sudoers line for the commands."""
-    return f"{bench_user} ALL=(ALL) NOPASSWD: " + ",".join(commands) + "\n"
+    return f"{bench_user} ALL=(root) NOPASSWD: " + ",".join(commands) + "\n"
 
 
 def has_passwordless_sudo_for(command: list[str]) -> bool:

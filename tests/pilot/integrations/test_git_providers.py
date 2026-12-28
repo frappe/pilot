@@ -219,6 +219,17 @@ def test_resolve_app_name_requires_hooks_file(tmp_path: Path) -> None:
         resolve_app_name_from_repo(tmp_path, "https://github.com/acme/myapp")
 
 
+def test_resolve_app_name_refuses_a_name_that_is_a_path(tmp_path: Path) -> None:
+    provider = MagicMock()
+    provider.fetch_raw_file.return_value = '[project]\nname = "../../other/repo/main"\n'
+    with (
+        patch("pilot.integrations.git.provider_for_repo", return_value=provider),
+        pytest.raises(GitProviderError, match="must start with a letter"),
+    ):
+        resolve_app_name_from_repo(tmp_path, "https://github.com/acme/myapp")
+    provider.fetch_raw_file.assert_called_once()
+
+
 def test_resolve_app_name_succeeds_with_hooks_file(tmp_path: Path) -> None:
     provider = MagicMock()
     provider.fetch_raw_file.side_effect = [

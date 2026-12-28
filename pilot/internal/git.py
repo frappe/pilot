@@ -6,6 +6,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from pilot.internal.validators import is_git_revision
+
 
 def git_env(config: dict[str, str] | None = None, base: dict | None = None) -> dict:
     """Environment that carries git config for one invocation. Credentials belong here,
@@ -118,7 +120,9 @@ class GitRepo:
 
     def get_changed_files(self, old: str, new: str) -> list[str] | None:
         """Paths that differ between two commits, or None when either is missing locally."""
-        result = self._run("diff", "--name-only", "--no-renames", "-z", old, new)
+        if not (is_git_revision(old) and is_git_revision(new)):
+            return None
+        result = self._run("diff", "--name-only", "--no-renames", "-z", old, new, "--")
         if result.returncode != 0:
             return None
         return [path for path in result.stdout.split("\0") if path]

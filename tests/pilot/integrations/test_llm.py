@@ -235,7 +235,7 @@ def _patch_urlopen(monkeypatch: pytest.MonkeyPatch, result):
             raise result
         return _FakeResponse(result)
 
-    monkeypatch.setattr(frappe_llm.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(frappe_llm, "open_external_url", fake_urlopen)
     return calls
 
 

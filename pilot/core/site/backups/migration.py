@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +15,7 @@ from typing import IO, TYPE_CHECKING
 
 from pilot.exceptions import BenchError
 from pilot.internal.command import run_command
-from pilot.internal.private_files import PrivateDirectory
+from pilot.internal.private_files import PrivateDirectory, PrivateFile
 from pilot.managers.platform import HostPlatform
 
 if TYPE_CHECKING:
@@ -155,7 +156,7 @@ class SiteMigrationBackup:
         db_name = config["db_name"]
         tables = self._list_tables(config, db_name)
         self.previous_tables_path.write_text(json.dumps(tables, indent=2), encoding="utf-8")
-        self.config_backup_path.write_text(json.dumps(config, indent=1), encoding="utf-8")
+        PrivateFile(self.config_backup_path).write_text(json.dumps(config, indent=1))
         self._dump_tables(config, db_name, tables, workers)
         return tables
 
@@ -290,8 +291,8 @@ class SiteMigrationBackup:
             )
 
     def _dump_path(self, table: str) -> Path:
-        """The dump file for one table."""
-        return self.directory / f"{table}.sql.gz"
+        """The dump file for one table. A table name may hold a slash, a file name may not."""
+        return self.directory / f"{table.replace('/', '%2F')}.sql.gz"
 
     def _list_tables(self, config: dict, db_name: str) -> list[str]:
         """The tables in the site database."""
@@ -301,10 +302,12 @@ class SiteMigrationBackup:
                 *self._conn_args(config),
                 "--batch",
                 "--skip-column-names",
-                db_name,
                 "-e",
                 "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'",
+                "--",
+                db_name,
             ],
+            env=self._client_environment(config),
             capture_output=True,
             text=True,
             check=True,
@@ -319,17 +322,18 @@ class SiteMigrationBackup:
             "--single-transaction",
             "--quick",
             "--no-tablespaces",
+            "--",
             db_name,
             table,
         ]
         if location := self.offsite:
-            self._upload_dump(argv, table, location)
+            self._upload_dump(argv, self._client_environment(config), table, location)
             return
         with (
             gzip.open(
                 self._dump_path(table), "wb", compresslevel=self.site.bench.config.migration_backup.gzip_level
             ) as compressed,
-            subprocess.Popen(argv, stdout=subprocess.PIPE) as process,
+            subprocess.Popen(argv, stdout=subprocess.PIPE, env=self._client_environment(config)) as process,
         ):
             if process.stdout is None:
                 raise BenchError("Database dump output pipe was not created")
@@ -341,11 +345,11 @@ class SiteMigrationBackup:
             if process.wait() != 0:
                 raise BenchError(f"Failed to dump table {table} for {self.site.config.name}")
 
-    def _upload_dump(self, argv: list[str], table: str, location: dict) -> None:
+    def _upload_dump(self, argv: list[str], environment: dict, table: str, location: dict) -> None:
         """Stream one table dump into S3. A dump that fails part way deletes its object."""
         s3 = self._s3()
         key = location["prefix"] + self._dump_path(table).name
-        process = subprocess.Popen(argv, stdout=subprocess.PIPE)
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, env=environment)
         if process.stdout is None:
             raise BenchError("Database dump output pipe was not created")
         try:
@@ -371,9 +375,11 @@ class SiteMigrationBackup:
 
     def _run_import(self, config: dict, db_name: str, name: str, feed: Callable[[IO[bytes]], None]) -> None:
         """Run the database client and let `feed` write the SQL into its input."""
-        argv = [self._cli(), *self._conn_args(config), db_name]
+        argv = [self._cli(), *self._conn_args(config), "--", db_name]
         with tempfile.TemporaryFile() as errors:
-            process = subprocess.Popen(argv, stdin=subprocess.PIPE, stderr=errors)
+            process = subprocess.Popen(
+                argv, stdin=subprocess.PIPE, stderr=errors, env=self._client_environment(config)
+            )
             if process.stdin is None:
                 raise BenchError("Database import input pipe was not created")
             try:
@@ -396,7 +402,15 @@ class SiteMigrationBackup:
         """Drop the tables with foreign key checks off."""
         statements = ";".join(f"DROP TABLE IF EXISTS `{t.replace('`', '')}`" for t in tables)
         subprocess.run(
-            [self._cli(), *self._conn_args(config), db_name, "-e", f"SET FOREIGN_KEY_CHECKS=0;{statements}"],
+            [
+                self._cli(),
+                *self._conn_args(config),
+                "-e",
+                f"SET FOREIGN_KEY_CHECKS=0;{statements}",
+                "--",
+                db_name,
+            ],
+            env=self._client_environment(config),
             check=True,
         )
 
@@ -416,10 +430,15 @@ class SiteMigrationBackup:
             raise BenchError("No mariadb-dump/mysqldump found for migration backup operations.")
         return cli
 
+    @staticmethod
+    def _client_environment(config: dict) -> dict[str, str]:
+        """The client's environment, which carries the password so the process list does not show it."""
+        return {**os.environ, "MYSQL_PWD": config["db_password"]}
+
     def _conn_args(self, config: dict) -> list[str]:
-        """The client connection arguments for the site database."""
+        """The client connection arguments for the site database, without its password."""
         user = config.get("db_user") or config["db_name"]
-        args = [f"--user={user}", f"--password={config['db_password']}"]
+        args = [f"--user={user}"]
         socket = config.get("db_socket") or self.site.bench.config.mariadb.socket_path
         if socket:
             args.append(f"--socket={socket}")

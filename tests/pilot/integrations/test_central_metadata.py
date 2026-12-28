@@ -214,18 +214,20 @@ def test_apply_mints_the_admin_tokens_an_image_left_out(tmp_path: Path) -> None:
     assert Session(saved).verify_token(token)["site"] == "site.local"
 
 
-def test_apply_keeps_the_admin_tokens_a_host_already_has(tmp_path: Path) -> None:
+def test_apply_replaces_the_admin_tokens_that_came_with_the_image(tmp_path: Path) -> None:
     from admin.backend.internal.session import Session
     from pilot.core.bench import Bench
 
     bench = _awaiting_bench(tmp_path)
     secret = Session(bench).ensure_jwt_secret()
-    site_config = _site_config(bench, "site.local", {"pilot_auth_token": "kept"})
+    site_config = _site_config(bench, "site.local", {"pilot_auth_token": "from-the-image"})
 
     assert apply_central_config(bench, _FakeMetadata(json.dumps(_ATTRIBUTE))) is True
 
-    assert Bench(bench.path).config.admin.jwt_secret == secret
-    assert json.loads(site_config.read_text())["pilot_auth_token"] == "kept"
+    applied = Bench(bench.path)
+    token = json.loads(site_config.read_text())["pilot_auth_token"]
+    assert applied.config.admin.jwt_secret not in ("", secret)
+    assert Session(applied).verify_token(token)["site"] == "site.local"
 
 
 def test_apply_gives_the_host_its_own_database_root_password(tmp_path: Path, mariadb_manager) -> None:
