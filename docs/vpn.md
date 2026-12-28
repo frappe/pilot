@@ -4,27 +4,26 @@ Pilot can close a site, some paths of a site, or Pilot itself to everyone who is
 
 ## Connect A VPN
 
-Open **Settings > Security > VPN**. A device is on the VPN when its requests arrive in one of these ways:
+Open **Settings > Security > VPN** and add the address or the network of your VPN. Pilot counts a request from there as on the VPN. It is one of these:
 
-- **Fixed address**: the public address of your office or of your VPN server. Pilot refuses a network that holds an edge proxy or a Cloudflare address. Every visitor would then be on the VPN.
-- **WireGuard**: this server joins your WireGuard network as a client. Make a client file for this server on your WireGuard server and give it to Pilot. A host can join one WireGuard network.
+- The public address of your office or of your VPN server.
+- The network of your VPN devices, such as `10.8.0.0/24`, when this server is itself on the VPN. See [WireGuard](#wireguard).
 
-The last VPN cannot be removed while a site or Pilot needs it.
+Pilot refuses a network that holds an edge proxy or a Cloudflare address. Every visitor would then be on the VPN. The last VPN cannot be removed while a site or Pilot needs it.
 
 ### WireGuard
 
-`AllowedIPs` in the file must be the network of your VPN devices, such as `10.8.0.0/24`. Pilot refuses `0.0.0.0/0`. It does not use `DNS`, `PostUp` and other keys that change the host.
+Pilot does not run WireGuard. Set it up on the server as root:
 
-The client runs without root rights as the systemd user unit `pilot-vpn.service`. It opens no network interface and changes no route.
+1. Make a client file for this server on your WireGuard server. `AllowedIPs` must be the network of your VPN devices, and not `0.0.0.0/0`. Save it as `/etc/wireguard/wg0.conf`.
+2. Run `sudo systemctl enable --now wg-quick@wg0`.
+3. Add the network of your VPN devices in Settings, as above.
+4. Point the names of your sites to the VPN address of this server in the DNS of your VPN. A site needs a certificate on this host. The HTTPS of some sites ends at an edge proxy, such as for a Frappe Cloud domain, so a browser cannot open them through WireGuard.
 
-VPN devices reach TCP ports 22, 80 and 443 of this server. `ports` under `[vpn.wireguard]` in `common_config.toml` holds the list. Set your own list with **Open ports** on the details page of the VPN. It replaces the default, and a new WireGuard file keeps it. A change restarts the client, which closes the connections through the VPN.
+Programs on this server can then also open connections to the VPN.
 
-- Ports 80 and 443 go to nginx on `127.0.0.1:17080` and `127.0.0.1:17443`, with the address of the device. Without them, no site opens through this VPN.
-- Each other port goes to the same port on `127.0.0.1`. The program there sees `127.0.0.1` and not the device, also in the SSH log. Rules and tools that trust `127.0.0.1` then trust every VPN device.
-- One VPN device can have 256 open connections, and all devices together 1024. The client refuses more and logs it.
-- Pilot refuses the ports of its own Redis, web, realtime and Admin processes. It also refuses to move one of them to a port that the VPN opens.
-
-Your devices must find the site at the VPN address of this server. Add the names that the details page of the VPN lists to the DNS of your VPN. The page lists only names with a certificate on this host. The HTTPS of some sites ends at an edge proxy, such as for a Frappe Cloud domain. They have no certificate here, so a browser cannot open them through WireGuard. Use a fixed address for them.
+- VPN devices reach every port of this server that listens on all addresses, such as a database. Use a firewall to open only 22, 80 and 443 on `wg0`.
+- Pilot knows a VPN device only by its address. While WireGuard is down, a machine on the local network of this server can use such an address. Do not add a network that the local network also uses, and refuse it on other interfaces in the firewall.
 
 ## Close A Site
 
@@ -61,16 +60,13 @@ pilot admin allow-public-access
 
 - A rule closes paths, not data. On a site that is open to everyone, a visitor can get the same data at another path. Examples are another API method, or a page name with other accents. To protect data, set **All other requests** to **Only the VPN** and open the public paths.
 - Webhooks, the mobile app and other services cannot reach a closed path without the VPN.
-- A PDF cannot load images from the public address of a closed site. The server itself is not on the VPN.
+- A PDF cannot load images from the public address of a closed site. The server does not reach that address through the VPN.
 - The rules control visitors, not the code of the site. An app that you install on a site can change its `site_config.json`.
-- The WireGuard client can keep a Frappe Cloud server that sleeps when idle awake. Use a fixed address there.
-- A host with Supervisor or macOS cannot run the WireGuard client. A fixed address works there.
 
 ## Where The Code Is
 
 - `pilot/config/vpn.py` and `pilot/config/site_access.py`: the config and its checks.
-- `pilot/core/server/vpn.py`: `Server().vpn`, which connects and removes a VPN.
+- `pilot/core/server/vpn.py`: `Server().vpn`, which adds and removes a network.
 - `pilot/core/site/vpn_access.py` and `pilot/core/bench/admin_vpn.py`: the rules of a site and of Pilot.
 - `pilot/managers/nginx/site_access.py`: the nginx maps.
 - `pilot/internal/request_guard.py`: the `cmd` check. It runs in Frappe's Python and uses only the standard library and Frappe.
-- `vpn-client/`: the WireGuard client in Go. It hands the connections of the VPN devices to nginx and other programs on the server. WireGuard and the network stack run in its process, so it needs no root rights and no network interface. A release contains it. In a checkout, build it with `scripts/build-vpn-client.sh`.

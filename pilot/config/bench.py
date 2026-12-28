@@ -295,11 +295,6 @@ class BenchConfig:
         return config
 
     @classmethod
-    def from_raw_dict(cls, data: dict, bench_root: Path) -> "BenchConfig":
-        """The typed config of a parsed bench.toml. It is not validated."""
-        return cls._from_dict(data, common=cls._read_common(bench_root))
-
-    @classmethod
     def _from_dict(
         cls, data: dict, *, common: CommonConfig | None = None, strict: bool = False
     ) -> "BenchConfig":
@@ -458,12 +453,6 @@ class BenchConfig:
             self.admin.port,
             self.admin.port + 1,
         }
-
-    def check_new_ports(self, previous: set[int]) -> None:
-        """Raise when a port that changed is open to the VPN. Hold `vpn_change_lock` until the config is saved."""
-        opened = self.vpn.wireguard.ports if self.vpn.wireguard else []
-        if ports := sorted((self.own_ports - previous).intersection(opened)):
-            raise ConfigError(f"The VPN opens port {ports[0]}, so Pilot cannot use it.")
 
     def _validate_ports(self) -> None:
         """Raise when a port is invalid or used twice."""

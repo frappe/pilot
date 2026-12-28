@@ -18,11 +18,10 @@ from pilot.config import (
 )
 from pilot.config.mail import MailConfig
 from pilot.config.monitor import bench_log_path, system_log_path
-from pilot.config.vpn import vpn_change_lock
 from pilot.core.bench import Bench
 from pilot.core.bench.settings import SettingsApplyFailed
 from pilot.core.bench.settings.payload import SettingsPayload
-from pilot.exceptions import ConfigError, MalformedSiteConfig
+from pilot.exceptions import MalformedSiteConfig
 from pilot.integrations.llm import clear_system_prompt, read_system_prompt, write_system_prompt
 from pilot.internal.validators import validate_external_url
 from pilot.managers.platform import HostPlatform
@@ -381,8 +380,7 @@ def update_settings():
 def _save_settings_update(bench_root: Path, data: dict) -> dict:
     """Save the settings and apply them; return the result."""
     mail = MailConfig.read(bench_root / "sites")
-    with vpn_change_lock(bench_root.parent), BenchConfig.open(bench_root) as config:
-        old_ports = config.own_ports
+    with BenchConfig.open(bench_root) as config:
         payload = SettingsPayload(config)
         old_restart = payload.restart_triggers
         old_firewall = payload.firewall
@@ -393,10 +391,6 @@ def _save_settings_update(bench_root: Path, data: dict) -> dict:
         patcher = ConfigPatcher(config, data, mail)
         if error := patcher.apply():
             raise _SettingsUpdateRejected(error)
-        try:
-            config.check_new_ports(old_ports)
-        except ConfigError as port_error:
-            raise _SettingsUpdateRejected(str(port_error)) from port_error
         _verify_s3_update(config, old_s3_config)
 
     try:

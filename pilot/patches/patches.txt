@@ -1,6 +1,7 @@
 [pre_update]
 
 [post_update]
+remove_wireguard_client
 merge_common_config
 hash_admin_password
 move_site_backups
