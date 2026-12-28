@@ -26,13 +26,13 @@ def _install(monkeypatch: pytest.MonkeyPatch, rejects_wildcards: bool, bare: lis
 
 def test_classic_sudo_keeps_the_argument_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _install(monkeypatch, rejects_wildcards=False, bare=["/usr/bin/test"]) == [
-        "frappe ALL=(ALL) NOPASSWD: /usr/bin/test -f /a/*/b\n"
+        "frappe ALL=(root) NOPASSWD: /usr/bin/test -f /a/*/b\n"
     ]
 
 
 def test_sudo_rs_falls_back_to_the_bare_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _install(monkeypatch, rejects_wildcards=True, bare=["/usr/bin/test"]) == [
-        "frappe ALL=(ALL) NOPASSWD: /usr/bin/test\n"
+        "frappe ALL=(root) NOPASSWD: /usr/bin/test\n"
     ]
 
 

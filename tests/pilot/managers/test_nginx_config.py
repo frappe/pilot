@@ -792,14 +792,14 @@ def test_setup_sudoers_grants_only_the_needed_nginx_verbs(tmp_path: Path) -> Non
     content, target = mock_stage.call_args.args[1:3]
     assert mock_stage.call_args.kwargs == {"validate": ["visudo", "-cf"]}
     assert target == sudoers_file
-    assert "runner ALL=(ALL) NOPASSWD:" in content
+    assert "runner ALL=(root) NOPASSWD:" in content
     assert "-t," in content
-    assert "-T," in content
+    assert "-T," not in content
     assert "start nginx," in content
     assert "stop nginx," in content
     assert "reload nginx," in content
     assert content.rstrip().endswith("enable nginx")
-    assert "ALL=(ALL) NOPASSWD: ALL" not in content
+    assert "NOPASSWD: ALL" not in content
 
     mock_run.assert_called_once()
     assert mock_run.call_args.args[0][-3:] == ["chmod", "440", str(sudoers_file)]

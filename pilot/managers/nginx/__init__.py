@@ -527,7 +527,6 @@ class NginxManager:
             "nginx",
             [
                 f"{nginx} -t",
-                f"{nginx} -T",
                 f"{systemctl} start nginx",
                 f"{systemctl} stop nginx",
                 f"{systemctl} reload nginx",
