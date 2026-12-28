@@ -38,9 +38,13 @@ Admin auth code lives under the admin backend, not in route files. Routes should
 
 Supported auth modes include local Admin sessions and trusted remote JWKS tokens when configured in `[admin]`.
 
+When Pilot is open only on the [VPN](vpn.md#close-pilot), every route except `GET /health` answers `403` with the code `vpn_required` outside the VPN, unless the bearer token is from Central.
+
 Only these routes answer without a session: `GET /health`, `GET /bootstrap`, and the three `/auth/session` methods. `GET /bootstrap` returns just `mode`, `enabled`, and `name` until the caller has one. Add `@allow_unauthenticated` only with the same kind of reason.
 
 A `?sid=<token>` link is exchanged for a session cookie by `POST /auth/session`. Setup links (`Session.issue_setup_link_token`) live one hour and mint a 3-hour session; a password login mints the full 24 hours.
+
+The routes under `/vpn` and `/sites/<name>/vpn-access` accept no site token, because code of the site can read that token.
 
 ## Response Shape
 

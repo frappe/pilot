@@ -1,5 +1,22 @@
 server_names_hash_bucket_size 256;
 
+{# the WireGuard network is not here: its devices arrive on the tunnel ports below #}
+geo $pilot_on_vpn {
+    default 0;
+    {% for network in vpn_addresses %}
+    {{ network }} 1;
+    {% endfor %}
+}
+
+{# a path with dot segments, control characters or spaces at the edge of a segment: nginx checks the
+   normal form, but the application gets the raw one and can read it as another page #}
+map $request_uri $pilot_unsafe_path {
+    default 0;
+    "~*^[^?]*(?:/|%2f)(?:\\.|%2e){1,2}(?:/|%2f|\\?|$)" 1;
+    "~*^[^?]*(?:%[01][0-9a-f]|%7f)" 1;
+    "~*^[^?]*(?:(?:/|%2f)%20|%20(?:/|%2f|\\?|$))" 1;
+}
+
 geo $pilot_from_cloudflare {
     default 0;
     {% for network in cloudflare_networks %}
@@ -17,6 +34,9 @@ log_format pilot_access '$pilot_client_addr [$time_local] "$request_method $uri"
 server {
     listen {{ http_port }} default_server;
     listen [::]:{{ http_port }} default_server;
+    {% if tunnel %}
+    listen {{ tunnel.http }} proxy_protocol default_server;
+    {% endif %}
     server_name _;
 
     {% for code in error_codes %}
@@ -35,6 +55,9 @@ server {
 server {
     listen {{ https_port }} ssl http2 default_server;
     listen [::]:{{ https_port }} ssl http2 default_server;
+    {% if tunnel %}
+    listen {{ tunnel.https }} ssl http2 proxy_protocol default_server;
+    {% endif %}
     server_name _;
 
     ssl_reject_handshake on;

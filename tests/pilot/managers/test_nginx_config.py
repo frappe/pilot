@@ -254,7 +254,7 @@ def test_trusted_proxies_gate_peer_and_trust_xff(tmp_path: Path) -> None:
     assert "203.0.113.5 1;" in config
     assert "203.0.113.6 1;" in config
     assert "if ($bench_from_proxy = 0) { return 403; }" in config
-    assert r'if ($request_uri ~ "^/\.well-known/acme-challenge/") { set $bench_from_proxy 1; }' in config
+    assert r'if ($uri ~ "^/(?:\.well-known/acme-challenge|_errors)/") { set $bench_from_proxy 1; }' in config
 
 
 def test_trusted_proxy_accepts_ipv4_and_ipv6_networks(tmp_path: Path) -> None:
@@ -591,6 +591,7 @@ def test_generate_config_writes_error_page_files(tmp_path: Path) -> None:
         "503.html",
         "reconnecting.html",
         "starting.html",
+        "vpn.html",
     ]
     assert "Waiting for your site" in (error_dir / "starting.html").read_text()
     assert "Reconnecting" in (error_dir / "reconnecting.html").read_text()

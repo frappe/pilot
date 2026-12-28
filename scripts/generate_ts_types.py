@@ -46,6 +46,7 @@ from admin.backend.api.v1.types import (
     sites,
     stats,
     tasks,
+    vpn,
 )
 from admin.backend.providers.apps import AppInfo
 from admin.backend.providers.server.storage import StorageBreakdown
@@ -101,6 +102,7 @@ _TARGETS = (
     ((ssh_keys,), "sshKeys.ts"),
     ((stats,), "stats.ts"),
     ((updates,), "updates.ts"),
+    ((vpn,), "vpn.ts"),
     (
         (
             database,

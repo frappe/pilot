@@ -66,7 +66,7 @@ def test_lite_runs_the_frappe_runner(tmp_path: Path) -> None:
     web = _web(bench)
 
     assert web.argv[0].endswith("bin/python")
-    assert web.argv[1:3] == ["-m", "frappe.runner"]
+    assert web.argv[1:3] == ["../config/request_guard.py", "frappe.runner"]
     assert web.working_dir == bench.sites_path
 
 

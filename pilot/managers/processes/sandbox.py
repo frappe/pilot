@@ -31,6 +31,7 @@ CONTROL_FILES = (
     "realtime-folders.txt",
     "gunicorn.conf.py",
     "admin-gunicorn.conf.py",
+    "request_guard.py",
     "Procfile",
     "redis_cache.conf",
     "redis_queue.conf",

@@ -32,6 +32,7 @@ from pilot.config.redis import RedisConfig
 from pilot.config.s3 import S3Config
 from pilot.config.schema import TomlSchema, field_names
 from pilot.config.telemetry import TelemetryConfig
+from pilot.config.vpn import VpnConfig
 from pilot.config.waf import WafCondition, WafConfig, WafRule
 from pilot.config.webhook import WebhookEndpoint, validate_webhook_endpoints
 from pilot.config.worker import WorkerConfig, WorkerGroup, parse_timeout
@@ -236,6 +237,8 @@ class BenchConfig:
     admin: AdminConfig = field(default_factory=AdminConfig)
     central: CentralConfig = field(default_factory=CentralConfig)
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
+    # Read only here: the shared baseline carries it through a write.
+    vpn: VpnConfig = field(default_factory=VpnConfig)
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     firewall: FirewallConfig = field(default_factory=FirewallConfig)
     waf: WafConfig = field(default_factory=WafConfig)
@@ -292,6 +295,11 @@ class BenchConfig:
         return config
 
     @classmethod
+    def from_raw_dict(cls, data: dict, bench_root: Path) -> "BenchConfig":
+        """The typed config of a parsed bench.toml. It is not validated."""
+        return cls._from_dict(data, common=cls._read_common(bench_root))
+
+    @classmethod
     def _from_dict(
         cls, data: dict, *, common: CommonConfig | None = None, strict: bool = False
     ) -> "BenchConfig":
@@ -338,6 +346,7 @@ class BenchConfig:
             nginx=common.nginx,
             central=common.central,
             proxy=common.proxy,
+            vpn=common.vpn,
             telemetry=common.telemetry,
             resource_limits=common.resource_limits,
             webhook_endpoints=common.webhook_endpoints,
@@ -437,6 +446,24 @@ class BenchConfig:
             if name in seen:
                 raise ConfigError(f"Duplicate app name '{name}'. App names must be unique.")
             seen.add(name)
+
+    @property
+    def own_ports(self) -> set[int]:
+        """Every port that the processes of this bench use."""
+        return {
+            self.http_port,
+            self.socketio_port,
+            self.redis.cache_port,
+            self.redis.queue_port,
+            self.admin.port,
+            self.admin.port + 1,
+        }
+
+    def check_new_ports(self, previous: set[int]) -> None:
+        """Raise when a port that changed is open to the VPN. Hold `vpn_change_lock` until the config is saved."""
+        opened = self.vpn.wireguard.ports if self.vpn.wireguard else []
+        if ports := sorted((self.own_ports - previous).intersection(opened)):
+            raise ConfigError(f"The VPN opens port {ports[0]}, so Pilot cannot use it.")
 
     def _validate_ports(self) -> None:
         """Raise when a port is invalid or used twice."""
@@ -787,6 +814,8 @@ class BenchConfig:
             "allow_site_to_pilot_communication": self.admin.allow_site_to_pilot_communication,
             "allow_bench_management": self.admin.allow_bench_management,
         }
+        if self.admin.is_vpn_only:
+            admin["is_vpn_only"] = True
         if self.admin.route:
             admin["route"] = self.admin.route.to_dict()
         # jwks_url/jwks_audience are host-shared (common_config.toml), not written here.

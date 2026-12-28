@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from pilot.core.bench import Bench
     from pilot.core.bench.directory import BenchDirectory
     from pilot.core.server.auto_update import AutoUpdate
+    from pilot.core.server.vpn import ServerVpn
 
 
 class Server:
@@ -51,6 +52,13 @@ class Server:
         from pilot.core.server.auto_update import AutoUpdate
 
         return AutoUpdate(self)
+
+    @property
+    def vpn(self) -> "ServerVpn":
+        """The VPN that the benches share."""
+        from pilot.core.server.vpn import ServerVpn
+
+        return ServerVpn(self)
 
     def bench(self, path_or_name: str | Path) -> "Bench":
         """The bench at a path, or with a name under the benches directory."""
