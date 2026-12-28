@@ -8,16 +8,12 @@ import pytest
 
 from pilot import updater
 from pilot.core.server.monitoring_config import MonitorConfigurator
-from pilot.managers.wireguard import WireGuardClient
 
 
 @pytest.fixture(autouse=True)
 def _keep_the_host_services_running(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     restarts: list[str] = []
     monkeypatch.setattr(MonitorConfigurator, "restart", lambda self: restarts.append("restart monitor"))
-    monkeypatch.setattr(
-        WireGuardClient, "restart_with_new_program", lambda self: restarts.append("restart VPN client")
-    )
     return restarts
 
 
@@ -121,7 +117,7 @@ def test_perform_upgrade_runs_patches_in_order_then_restarts_the_host_services(
     ):
         updater.perform_upgrade()
 
-    assert calls == ["pre_update", "upgrade", "post_update", "restart monitor", "restart VPN client"]
+    assert calls == ["pre_update", "upgrade", "post_update", "restart monitor"]
 
 
 def test_perform_upgrade_skips_post_update_patches_when_upgrade_fails() -> None:
