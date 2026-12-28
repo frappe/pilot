@@ -212,7 +212,9 @@ def get_site_key(sites_path: Path, site: str) -> str | None:
     """A key for the site that a rename keeps and a copy changes: a copy, a restore into a new
     site and a new site each get a new database. Central sees only this hash, not the name."""
     try:
-        database = SiteConfigFile(sites_path, site).read().get("db_name")
-    except (OSError, ValueError):
+        # safe_path refuses a symlinked site, as the token check does.
+        config = json.loads(SiteConfigFile(sites_path, site).safe_path.read_text())
+    except (OSError, ValueError, BenchError):
         return None
+    database = config.get("db_name") if isinstance(config, dict) else None
     return hashlib.sha256(f"pilot-site-key:{database}".encode()).hexdigest() if database else None

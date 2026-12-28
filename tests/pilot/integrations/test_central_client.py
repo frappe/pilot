@@ -230,7 +230,8 @@ def _app_client(bench_root: Path, central: bool = True):
     from admin.backend.internal.session import Session
     from pilot.config.common import CommonConfig
 
-    bench_root.mkdir(parents=True, exist_ok=True)
+    (bench_root / "sites" / "s1.localhost").mkdir(parents=True, exist_ok=True)
+    (bench_root / "sites" / "s1.localhost" / "site_config.json").write_text("{}")
     (bench_root / "bench.toml").write_text(
         BenchConfig.from_flat(bench_root.name, {"admin_enabled": True, "admin_password": "secret"}).dumps()
     )
@@ -340,7 +341,9 @@ def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=10, site_key=None)
+    forward.assert_called_once_with(
+        method, "POST", body, None, site="s1.localhost", timeout=10, site_key=None
+    )
 
 
 @pytest.mark.parametrize(
@@ -365,7 +368,9 @@ def test_proxy_forwards_the_account_connect_calls(tmp_path: Path, method: str, t
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=timeout, site_key=None)
+    forward.assert_called_once_with(
+        method, "POST", body, None, site="s1.localhost", timeout=timeout, site_key=None
+    )
 
 
 @pytest.mark.parametrize("providers", [["microsoft", "yandex"], []])
@@ -657,3 +662,57 @@ def test_a_site_with_no_key_sends_no_key_header(tmp_path: Path) -> None:
 
     assert urlopen.call_args.args[0].get_header("X-pilot-site") == "s1.localhost"
     assert not urlopen.call_args.args[0].has_header("X-pilot-site-key")
+
+
+def test_proxy_refuses_the_old_name_a_rename_leaves(tmp_path: Path) -> None:
+    """A rename leaves the old name as a symlink to the new folder for a while. The token check
+    refuses it, so the proxy must not send the new site's key under the old name."""
+    from admin.backend.internal.session import Session
+    from pilot.integrations.central.client import get_site_key
+
+    bench_root = tmp_path / "bench"
+    client = _app_client(bench_root)
+    _write_site_config(bench_root, "new.localhost", "_a1")
+    (bench_root / "sites" / "old.localhost").symlink_to("new.localhost")
+    token = Session(Bench(bench_root)).issue_site_token("old.localhost")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value={}) as forward:
+        response = client.post(
+            "/api/v1/sites/old.localhost/central/central.api.oauth.relay_token",
+            json={},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 404
+    assert response.get_json()["error"]["code"] == "site_not_found"
+    forward.assert_not_called()
+    assert get_site_key(bench_root / "sites", "old.localhost") is None
+
+
+def test_proxy_refuses_a_site_the_bench_does_not_have(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value={}) as forward:
+        response = client.post(
+            "/api/v1/sites/missing.localhost/central/central.api.oauth.relay_token", json={}
+        )
+
+    assert response.status_code == 404
+    assert response.get_json()["error"]["code"] == "site_not_found"
+    forward.assert_not_called()
+
+
+def test_proxy_forwards_a_real_site_with_its_own_key(tmp_path: Path) -> None:
+    from pilot.integrations.central.client import get_site_key
+
+    bench_root = tmp_path / "bench"
+    client = _app_client(bench_root)
+    _write_site_config(bench_root, "s1.localhost", "_a1")
+    _write_site_config(bench_root, "s2.localhost", "_b2")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value={}) as forward:
+        response = client.post("/api/v1/sites/s1.localhost/central/central.api.oauth.relay_token", json={})
+
+    assert response.status_code == 200
+    key = get_site_key(bench_root / "sites", "s1.localhost")
+    assert key is not None
+    assert key != get_site_key(bench_root / "sites", "s2.localhost")
+    assert forward.call_args.kwargs["site"] == "s1.localhost"
+    assert forward.call_args.kwargs["site_key"] == key

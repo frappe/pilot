@@ -8,10 +8,11 @@ from quart import jsonify, request
 from admin.backend.api.requests import ApiRequest
 from admin.backend.api.responses import error_response
 from admin.backend.api.v1.sites import sites_bp
-from admin.backend.api.v1.sites.shared import malformed_body, site_name
+from admin.backend.api.v1.sites.shared import malformed_body, site_name, site_not_found
 from admin.backend.middleware import require_scope
 from pilot.integrations.central import CentralClient, CentralClientError
 from pilot.integrations.central.client import DEFAULT_TIMEOUT, get_site_key
+from pilot.internal.site_paths import site_config_path
 
 # Cloud Settings matches this text to hide the panels that need Central. Keep it in step with request.ts.
 NOT_CONNECTED_MESSAGE = "This server is not connected to Frappe Cloud."
@@ -66,6 +67,9 @@ def central_proxy(name: str, method_path: str):
             "central_method_forbidden", f"Central method '{method_path}' is not permitted.", 403
         )
     bench = ApiRequest.get_bench()
+    # The token check refuses a symlink, such as the old name a rename leaves; so does this.
+    if site_config_path(bench.path, name) is None:
+        return site_not_found()
     if not bench.config.central.enabled:
         return error_response("central_not_configured", NOT_CONNECTED_MESSAGE, 503)
     data = ApiRequest.read_json() if request.method == "POST" else None
