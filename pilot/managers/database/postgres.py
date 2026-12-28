@@ -3,6 +3,11 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+<<<<<<< HEAD
+=======
+import sys
+import time
+>>>>>>> db82297 (fix: Input and config consistency (#1144))
 from pathlib import Path
 
 from pilot.config import PostgresConfig
@@ -116,7 +121,16 @@ class PostgresManager(UserOwnedDBManager):
             self.data_dir.parent.mkdir(parents=True, exist_ok=True)
             self.socket_dir.mkdir(parents=True, exist_ok=True)
             # No --username: the bootstrap superuser is the bench OS user.
-            run_command([self._server_binary("initdb"), "-D", str(self.data_dir)])
+            # initdb's default lets every local user in without a password.
+            run_command(
+                [
+                    self._server_binary("initdb"),
+                    "-D",
+                    str(self.data_dir),
+                    "--auth-local=peer",
+                    "--auth-host=scram-sha-256",
+                ]
+            )
             self._move_generated_config_into_config_dir()
             self._install_unit()
         self.enable_and_start()
@@ -136,6 +150,89 @@ class PostgresManager(UserOwnedDBManager):
             + f"ident_file = '{self.config_dir / 'pg_ident.conf'}'\n"
         )
 
+<<<<<<< HEAD
+=======
+    @property
+    def postgresql_conf_path(self) -> Path:
+        """The main config file."""
+        return self.config_dir / "postgresql.conf"
+
+    @property
+    def host_access_path(self) -> Path:
+        """The file that says who may connect, and how."""
+        return self.config_dir / "pg_hba.conf"
+
+    @property
+    def is_password_optional(self) -> bool:
+        """Whether the server lets a local connection in without a password."""
+        lines = self.host_access_path.read_text().splitlines()
+        return any(re.match(r"(local|host\w*)\s.*\strust\b", line) for line in lines)
+
+    def require_passwords(self) -> None:
+        """Ask TCP connections for a password, and let the bench user in by name on the socket."""
+        text = self.host_access_path.read_text()
+        text = re.sub(r"(?m)^(local[ \t].*[ \t])trust\b", r"\1peer", text)
+        text = re.sub(r"(?m)^(host\w*[ \t].*[ \t])trust\b", r"\1scram-sha-256", text)
+        self.write_host_access(text)
+
+    def write_host_access(self, text: str) -> None:
+        """Save pg_hba.conf and let the running server read it. Open connections stay."""
+        atomic_write_private_text(self.host_access_path, text)
+        run_command([self._server_binary("pg_ctl"), "reload", "-D", str(self.data_dir)])
+        # The server reads the file a moment after the signal.
+        time.sleep(1)
+
+    @property
+    def memory_sizing_path(self) -> Path:
+        """The settings Pilot sizes from host memory."""
+        return self.config_dir / "pilot-memory.conf"
+
+    @property
+    def memory_mb(self) -> int:
+        """The memory PostgreSQL is sized from: the host's, or a lower cgroup limit such as a container's."""
+        total_memory_mb = self._total_memory_mb()
+        return min(total_memory_mb, container_memory_limit_mb() or total_memory_mb)
+
+    def write_memory_sizing(self) -> None:
+        """Size shared_buffers, effective_cache_size and max_connections from host memory. The unit runs this
+        before each start, so a resized host changes them."""
+        sizing = calculate_postgres_memory(self.memory_mb)
+        atomic_write_private_text(self.memory_sizing_path, sizing.config_text)
+
+    @property
+    def memory_sizing_include(self) -> str:
+        """The postgresql.conf line that reads the sized settings."""
+        return f"include_if_exists '{self.memory_sizing_path}'"
+
+    @property
+    def is_memory_sizing_included(self) -> bool:
+        """Whether postgresql.conf reads the sized settings."""
+        return self.memory_sizing_include in self.postgresql_conf_path.read_text().splitlines()
+
+    def include_memory_sizing(self) -> None:
+        """Include the sized settings last in postgresql.conf, so they win over its own lines.
+        `ALTER SYSTEM` still wins over them."""
+        if self.is_memory_sizing_included:
+            return
+        text = self.postgresql_conf_path.read_text().rstrip()
+        atomic_write_private_text(self.postgresql_conf_path, f"{text}\n{self.memory_sizing_include}\n")
+
+    @property
+    def has_custom_memory_settings(self) -> bool:
+        """Whether postgresql.conf sets a sized setting to other than initdb's value, or includes other files
+        that could."""
+        initdb_values = {"shared_buffers": "128mb", "max_connections": "100", "effective_cache_size": "4gb"}
+        text = self.postgresql_conf_path.read_text().replace(self.memory_sizing_include, "")
+        if re.search(r"^[ \t]*include", text, re.MULTILINE | re.IGNORECASE):
+            return True
+        found = re.findall(
+            r"^[ \t]*(shared_buffers|max_connections|effective_cache_size)\b[ \t]*=?[ \t]*'?([^'\s#]+)",
+            text,
+            re.MULTILINE | re.IGNORECASE,
+        )
+        return any(value.lower() != initdb_values[name.lower()] for name, value in found)
+
+>>>>>>> db82297 (fix: Input and config consistency (#1144))
     def _ensure_port_available(self) -> None:
         """Fail if an unowned process is already listening on the configured port."""
         try:
@@ -190,6 +287,10 @@ class PostgresManager(UserOwnedDBManager):
     def has_valid_credentials(self, password: str | None = None) -> bool:
         """Check admin credentials using PGPASSWORD, never argv."""
         pw = self.config.root_password if password is None else password
+        return self.has_valid_login(self.config.admin_user, pw, "postgres")
+
+    def has_valid_login(self, user: str, password: str, database: str) -> bool:
+        """Whether the server lets this user into the database over TCP, as Frappe connects."""
         psql = self._psql()
         if not psql:
             return False
@@ -202,15 +303,15 @@ class PostgresManager(UserOwnedDBManager):
                     "-p",
                     str(self.config.port),
                     "-U",
-                    self.config.admin_user,
+                    user,
                     "-d",
-                    "postgres",
+                    database,
                     "-tAc",
                     "SELECT 1",
                 ],
                 env={
                     **os.environ,
-                    "PGPASSWORD": pw,
+                    "PGPASSWORD": password,
                     "PGCONNECT_TIMEOUT": str(self.client_timeout),
                 },
                 capture_output=True,

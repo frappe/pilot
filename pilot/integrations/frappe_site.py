@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import IO
 
 from pilot.exceptions import RemoteSiteError
+from pilot.internal.external_http import build_external_opener
 
 
 class RemoteFrappeSite:
@@ -23,7 +24,7 @@ class RemoteFrappeSite:
         site = site.strip().rstrip("/")
         self.url = site if site.startswith(("https://", "http://")) else f"https://{site}"
         self.password = password
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+        self._opener = build_external_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
         # Cloudflare in front of Frappe Cloud sites blocks urllib's default User-Agent with HTTP 403.
         self._opener.addheaders = [("User-Agent", "pilot")]
 

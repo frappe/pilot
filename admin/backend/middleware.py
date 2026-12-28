@@ -4,12 +4,13 @@ import functools
 import ipaddress
 import threading
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 from flask import Flask, current_app, g, request
 
 from admin.backend.api.responses import error_response
 from admin.backend.api.routes import is_api_path
-from admin.backend.internal.rate_limiter import SlidingWindow
+from admin.backend.internal.rate_limiter import SlidingWindow, client_key
 from pilot.core.bench import Bench
 from pilot.internal.request_guard import ACCESS_HEADER
 
@@ -35,14 +36,16 @@ def get_auth_policy(view) -> AuthPolicy:
 
 
 def is_request_authenticated(bench) -> bool:
-    """Whether the request has a valid token."""
+    """Whether the request has a valid session token. A sign-in link is not one."""
+    from admin.backend.internal.session import Session
+
     authorization = request.headers.get("Authorization", "")
     token = authorization[7:] if authorization.startswith("Bearer ") else None
     token = token or request.cookies.get("sid")
     if not token:
         return False
     claims = decode_session_token(token, bench, client_ip(), is_direct=is_direct_local_call())
-    if claims is None:
+    if claims is None or claims.get("scope") == Session.LOGIN_LINK_SCOPE:
         return False
     g.jwt_claims = claims
     g.jwt_token = token
@@ -241,7 +244,21 @@ def is_cross_site_cookie_request() -> bool:
     from a Frappe site on a sibling subdomain. `SameSite=Lax` still sends the cookie there."""
     if request.method in frozenset({"GET", "HEAD", "OPTIONS"}) or g.jwt_token != request.cookies.get("sid"):
         return False
-    return request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+    if fetch_site := request.headers.get("Sec-Fetch-Site"):
+        return fetch_site not in ("same-origin", "none")
+    # Browsers leave Sec-Fetch-Site out over plain HTTP, but name the page that sent the request.
+    page = request.headers.get("Origin") or request.headers.get("Referer")
+    return page is not None and not _is_own_origin(page)
+
+
+def _is_own_origin(page: str) -> bool:
+    """Whether the page's URL is on this host. nginx forwards the host without its port, so the port
+    counts only when the Host header has one."""
+    try:
+        page_url, own_url = urlsplit(page), urlsplit(f"//{request.host}")
+        return page_url.hostname == own_url.hostname and own_url.port in (None, page_url.port)
+    except ValueError:
+        return False
 
 
 def is_on_vpn() -> bool:
@@ -299,7 +316,7 @@ def rate_limit(attempts: int, seconds: int, user_ip: bool = True):
         def wrapper(*args, **kwargs):
             """Answer 429 above the limit, else call the view."""
             window = _get_window(wrapper, attempts, seconds)
-            if not window.allow(client_ip() if user_ip else "*"):
+            if not window.allow(client_key(client_ip()) if user_ip else "*"):
                 return error_response(
                     "rate_limit_exceeded",
                     "Too many attempts. Try again later.",

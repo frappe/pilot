@@ -517,7 +517,7 @@ def test_send_webhook_posts_github_style_json_with_a_signature() -> None:
         return Response()
 
     body = {"event": "site_down", "delivery": "abc", "context": {}}
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("pilot.core.notification.webhooks.open_external_url", fake_urlopen):
         delivery = send_webhook(WebhookEndpoint("https://alerts.example.com/pilot", "tok-123"), body)
 
     request = captured["request"]
@@ -539,7 +539,7 @@ def test_send_webhook_without_a_token_sends_no_auth() -> None:
         captured["request"] = request
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
 
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("pilot.core.notification.webhooks.open_external_url", fake_urlopen):
         delivery = send_webhook(
             WebhookEndpoint("https://alerts.example.com"), {"event": "x", "delivery": "d"}
         )

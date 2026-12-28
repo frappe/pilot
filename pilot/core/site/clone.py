@@ -197,6 +197,9 @@ class SiteClone:
                 self.validate_upload_links(source)
                 BenchArtifacts.copy_directory(source, site.path / relative)
         BenchArtifacts.relocate_links(self.source.path.resolve(), site.path.resolve())
+        # The source stays live during the copy, so a link can appear after the first check.
+        for relative in ("public/files", "private/files"):
+            self.validate_upload_links(site.path / relative)
 
     @staticmethod
     def validate_upload_links(root: Path) -> None:

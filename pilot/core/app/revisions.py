@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from pilot.exceptions import BenchError
+from pilot.internal.validators import is_git_revision
+
 
 @dataclass(frozen=True)
 class RevisionPin:
@@ -10,6 +13,10 @@ class RevisionPin:
 
     kind: Literal["tag", "commit"]
     ref: str
+
+    def __post_init__(self) -> None:
+        if not is_git_revision(self.ref):
+            raise BenchError(f"Not a valid {self.kind}: {self.ref!r}")
 
     @classmethod
     def from_marketplace_release(cls, release: dict) -> "RevisionPin | None":

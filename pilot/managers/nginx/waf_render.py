@@ -155,7 +155,9 @@ class ModSecurityRenderer:
         for index, path in enumerate(waf.exempt_paths):
             lines.append(
                 f'SecRule REQUEST_URI "@beginsWith {path}" '
-                f'"id:{10000 + index},phase:1,pass,nolog,ctl:ruleEngine=Off"'
+                f'"id:{10000 + index},phase:1,pass,nolog,chain"\n'
+                # nginx resolves `..` before it routes, so such a path can reach another place.
+                r'    SecRule REQUEST_FILENAME "!@rx (?:^|/)\.\.(?:/|$)" "t:none,t:urlDecodeUni,ctl:ruleEngine=Off"'
             )
         return "\n".join(lines) + "\n"
 

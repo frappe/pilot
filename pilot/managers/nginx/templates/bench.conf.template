@@ -88,7 +88,7 @@ server {
     root {{ sites_root }};
     client_max_body_size {{ client_max_body_size }};
 
-{{ site_embed }}
+{{ render_site_embed("$pilot_scheme") }}
     {# on a sandboxed bench a workload can write below sites/, so a link there must not reach a file it
        cannot read. Only the locations that read sites/ refuse links: ACME and the embed serve folders
        outside the bench. #}
@@ -100,7 +100,7 @@ server {
         add_header Cache-Control "public, immutable";
     }
 
-{{ asset_locations }}    location /assets {
+{{ asset_locations }}    location /assets/ {
 {{ asset_snapshot_rule }}        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri =404;
         expires 1y;
@@ -342,8 +342,7 @@ server {
     root {{ sites_root }};
 
     {% endif %}
-    {# the admin takes backup uploads, so it gets at least the site limit #}
-    client_max_body_size {{ client_max_body_size if vhost.kind == "site" else admin_client_max_body_size }};
+    client_max_body_size {{ client_max_body_size }};
 
     {# ACME http-01 challenge, kept reachable so cert issuance never 403s; also on HTTPS, where an edge
        that always redirects to HTTPS sends it #}
@@ -370,7 +369,7 @@ server {
 {{ gzip_settings }}
 
     {% if vhost.kind == "site" %}
-{{ site_embed }}
+{{ render_site_embed(vhost.public_scheme) }}
     {# static assets and public files served straight from disk #}
     {# on a sandboxed bench a workload can write below sites/, so a link there must not reach a file it
        cannot read. Only the locations that read sites/ refuse links: ACME and the embed serve folders
@@ -383,7 +382,7 @@ server {
         add_header Cache-Control "public, immutable";
     }
 
-{{ asset_locations }}    location /assets {
+{{ asset_locations }}    location /assets/ {
 {{ asset_snapshot_rule }}        {% if refuse_symlinks %}disable_symlinks on from={{ bench_root }};{% endif %}
         try_files $uri =404;
         expires 1y;
@@ -522,8 +521,22 @@ server {
         add_header Cache-Control "public, immutable";
     }
 
+    {# backup files sent as one form #}
+    location ~ ^/api/v1/sites/[^/]+/actions/restore-upload$ {
+        client_max_body_size {{ upload_max_body_size }};
+        proxy_pass         http://127.0.0.1:{{ vhost.port }};
+        proxy_read_timeout 120;
+        proxy_redirect     off;
+        proxy_set_header   Host               $host;
+        proxy_set_header   X-Real-IP          $pilot_client_addr;
+        proxy_set_header   X-Forwarded-For    {{ vhost.forwarded_for }};
+        proxy_set_header   X-Forwarded-Proto  {{ vhost.public_scheme }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
+    }
+
     {# backup upload chunks: raw bytes the WAF cannot inspect, streamed to the admin #}
     location ~ ^/api/v1/sites/[^/]+/uploads/[^/]+/files/ {
+        client_max_body_size {{ upload_max_body_size }};
         {% if waf_active %}
         modsecurity off;
         {% endif %}

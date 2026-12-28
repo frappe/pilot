@@ -482,3 +482,20 @@ def test_commit_refuses_files_staged_outside_the_app(tmp_path: Path) -> None:
     assert response.status_code == 409
     assert "top.txt" in response.get_json()["message"]
     assert _git(apps, "rev-parse", "HEAD") == head
+
+
+def test_replace_treats_both_texts_as_data(tmp_path: Path) -> None:
+    bench_root = _bench(tmp_path)
+    file = bench_root / "apps" / "widgets" / "hello.py"
+    client = _client(bench_root)
+
+    def replace(**body):
+        return client.post(
+            "/api/v1/editor/replace", query_string={"app": "widgets"}, json={"files": ["hello.py"], **body}
+        )
+
+    assert replace(query="print", replace="e id\n#$0/").status_code == 200
+    assert file.read_text() == "e id\n#$0/('hi')\n"
+    assert replace(query=r"\((.*)\)", replace=r"[\1]", regex=True).status_code == 200
+    assert file.read_text() == "e id\n#$0/['hi']\n"
+    assert replace(query="x", replace=1).status_code in (400, 422)

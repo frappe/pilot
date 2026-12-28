@@ -2,23 +2,19 @@ from __future__ import annotations
 
 import gzip
 import json
-import shutil
-import subprocess
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
+from pilot.core.site.backups.files_archive import SiteFilesArchive
 from pilot.core.site.config.public import PublicConfig
 from pilot.exceptions import BenchError
-from pilot.internal.command import run_command
 
 if TYPE_CHECKING:
     from pilot.core.site import Site
 
 RESTORE_PARTS = ("database", "public", "private", "config")
-# The end of tar's error output says why it failed.
 # Keys that belong to this site's own database, cache, domains, host or Pilot.
 LOCAL_CONFIG_PREFIXES = ("db_", "redis_", "pilot_", "atlas_")
 LOCAL_CONFIG_KEYS = PublicConfig.PROTECTED_KEYS | {
@@ -153,37 +149,14 @@ class SiteRestore:
         return values
 
     def extract_files(self, archive: Path, part: str) -> None:
-        """Frappe's own extraction of ./<site>/<part>/files/, limited to that directory so
-        an archive from elsewhere cannot reach site_config.json."""
-        run_command(
-            ["tar", "xf", str(archive.resolve()), "--strip", "2", "--wildcards", f"*/{part}/files"],
-            cwd=self.site.path,
-        )
+        """Replace the site's `part` files with the ones in a local archive."""
+        with archive.open("rb") as source:
+            SiteFilesArchive(source, part).extract_to(self.site)
 
     def extract_files_stream(self, stream: BackupStream, part: str) -> None:
-        """`extract_files` for an archive as it downloads. tar cannot detect compression
-        on a pipe, so a .tgz needs -z."""
-        compression = ["-z"] if stream.name.endswith(".tgz") else []
-        with tempfile.TemporaryFile() as stderr:
-            process = subprocess.Popen(
-                ["tar", "xf", "-", *compression, "--strip", "2", "--wildcards", f"*/{part}/files"],
-                cwd=self.site.path,
-                stdin=subprocess.PIPE,
-                stderr=stderr,
-            )
-            assert process.stdin is not None
-            try:
-                with stream.open() as source:
-                    shutil.copyfileobj(source, process.stdin)
-            except BrokenPipeError:
-                pass  # tar exited; its stderr says why
-            finally:
-                process.stdin.close()
-                return_code = process.wait()
-            if return_code != 0:
-                stderr.seek(max(0, stderr.seek(0, 2) - 4096))
-                error = stderr.read().decode(errors="replace").strip()
-                raise BenchError(f"Extracting the {part} files failed: {error}")
+        """`extract_files` for an archive as it downloads."""
+        with stream.open() as source:
+            SiteFilesArchive(source, part).extract_to(self.site)
 
     def import_database_stream(self, open_dump: Callable[[], IO[bytes]]) -> None:
         """Replace the site's MariaDB database with the dump as it streams in, so a large

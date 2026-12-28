@@ -13,6 +13,7 @@ import secrets
 
 ALGORITHM = "pbkdf2-sha256"
 ITERATIONS = 600_000  # OWASP's 2023 floor for PBKDF2-HMAC-SHA256
+MAX_PASSWORD_LENGTH = 1024
 _PREFIX = f"${ALGORITHM}$"
 
 
@@ -34,7 +35,7 @@ def verify_password(password: str, stored: str) -> bool:
     A bench that has not run the `hash_admin_password` patch still holds cleartext, so
     that is compared directly - the patch, not this function, is what migrates it.
     """
-    if not password or not stored:
+    if not password or not stored or len(password) > MAX_PASSWORD_LENGTH:
         return False
     if not is_hashed(stored):
         return hmac.compare_digest(password, stored)

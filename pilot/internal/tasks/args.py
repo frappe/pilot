@@ -14,8 +14,10 @@ SENSITIVE_KEY_PARTS = (
     "secret",
     "token",
     "credential",
+    "api_key",
     "access_key",
     "private_key",
+    "encryption_key",
 )
 
 

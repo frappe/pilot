@@ -9,6 +9,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 
+from pilot.internal.external_http import open_external_url
 from pilot.internal.jsonl_log import utc_now
 
 if typing.TYPE_CHECKING:
@@ -64,7 +65,7 @@ def send_webhook(endpoint: "WebhookEndpoint", body: dict[str, typing.Any]) -> We
         headers["X-Pilot-Signature-256"] = f"sha256={signature}"
     request = urllib.request.Request(endpoint.url, data=data, method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT_SECONDS) as response:
+        with open_external_url(request, timeout=WEBHOOK_TIMEOUT_SECONDS) as response:
             return WebhookDelivery(response.status, _excerpt(response))
     except urllib.error.HTTPError as error:
         return WebhookDelivery(error.code, _excerpt(error))

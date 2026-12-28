@@ -36,6 +36,8 @@
         proxy_redirect     off;
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
+        proxy_set_header   X-Forwarded-For    $pilot_client_addr;
+        proxy_set_header   X-Forwarded-Proto  {{ public_scheme }};
         proxy_set_header   X-Forwarded-Prefix /_pilot;
         proxy_set_header   X-Pilot-Access     $pilot_access;
         proxy_set_header   Cookie             "sid=$cookie_pilot_sid";

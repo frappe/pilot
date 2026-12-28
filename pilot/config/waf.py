@@ -62,12 +62,16 @@ class WafConfig:
     waf_exempt_path_pattern = re.compile(r"^/[A-Za-z0-9._~%/-]*$")
     # A custom-rule condition value is interpolated into a quoted SecLang operator
     # argument. Regex metacharacters are allowed (the "matches" operator), but a
-    # double quote, newline, or NUL would break out of the string and inject
-    # directives, so those are forbidden. Header names must be plain HTTP tokens.
-    waf_rule_value_forbidden = re.compile(r'["\n\r\x00]')
+    # double quote, newline, NUL, or a last backslash that escapes the closing quote
+    # would break out of the string. Header names must be plain HTTP tokens.
+    waf_rule_value_forbidden = re.compile(r'["\n\r\x00]|\\\Z')
     # The rule name is wrapped in a single-quoted SecLang msg inside a double-quoted
     # action list, so it must contain neither quote style nor a newline.
-    waf_rule_name_forbidden = re.compile("[\"'\n\r\x00]")
+    waf_rule_name_forbidden = re.compile(r"""["'\n\r\x00]|\\\Z""")
+    # An exclusion tunes the rules. It does not load files or run programs.
+    waf_exclusion_forbidden = re.compile(
+        r"[\n\r\x00]|^\s*(include|secremoterules|secrulescript)|\bexec\s*:", re.IGNORECASE
+    )
     waf_max_rules = 100
     waf_max_conditions = 10
     waf_max_value_len = 1024
@@ -146,12 +150,21 @@ class WafConfig:
                 f"'{nginx_max_body_size}', else large uploads bypass inspection."
             )
         for i, path in enumerate(self.exempt_paths):
-            if len(path) > 255 or not self.waf_exempt_path_pattern.match(path):
+            if len(path) > 255 or not self.waf_exempt_path_pattern.fullmatch(path):
                 raise ConfigError(
                     f"waf.exempt_paths[{i}] '{path}' is invalid. Must be a URL path starting "
                     f"with '/' using only letters, digits, and . _ ~ % / - characters."
                 )
+        self._validate_exclusions()
         self._validate_custom_rules()
+
+    def _validate_exclusions(self) -> None:
+        """Raise when an exclusion does more than tune the rules."""
+        for i, exclusion in enumerate(self.exclusions):
+            if self.waf_exclusion_forbidden.search(exclusion):
+                raise ConfigError(
+                    f"waf.exclusions[{i}] is invalid. Must be one line that does not load files or run programs."
+                )
 
     def _validate_custom_rules(self) -> None:
         """Raise when the custom rules are invalid."""
@@ -172,7 +185,7 @@ class WafConfig:
             )
         if self.waf_rule_name_forbidden.search(rule.name) or len(rule.name) > 128:
             raise ConfigError(
-                f"{prefix}.name is invalid. Must be under 128 chars with no quotes or newlines."
+                f"{prefix}.name is invalid. Must be under 128 chars with no quotes, newlines or trailing backslash."
             )
         self._validate_rule_conditions(prefix, rule.conditions)
 
@@ -202,7 +215,7 @@ class WafConfig:
             cond.value
         ):
             raise ConfigError(
-                f"{prefix}.value is invalid. Must be under {WafConfig.waf_max_value_len} chars with no double quotes or newlines."
+                f"{prefix}.value is invalid. Must be under {WafConfig.waf_max_value_len} chars with no double quotes, newlines or trailing backslash."
             )
         _validate_header_condition(prefix, cond)
         _validate_source_ip_condition(prefix, cond)
@@ -210,7 +223,7 @@ class WafConfig:
 
 def _validate_header_condition(prefix: str, cond: WafCondition) -> None:
     """Raise when a header condition has an invalid header name."""
-    if cond.field == "header" and not re.match(r"^[A-Za-z0-9-]{1,64}$", cond.header_name):
+    if cond.field == "header" and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", cond.header_name):
         raise ConfigError(
             f"{prefix}.header_name '{cond.header_name}' is invalid. Must be an HTTP header token (letters, digits, hyphen)."
         )

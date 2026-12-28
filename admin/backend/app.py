@@ -9,7 +9,6 @@ from werkzeug.exceptions import NotFound
 from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.responses import error_response
 from admin.backend.api.routes import API_V1_PREFIX
-from admin.backend.internal.rate_limiter import UsedTokens
 from admin.backend.middleware import allow_unauthenticated, install_auth_guard, is_site_mount
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -43,16 +42,25 @@ def create_app(bench_root: Path) -> Flask:
     app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config["BENCH_ROOT"] = bench_root
     app.config["TEMPLATES_AUTO_RELOAD"] = False
+<<<<<<< HEAD
     app.config["TRUSTED_PROXY_PEERS"] = trusted_proxy_peers(bench_root)
     app.config["SESSION_COOKIE_SECURE"] = is_secure_cookie(bench_root)
 
     app.extensions["used_logins"] = UsedTokens()
+=======
+    app.config["MAX_CONTENT_LENGTH"] = None
+    app.config["BODY_TIMEOUT"] = None
+    app.config["RESPONSE_TIMEOUT"] = None
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = None
+>>>>>>> db82297 (fix: Input and config consistency (#1144))
 
     from admin.backend.middleware import request_audit_context
     from pilot.core.bench.audit_log import set_audit_context_provider
 
     set_audit_context_provider(request_audit_context)
 
+    install_edge_settings(app, bench_root)
+    install_response_headers(app)
     install_auth_guard(app, bench_root)
     register_blueprints(app)
     register_editor_frontend(app)
@@ -223,6 +231,42 @@ def configure_idle_watchdog(
         timeout,
         AdminProcessOwner.parent(),
     )
+
+
+def install_edge_settings(app: Quart, bench_root: Path) -> None:
+    """Read how clients reach the Admin now, and again after a config change such as production setup."""
+    from pilot.config import BenchConfig
+    from pilot.config.common import CommonConfig
+
+    paths = (BenchConfig.toml_path(bench_root), CommonConfig.path(bench_root.parent))
+
+    def get_generation() -> list[int]:
+        """The change times of the config files."""
+        return [path.stat().st_mtime_ns if path.exists() else 0 for path in paths]
+
+    def refresh() -> None:
+        """Set the values again when a config file has changed."""
+        generation = get_generation()
+        if app.extensions.get("edge_generation") == generation:
+            return
+        app.config["TRUSTED_PROXY_PEERS"] = trusted_proxy_peers(bench_root)
+        app.config["SESSION_COOKIE_SECURE"] = is_secure_cookie(bench_root)
+        app.extensions["edge_generation"] = generation
+
+    refresh()
+    app.before_request(refresh)
+
+
+def install_response_headers(app: Quart) -> None:
+    """Keep other origins from framing the Admin. A site frames the code editor on its own origin."""
+
+    @app.after_request
+    def set_headers(response):
+        """Add the headers to every response."""
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
 
 
 def trusted_proxy_peers(bench_root: Path) -> tuple[str, ...]:
