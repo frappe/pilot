@@ -281,7 +281,6 @@ def test_provision_user_owned_initialises_and_installs_unit_when_fresh(tmp_path)
     initdb_call = next(argv for argv in argv_calls if "initdb" in argv)
     assert "-D" in initdb_call
     assert "--username" not in initdb_call  # bootstrap superuser = current OS user
-    assert initdb_call[-2:] == ["--auth-local=peer", "--auth-host=scram-sha-256"]
 
 
 def test_move_generated_config_into_config_dir_relocates_all_three(tmp_path) -> None:

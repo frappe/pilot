@@ -34,4 +34,3 @@ skip_cookies_in_waf_mongodb_check
 skip_doc_body_in_waf_content_checks
 accept_frappe_desk_requests_in_waf
 check_proxy_with_decoded_path
-require_postgres_passwords
