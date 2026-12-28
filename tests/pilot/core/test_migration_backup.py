@@ -70,7 +70,7 @@ def migration_site(tmp_path: Path, database_engine: str) -> MagicMock:
     site = MagicMock()
     site.path = tmp_path / "sites" / "site1.localhost"
     site.path.mkdir(parents=True)
-    (site.path / "site_config.json").write_text(f'{{"db_type": "{database_engine}", "db_name": "site_db"}}')
+    (site.path / "site_config.json").write_text(f'{{"db_type": "{database_engine}", "db_name": "site_db", "db_password": "secret"}}')
     site.config_file = SiteConfigFile(site.path.parent, site.path.name)
     site.config.name = "site1.localhost"
     site.bench.sites_path = tmp_path / "sites"
@@ -87,9 +87,11 @@ def migration_site(tmp_path: Path, database_engine: str) -> MagicMock:
 def test_the_dump_connects_as_the_site_database_user(tmp_path: Path, config: dict, user: str) -> None:
     backup = SiteMigrationBackup(migration_site(tmp_path, "mariadb"))
 
-    args = backup._conn_args({**config, "db_password": "secret", "db_socket": "/run/mysqld.sock"})
+    config = {**config, "db_password": "secret", "db_socket": "/run/mysqld.sock"}
+    args = backup._conn_args(config)
 
-    assert args[:2] == [f"--user={user}", "--password=secret"]
+    assert args[:2] == [f"--user={user}", "--socket=/run/mysqld.sock"]
+    assert backup._client_environment(config)["MYSQL_PWD"] == "secret"
 
 
 @pytest.mark.parametrize("rows", [1, 50000])
@@ -116,7 +118,7 @@ def test_a_failed_table_import_says_why(tmp_path: Path, rows: int) -> None:
         patch("pilot.core.site.backups.migration.subprocess.Popen", side_effect=exited_client),
         pytest.raises(BenchError, match=r"Failed to import tabUser\.sql\.gz .*Can.t connect to server"),
     ):
-        backup._import_dump({}, "site_db", dump)
+        backup._import_dump({"db_password": "secret"}, "site_db", dump)
 
 
 @pytest.mark.parametrize("inventory", [None, "{", "{}", "[]", "[42]", '["tabUser", null]'])
@@ -173,10 +175,11 @@ def test_restore_drops_new_tables_without_requiring_a_dump_for_them(tmp_path: Pa
     ):
         backup.restore(["tabUser", "tabNew"])
 
+    config = {"db_type": "mariadb", "db_name": "site_db", "db_password": "secret"}
     import_dump.assert_called_once_with(
-        {"db_type": "mariadb", "db_name": "site_db"}, "site_db", backup._dump_path("tabUser")
+        config, "site_db", backup._dump_path("tabUser")
     )
-    drop_tables.assert_called_once_with({"db_type": "mariadb", "db_name": "site_db"}, "site_db", ["tabNew"])
+    drop_tables.assert_called_once_with(config, "site_db", ["tabNew"])
 
 
 class FakeBucket:
@@ -355,7 +358,7 @@ def test_restore_streams_each_dump_from_the_bucket_into_the_database(tmp_path: P
         patch.object(SiteMigrationBackup, "_s3", return_value=bucket),
         patch.object(SiteMigrationBackup, "_cli", return_value=client),
         patch.object(SiteMigrationBackup, "_conn_args", return_value=[]),
-        patch.object(SiteConfigFile, "read", return_value={"db_name": "site_db"}),
+        patch.object(SiteConfigFile, "read", return_value={"db_name": "site_db", "db_password": "secret"}),
         patch.object(backup, "_list_tables", return_value=["tabUser", "tabRole"]),
     ):
         backup.restore([])
@@ -383,7 +386,7 @@ def test_a_download_that_breaks_stops_the_import(tmp_path: Path) -> None:
         patch.object(SiteMigrationBackup, "_s3", return_value=bucket),
         patch.object(SiteMigrationBackup, "_cli", return_value=client),
         patch.object(SiteMigrationBackup, "_conn_args", return_value=[]),
-        patch.object(SiteConfigFile, "read", return_value={"db_name": "site_db"}),
+        patch.object(SiteConfigFile, "read", return_value={"db_name": "site_db", "db_password": "secret"}),
         pytest.raises(S3IntegrationError, match="connection reset"),
     ):
         backup.restore(["tabUser"])

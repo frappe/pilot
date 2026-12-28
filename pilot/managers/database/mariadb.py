@@ -1141,7 +1141,7 @@ class MariaDBManager(UserOwnedDBManager):
     def import_sql(self, db_name: str, dump: BufferedIOBase) -> None:
         """Pipe an SQL dump into `db_name` as it is read."""
         process = subprocess.Popen(
-            [*self._client_command(), db_name.replace("`", "")],
+            [*self._client_command(), "--", db_name.replace("`", "")],
             stdin=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={**os.environ, "MYSQL_PWD": self.config.root_password},
