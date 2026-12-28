@@ -17,7 +17,7 @@ The last VPN cannot be removed while a site or Pilot needs it.
 
 The client runs without root rights as the systemd user unit `pilot-vpn.service`. It opens no network interface and changes no route.
 
-VPN devices reach TCP ports 22, 80 and 443 of this server. `ports` under `[vpn.wireguard]` in `common_config.toml` holds the list. Set your own list with [`PUT /vpn/wireguard/ports`](admin-api-reference.md#vpn). It replaces the default, and a new WireGuard file keeps it.
+VPN devices reach TCP ports 22, 80 and 443 of this server. `ports` under `[vpn.wireguard]` in `common_config.toml` holds the list. Set your own list with **Open ports** on the details page of the VPN. It replaces the default, and a new WireGuard file keeps it. A change restarts the client, which closes the connections through the VPN.
 
 - Ports 80 and 443 go to nginx on `127.0.0.1:17080` and `127.0.0.1:17443`, with the address of the device. Without them, no site opens through this VPN.
 - Each other port goes to the same port on `127.0.0.1`. The program there sees `127.0.0.1` and not the device, also in the SSH log. Rules and tools that trust `127.0.0.1` then trust every VPN device.

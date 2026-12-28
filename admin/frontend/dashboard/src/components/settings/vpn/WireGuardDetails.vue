@@ -3,6 +3,7 @@ import { Badge, Button, ErrorMessage } from 'frappe-ui'
 import { computed, onMounted, ref } from 'vue'
 import { vpnApi } from '@/api/vpn'
 import CopyBtn from '@/components/common/CopyBtn.vue'
+import PortsDialog from '@/components/settings/vpn/PortsDialog.vue'
 import type { WireGuard } from '@/types/vpn'
 import { errorMessage } from '@/utils/error'
 import { relativeTime } from '@/utils/time'
@@ -16,6 +17,7 @@ defineEmits<{ back: []; replace: []; remove: [] }>()
 
 const names = ref<string[] | null>(null)
 const error = ref('')
+const isEditingPorts = ref(false)
 
 const facts = computed(() => [
   { label: 'This server', value: props.tunnel.address },
@@ -52,6 +54,20 @@ onMounted(async () => {
         <dt class="text-ink-gray-6">{{ fact.label }}</dt>
         <dd class="font-mono text-ink-gray-8 text-sm break-all">{{ fact.value }}</dd>
       </template>
+      <dt class="text-ink-gray-6">Open ports</dt>
+      <dd class="flex items-center gap-1">
+        <span class="font-mono text-ink-gray-8 text-sm break-all"
+          >{{ tunnel.ports.join(', ') }}</span
+        >
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="lucide-pencil"
+          label="Edit the open ports"
+          tooltip="Edit"
+          @click="isEditingPorts = true"
+        />
+      </dd>
       <dt class="text-ink-gray-6">Last contact</dt>
       <dd class="text-ink-gray-8">
         {{ tunnel.last_handshake ? relativeTime(tunnel.last_handshake * 1000) : 'Never' }}
@@ -73,5 +89,7 @@ onMounted(async () => {
         </li>
       </ul>
     </section>
+
+    <PortsDialog v-model:open="isEditingPorts" :ports="tunnel.ports" />
   </div>
 </template>

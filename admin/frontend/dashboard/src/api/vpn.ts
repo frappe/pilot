@@ -17,6 +17,9 @@ export const vpnApi = {
 
   disconnect: (): Promise<Vpn> => unwrap(request.delete('vpn/wireguard').json()),
 
+  setPorts: (ports: (number | string)[]): Promise<Vpn> =>
+    unwrap(request.put('vpn/wireguard/ports', { json: { ports } }).json()),
+
   tunnelNames: (): Promise<string[]> => unwrap(request.get('vpn/wireguard/names').json()),
 
   setPilotVpnOnly: (isVpnOnly: boolean): Promise<Vpn> =>
