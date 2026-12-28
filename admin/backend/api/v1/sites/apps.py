@@ -29,6 +29,7 @@ from pilot.exceptions import (
     MigrationConflictError,
     MigrationNotFoundError,
     RegistryUnavailableError,
+    TaskConflictError,
     TaskNotFoundError,
 )
 from pilot.internal.site_paths import site_exists
@@ -254,8 +255,8 @@ def update_site_apps(name: str):
         migrations = Bench(bench_root).migrations
         operation = migrations.create_update(apps)
         task_id = operation.begin()
-    except MigrationConflictError:
-        raise  # the app-wide handler answers 409 migration_conflict with its message
+    except (MigrationConflictError, TaskConflictError):
+        raise  # the app-wide handlers answer 409 with the message
     except Exception as error:
         return task_failure(error)
 

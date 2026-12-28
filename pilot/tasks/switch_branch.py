@@ -39,6 +39,8 @@ class SwitchBranchTask(Task):
         from pilot.managers.environment import PythonEnvManager
 
         self.require_migration_locks()
+        # An update created before this task took bench:update has captured the current revisions.
+        self.bench.migrations.ensure_none_unresolved()
         app = self.bench.app(self.name)
         previous_branch, previous_sha = app.config.branch, app.head_sha
         env = PythonEnvManager(self.bench)

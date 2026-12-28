@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -16,6 +18,7 @@ from pilot.internal.atomic_file import (
 )
 from pilot.internal.jsonl_log import utc_now
 from pilot.internal.private_files import PrivateDirectory
+from pilot.internal.tasks.store import TaskStore
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
@@ -28,17 +31,21 @@ class MigrationStore:
 
     def create_update(self, apps_filter: set[str] | None = None) -> MigrationOperation:
         """Sites are backed up and migrated only when some app's change needs a migrate. Linked
-        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone."""
-        selected = [app for app in self.bench.apps() if apps_filter is None or app.config.name in apps_filter]
-        apps = [self._revision(app) for app in selected if not app.is_linked]
-        is_migrating = any(revision.has_migrate_changes for revision in apps)
-        sites = self.sites_for_apps({app.config.name for app in selected}) if is_migrating else []
-        return self._create(
-            "update",
-            apps=apps,
-            apps_filter=sorted(apps_filter) if apps_filter else None,
-            sites=sites,
-        )
+        checkouts get no saved revision: Pilot never moves their code, so a revert leaves them alone.
+        Reserves bench:update so a branch switch cannot move code while revisions are read."""
+        with self._creating(), TaskStore(self.bench.path).reserve("bench:update"):
+            selected = [
+                app for app in self.bench.apps() if apps_filter is None or app.config.name in apps_filter
+            ]
+            apps = [self._revision(app) for app in selected if not app.is_linked]
+            is_migrating = any(revision.has_migrate_changes for revision in apps)
+            sites = self.sites_for_apps({app.config.name for app in selected}) if is_migrating else []
+            return self._create(
+                "update",
+                apps=apps,
+                apps_filter=sorted(apps_filter) if apps_filter else None,
+                sites=sites,
+            )
 
     def sites_for_apps(self, names: set[str]) -> list[str]:
         """Sites where at least one of `names` is installed, plus any site whose active-apps lookup came back empty (every real site has 'frappe', so empty means the lookup failed, not that nothing applies)."""
@@ -70,11 +77,30 @@ class MigrationStore:
         `switched_app` is an app whose code already changed: a revert returns it to its old revision."""
         apps = [switched_app] if switched_app else []
         apps_filter = [switched_app.name] if switched_app else None
-        operation = self._create("site_migrate", apps=apps, apps_filter=apps_filter, sites=list(sites))
+        with self._creating():
+            operation = self._create("site_migrate", apps=apps, apps_filter=apps_filter, sites=list(sites))
         operation.apps_updated = bool(switched_app)
         operation.safeguards_disabled = not with_safeguards
         self.save(operation)
         return operation
+
+    @contextmanager
+    def _creating(self) -> Iterator[None]:
+        """Hold the create lock and raise when an operation is unresolved. Hold it from before the
+        revisions are captured until the save, so a start cannot pass the check with revisions
+        captured while another migration was still changing the apps."""
+        PrivateDirectory(self.root).create(parents=True)
+        with exclusive_file_lock(self.root / "create"):
+            self.ensure_none_unresolved()
+            yield
+
+    def ensure_none_unresolved(self) -> None:
+        """Raise when an operation is unresolved."""
+        current = self.current()
+        if current is not None:
+            raise MigrationConflictError(
+                f"Migration {current.id} is still {current.state} - resolve it before starting another."
+            )
 
     def save(self, operation: MigrationOperation) -> None:
         """Save the operation as private JSON."""
@@ -170,12 +196,7 @@ class MigrationStore:
         apps_filter: list[str] | None,
         sites: list[str],
     ) -> MigrationOperation:
-        """Create and save a new operation; raise when another one is unresolved."""
-        current = self.current()
-        if current is not None:
-            raise MigrationConflictError(
-                f"Migration {current.id} is still {current.state} - resolve it before starting another."
-            )
+        """Save a new operation in its first state. Call it inside `_creating`."""
         operation = MigrationOperation(
             id=self._new_id(),
             kind=kind,

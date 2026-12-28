@@ -169,8 +169,6 @@ class MigrationOperation(MigrationRecovery):
             self._restore_maintenance()
             self.store.delete(self.id)
             raise
-        self.root_task_id = task_id
-        self._save()
         return task_id
 
     def ensure_disk_space(self) -> None:
@@ -205,6 +203,9 @@ class MigrationOperation(MigrationRecovery):
             **args,
         )
         self.chain.append({"command": command, "task_id": task_id, **args})
+        # Saved with the chain entry: the task can advance the operation as soon as it is saved,
+        # and a later save of this copy would overwrite that progress.
+        self.root_task_id = self.root_task_id or task_id
         self._save()
         return task_id
 

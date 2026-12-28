@@ -211,3 +211,17 @@ def test_a_migration_that_cannot_start_returns_the_app_to_its_old_branch(tmp_pat
     return_to.assert_called_once_with("main", "abc1234")
     assert install.call_count == 2
     assert record_branch.call_count == 2
+
+
+def test_a_switch_stops_before_changing_code_while_a_migration_is_unresolved(tmp_path: Path) -> None:
+    """An update created before the switch took bench:update has captured the old revisions."""
+    from pilot.exceptions import MigrationConflictError
+
+    bench = make_bench(tmp_path)
+    bench.create_directories()
+    bench.migrations.create_site_migrate("a.localhost")
+
+    with patch.object(App, "switch_branch") as switch, pytest.raises(MigrationConflictError):
+        _task(bench).run()
+
+    switch.assert_not_called()
