@@ -79,20 +79,20 @@ def check_command(request):
 
 
 def install():
-    """Check `cmd` each time Frappe reads the form of a request. Safe to run again."""
+    """Check `cmd` on each request, when Frappe has the form and before it signs a user in. Safe to run again."""
     import frappe.app
 
-    read_form = frappe.app.make_form_dict
-    if getattr(read_form, "is_guarded", False):
+    start_session = frappe.app.HTTPRequest
+    if getattr(start_session, "is_guarded", False):
         return
 
-    def guarded_make_form_dict(request):
-        """Read the form, then check its `cmd`."""
-        read_form(request)
-        check_command(request)
+    def guarded_http_request():
+        """Check `cmd`, then start the session of the request."""
+        check_command(frappe.local.request)
+        return start_session()
 
-    guarded_make_form_dict.is_guarded = True
-    frappe.app.make_form_dict = guarded_make_form_dict
+    guarded_http_request.is_guarded = True
+    frappe.app.HTTPRequest = guarded_http_request
 
 
 if __name__ == "__main__":
