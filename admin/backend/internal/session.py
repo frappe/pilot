@@ -139,6 +139,28 @@ class RevokedTokens(_JtiStore):
     """Token identifiers revoked before their expiry."""
 
     FILENAME = ".revoked-jtis.json"
+    # Not a token ID: the record of the last time every session was ended.
+    CUTOFF_KEY = "revoked-before"
+    CUTOFF_TTL = 365 * 24 * 3600
+
+    def add_new(self, jti: str, exp: int) -> bool:
+        """Record a jti until ``exp``; False when it is there already."""
+        with exclusive_file_lock(self._path):
+            entries = self._entries()
+            if jti in entries:
+                return False
+            self._persist({**entries, jti: {"exp": int(exp)}})
+            return True
+
+    def set_cutoff(self) -> None:
+        """Refuse every remote token issued before now, also one this bench has not seen yet."""
+        now = int(time.time())
+        self.add(self.CUTOFF_KEY, now + self.CUTOFF_TTL, issued_at=now)
+
+    @property
+    def cutoff(self) -> int:
+        """The time before which an issued remote token no longer counts, or 0."""
+        return int(self.all().get(self.CUTOFF_KEY, {}).get("issued_at", 0))
 
 
 class Session:
@@ -148,6 +170,8 @@ class Session:
     issued tokens are verified against the issuer's keys in the host's JWKS cache.
     """
 
+    # A sign-in link's own scope, which only the sign-in route takes.
+    LOGIN_LINK_SCOPE = "login_link"
     DEFAULT_TTL = 24 * 3600
     LOGIN_TTL = 5 * 60
     PILOT_TOKEN_TTL = 3 * 3600
@@ -220,12 +244,23 @@ class Session:
 
     def issue_login_token(self) -> str:
         """A short-lived, single-use token for the ?sid= sign-in link."""
-        return self.issue_session_token(ttl=self.LOGIN_TTL)[0]
+        return self.issue_session_token(scope=self.LOGIN_LINK_SCOPE, ttl=self.LOGIN_TTL)[0]
 
     def issue_setup_link_token(self) -> str:
         """The ?sid= link that opens the setup wizard on a bench nobody has signed in to.
         Its exp is the session's lifetime: redeeming it inherits the link's remaining life."""
-        return self.issue_session_token(ttl=self.SETUP_SESSION_TTL)[0]
+        return self.issue_session_token(scope=self.LOGIN_LINK_SCOPE, ttl=self.SETUP_SESSION_TTL)[0]
+
+    def redeem_login_token(self, claims: dict | None) -> bool:
+        """Spend a sign-in link, so it neither signs in again nor works as a session."""
+        claims = claims or {}
+        jti, exp = claims.get("jti"), claims.get("exp")
+        if not jti or not exp or claims.get("scope") not in ("bench", self.LOGIN_LINK_SCOPE):
+            return False
+        if not RevokedTokens(self.bench).add_new(jti, exp):
+            return False
+        ActiveTokens(self.bench).discard(jti)
+        return True
 
     def issue_site_token(self, site: str, ttl: int = DEFAULT_TTL) -> str:
         """A token scoped to a single site for site-to-bench API calls."""
@@ -269,6 +304,9 @@ class Session:
             claims = self._decode_jwks(token)
         if claims is None or (is_local and not self.is_issued_here(claims, token)):
             logging.warning("Rejected unknown or invalid session token from %s", ip)
+            return None
+        # Central's clock can run a little behind this host's.
+        if not is_local and claims["iat"] + self.JWKS_CLOCK_LEEWAY_SECONDS < RevokedTokens(self.bench).cutoff:
             return None
         if (
             is_local
@@ -359,9 +397,11 @@ class Session:
         return True
 
     def revoke_all(self) -> int:
-        """Revoke every live session. Returns how many were revoked."""
+        """Revoke every live session, and remote tokens issued before now. Returns how many were live."""
         live = self.active_jtis()
-        RevokedTokens(self.bench).extend(live)
+        revoked = RevokedTokens(self.bench)
+        revoked.extend(live)
+        revoked.set_cutoff()
         ActiveTokens(self.bench).discard(*live)
         return len(live)
 
@@ -477,7 +517,7 @@ class Session:
                 algorithms=self._JWKS_ALGORITHMS,
                 audience=audience,
                 leeway=self.JWKS_CLOCK_LEEWAY_SECONDS,
-                options={"require": ["exp", "aud"], "verify_aud": True},
+                options={"require": ["exp", "aud", "iat", "jti", "scope"], "verify_aud": True},
             )
         except jwt.PyJWTError:
             return None

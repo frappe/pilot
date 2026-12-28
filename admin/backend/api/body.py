@@ -7,10 +7,12 @@ from typing import IO, Any, cast
 
 from quart import Quart, request
 from werkzeug.datastructures import MultiDict
+from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.formparser import FormDataParser
 
 SCOPE_KEY = "pilot.body"
 UNREAD_LIMIT = 1024 * 1024
+JSON_LIMIT = 8 * 1024 * 1024
 
 
 class RequestBody:
@@ -115,11 +117,17 @@ class BodyReader:
         return data
 
     def read_json(self) -> Any:
-        """The JSON body, or None when the request has none or it does not parse."""
+        """The JSON body, or None when the request has none or it does not parse. A body over
+        JSON_LIMIT is refused."""
         if not request.is_json:
             return None
+        body = b""
+        while part := self.read(UNREAD_LIMIT):
+            body += part
+            if len(body) > JSON_LIMIT:
+                raise RequestEntityTooLarge
         try:
-            return json.loads(self.read())
+            return json.loads(body)
         except ValueError:
             return None
 
