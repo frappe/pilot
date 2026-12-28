@@ -25,7 +25,7 @@ def matches(condition, method, path, is_closing=False):
         return re.search(value, path, re.ASCII) is not None
     if is_closing:
         if not has_api_version(value):
-            path = re.sub(r"^/api/v[0-9]+(?=/|$)", "/api", path, flags=re.IGNORECASE)
+            path, value = without_api_version(path), without_api_version(value)
         path, value = page_of(path), page_of(value)
         operator = "is_or_under" if is_api_method(value) else operator
     path, value = path.rstrip("/"), value.rstrip("/")
@@ -45,8 +45,14 @@ def page_of(path):
 
 
 def has_api_version(path):
-    """Whether a path names one version of the API. Frappe answers /api/v1/method/x as /api/method/x."""
-    return re.match(r"/api/v[0-9]+(?:/|$)", path, re.IGNORECASE) is not None
+    """Whether a path names a version of the API that /api alone does not mean. Frappe answers /api/x as
+    /api/v1/x."""
+    return re.match(r"/api/v(?!1(?:/|$))[0-9]+(?:/|$)", path, re.IGNORECASE) is not None
+
+
+def without_api_version(path):
+    """The path with /api in place of /api/v1, /api/v2 and so on."""
+    return re.sub(r"^/api/v[0-9]+(?=/|$)", "/api", path, flags=re.IGNORECASE)
 
 
 def is_api_method(path):

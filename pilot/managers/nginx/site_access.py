@@ -72,9 +72,11 @@ class SiteAccessMap:
     @staticmethod
     def _closed_page(condition: AccessCondition) -> str:
         """Every path of a closed page, as in `request_guard.page_of`."""
-        page = request_guard.page_of(condition.value)
+        has_version = request_guard.has_api_version(condition.value)
+        value = condition.value if has_version else request_guard.without_api_version(condition.value)
+        page = request_guard.page_of(value)
         path = re.escape(page)
-        if not request_guard.has_api_version(condition.value):
+        if not has_version:
             path = re.sub(r"^/api(?=/|$)", "/api(?:/v[0-9]+)?", path)
         if request_guard.is_api_method(page):
             return rf"(?i:{path}(?:/|\z))"
