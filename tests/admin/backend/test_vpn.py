@@ -12,14 +12,13 @@ from admin.backend.internal.jwks_cache import JwksCache
 from admin.backend.internal.session import RevokedTokens, Session
 from pilot.config import BenchConfig
 from pilot.config.common import CommonConfig
-from pilot.config.vpn import VpnConfig, VpnNetwork, WireGuardTunnel
+from pilot.config.vpn import VpnConfig, VpnNetwork
 from pilot.core.bench.settings import BenchSettings
 from pilot.core.server import Server
 from pilot.managers.nginx import NginxManager
 from tests.admin.backend.test_admin_session import _client, _session_token
 from tests.admin.backend.test_jwks import AUDIENCE, JWKS_URL, _jwks_document, _mint
 
-KEY = "S" * 43 + "="
 # What nginx adds to a request that it forwards.
 VISITOR = {"X-Real-IP": "203.0.113.9", "X-Forwarded-For": "203.0.113.9", "X-Pilot-Access": "public"}
 VPN_DEVICE = {**VISITOR, "X-Pilot-Access": "vpn"}
@@ -46,10 +45,9 @@ def client(tmp_path: Path, monkeypatch):
     with BenchConfig.open(path) as config:
         config.production.enabled, config.production.process_manager = True, "systemd"
         config.admin.domain = "pilot.test"
-    tunnel = WireGuardTunnel("Home", "10.8.0.12", KEY, KEY, "192.0.2.1:51820", ["10.8.0.0/24"])
     with CommonConfig.open(path.parent) as common:
         common.jwks_url, common.jwks_audience = JWKS_URL, AUDIENCE
-        common.vpn = VpnConfig(networks=[VpnNetwork("Office", "198.51.100.7/32")], wireguard=tunnel)
+        common.vpn = VpnConfig(networks=[VpnNetwork("Office", "198.51.100.7/32")])
     monkeypatch.setattr(Server, "root", tmp_path)
     monkeypatch.setattr(PyJWKClient, "fetch_data", lambda self: _jwks_document())
     JwksCache._refreshing.clear()
@@ -66,22 +64,6 @@ def client(tmp_path: Path, monkeypatch):
 
 def _close_pilot(client):
     return client.put("/api/v1/vpn/pilot", json={"is_vpn_only": True}, headers=VPN_DEVICE)
-
-
-def test_private_key_never_leaves_the_server(client) -> None:
-    response = client.get("/api/v1/vpn", headers=VISITOR)
-
-    assert response.get_json()["wireguard"]["name"] == "Home"
-    assert KEY not in response.get_data(as_text=True)
-
-
-def test_saved_ports_come_back(client) -> None:
-    with patch("pilot.managers.wireguard.WireGuardClient.start"):
-        response = client.put("/api/v1/vpn/wireguard/ports", json={"ports": [22, 443]}, headers=VISITOR)
-        refused = client.put("/api/v1/vpn/wireguard/ports", json={"ports": "all"}, headers=VISITOR)
-
-    assert (response.status_code, refused.status_code) == (200, 422)
-    assert client.get("/api/v1/vpn", headers=VISITOR).get_json()["wireguard"]["ports"] == [22, 443]
 
 
 def test_saved_rules_come_back(client) -> None:
@@ -117,9 +99,7 @@ def test_site_token_cannot_open_its_site(client, tmp_path: Path) -> None:
 
 def test_last_vpn_in_use_names_its_users(client) -> None:
     client.put("/api/v1/sites/erp.test/vpn-access", json=RULES, headers=VISITOR)
-    with patch("pilot.managers.wireguard.WireGuardClient.stop"):
-        client.delete("/api/v1/vpn/wireguard", headers=VISITOR)
-        response = client.delete("/api/v1/vpn/networks/198.51.100.7/32", headers=VISITOR)
+    response = client.delete("/api/v1/vpn/networks/198.51.100.7/32", headers=VISITOR)
 
     assert response.status_code == 409
     assert response.get_json()["error"]["details"] == {"users": ["erp.test"]}

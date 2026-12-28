@@ -13,7 +13,7 @@ vpn_bp = Blueprint("vpn", __name__)
 
 @vpn_bp.get("")
 def get_vpn():
-    """Show the VPN of the server. The private key never leaves the server."""
+    """Show the VPN of the server."""
     return jsonify(_describe())
 
 
@@ -28,36 +28,6 @@ def add_network():
 def remove_network(address: str):
     """Forget a network."""
     return _change("network_removed", {"address": address}, lambda: Server().vpn.remove_network(address))
-
-
-@vpn_bp.get("/wireguard/names")
-def list_tunnel_names():
-    """List the names that a browser can open through the WireGuard VPN."""
-    return jsonify(Server().vpn.tunnel_names)
-
-
-@vpn_bp.put("/wireguard")
-def connect_wireguard():
-    """Join a WireGuard VPN with its client file, in place of the one before."""
-    fields = _text_fields("name", "file")
-    return _change(
-        "wireguard_added",
-        {"name": fields["name"]},
-        lambda: Server().vpn.connect(fields["name"], fields["file"]),
-    )
-
-
-@vpn_bp.put("/wireguard/ports")
-def set_wireguard_ports():
-    """Open only these ports of the server to the devices of the WireGuard VPN."""
-    ports = ApiRequest.get_json_body().get("ports")
-    return _change("wireguard_ports", {"ports": ports}, lambda: Server().vpn.set_ports(ports))
-
-
-@vpn_bp.delete("/wireguard")
-def disconnect_wireguard():
-    """Leave the WireGuard VPN."""
-    return _change("wireguard_removed", {}, Server().vpn.disconnect)
 
 
 @vpn_bp.put("/pilot")
@@ -96,24 +66,14 @@ def _text_fields(*names: str) -> dict[str, str]:
 
 def _describe() -> dict:
     """The VPN for the API."""
-    vpn, bench = Server().vpn, ApiRequest.get_bench()
-    config, client = vpn.config, vpn.client
-    tunnel = config.wireguard
+    config, bench = Server().vpn.config, ApiRequest.get_bench()
     return {
         "is_enabled": config.is_enabled,
         "is_production": bench.config.production.enabled,
         "networks": [{"name": network.name, "address": network.address} for network in config.networks],
-        "wireguard": tunnel
-        and {
-            "name": tunnel.name,
-            "address": tunnel.address,
-            "endpoint": tunnel.endpoint,
-            "allowed_networks": tunnel.allowed_networks,
-            "ports": tunnel.ports,
-            "is_connected": client.is_connected,
-            "last_handshake": client.last_handshake,
-        },
-        "is_wireguard_supported": client.is_supported,
+        # Always empty: the VPN screen still reads these two.
+        "wireguard": None,
+        "is_wireguard_supported": False,
         "is_pilot_vpn_only": bench.config.admin.is_vpn_only,
         "your_address": client_ip(default=""),
         "is_on_vpn": is_on_vpn(),
