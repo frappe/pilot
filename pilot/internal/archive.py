@@ -77,6 +77,8 @@ class TarArchive:
                 raise UnsafeArchiveError(f"Archive links are not allowed: {member.name}")
             if not member.isfile() and not member.isdir():
                 raise UnsafeArchiveError("Archive may contain only regular files and directories.")
+            if member.size < 0:
+                raise UnsafeArchiveError(f"Archive member size is invalid: {member.name}")
             if member.size > self.limits.max_member_bytes:
                 raise UnsafeArchiveError(f"Archive member size exceeds the limit: {member.name}")
             total_size += member.size
@@ -152,7 +154,7 @@ class TarArchive:
                         raise UnsafeArchiveError(f"Archive member is truncated: {member.name}")
                     output.write(chunk)
                     remaining -= len(chunk)
-            target.chmod(member.mode & 0o777)
+                os.fchmod(output.fileno(), member.mode & 0o777)
         except Exception:
             target.unlink(missing_ok=True)
             raise

@@ -4,12 +4,14 @@ import gzip
 import io
 import json
 import subprocess
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from pilot.core.site.backups.files_archive import SiteFilesArchive
 from pilot.core.site.backups.restore import BackupRun, BackupStream, SiteRestore, backup_part
 from pilot.exceptions import BenchError
 
@@ -68,29 +70,11 @@ def test_a_streamed_archive_lands_in_this_site_without_a_copy_on_disk(tmp_path: 
     assert (site.path / "public" / "files" / "logo.png").read_text() == "image"
 
 
-def test_a_streamed_extraction_with_much_error_output_does_not_hang(tmp_path: Path, monkeypatch) -> None:
-    """tar that writes more to stderr than a pipe holds must still read the whole archive."""
-    import threading
-
-    real_popen = subprocess.Popen
-    noisy_tar = ["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' e >&2; cat > /dev/null; exit 2"]
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **options: real_popen(noisy_tar, **options))
+def test_a_stream_that_is_not_an_archive_fails_with_a_reason(tmp_path: Path) -> None:
     stream = BackupStream("x-files.tar", lambda: io.BytesIO(b"x" * 1_000_000))
-    errors: list[BaseException] = []
 
-    def extract() -> None:
-        try:
-            SiteRestore(_site(tmp_path)).extract_files_stream(stream, "public")
-        except BenchError as error:
-            errors.append(error)
-
-    worker = threading.Thread(target=extract, daemon=True)
-    worker.start()
-    worker.join(timeout=20)
-
-    assert not worker.is_alive()
-    assert len(errors) == 1 and "eee" in str(errors[0])
-    assert len(str(errors[0])) < 5000  # only the end of the error output
+    with pytest.raises(BenchError, match="Extracting the public files failed"):
+        SiteRestore(_site(tmp_path)).extract_files_stream(stream, "public")
 
 
 def test_a_failed_file_stream_stops_the_restore_before_the_database(tmp_path: Path) -> None:
@@ -225,3 +209,28 @@ def test_a_config_restored_without_its_database_keeps_this_sites_encryption_key(
     SiteRestore(site).restore(BackupRun.from_paths([_source_config(tmp_path)]), ["config"], lambda message: None)
 
     site.config_file.set_values.assert_called_once_with({"max_file_size": 50})
+
+
+def test_only_plain_files_of_this_part_are_extracted(tmp_path: Path) -> None:
+    site = _site(tmp_path)
+    (site.path / "site_config.json").write_text("{}")
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, kind, link in (
+            ("./s/public/files/a.txt", tarfile.REGTYPE, ""),
+            ("./s/public/files/copy.txt", tarfile.LNKTYPE, "./s/public/files/a.txt"),
+            ("./s/public/files/link", tarfile.SYMTYPE, "../../site_config.json"),
+            ("./s/private/files/b.txt", tarfile.REGTYPE, ""),
+            ("./s/site_config.json", tarfile.REGTYPE, ""),
+        ):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname, info.size = kind, link, 4 if kind == tarfile.REGTYPE else 0
+            archive.addfile(info, io.BytesIO(b"text"))
+    buffer.seek(0)
+
+    SiteFilesArchive(buffer, "public").extract_to(site)
+
+    files = site.path / "public" / "files"
+    assert {path.name: path.read_text() for path in files.iterdir()} == {"a.txt": "text", "copy.txt": "text"}
+    assert (site.path / "site_config.json").read_text() == "{}"
+    assert not (site.path / "private").exists()
