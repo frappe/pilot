@@ -27,6 +27,9 @@
 
     {# the site code editor and its sign-in; Pilot gets only its own pilot_sid cookie, never the site's #}
     location ~ ^/_pilot/(login|editor/site/[^/]+|api/v1/(bootstrap|health|auth/session|sites/[^/]+/editor/.+))$ {
+        {% if is_vpn_only %}
+        if ($pilot_access != vpn) { return 460; }
+        {% endif %}
         rewrite ^/_pilot(/.*)$ $1 break;
         proxy_pass         http://127.0.0.1:{{ admin_port }};
         proxy_read_timeout 120;
@@ -34,5 +37,6 @@
         proxy_set_header   Host               $host;
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-Prefix /_pilot;
+        proxy_set_header   X-Pilot-Access     $pilot_access;
         proxy_set_header   Cookie             "sid=$cookie_pilot_sid";
     }

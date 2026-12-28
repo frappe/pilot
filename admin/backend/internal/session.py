@@ -278,6 +278,13 @@ class Session:
                 ActiveTokens(self.bench).add(jti, exp, ip=ip, last_seen=int(time.time()))
         return claims
 
+    def is_from_central(self, token: str) -> bool:
+        """Whether the token is valid and not revoked, and Central signed it, not this bench."""
+        if self._decode_local(token) is not None or (claims := self._decode_jwks(token)) is None:
+            return False
+        jti = claims.get("jti")
+        return not jti or jti not in RevokedTokens(self.bench)
+
     def is_issued_here(self, claims: dict, token: str) -> bool:
         """Whether this bench issued the local token: its jti is registered, or it is a
         site's current Pilot token. The signature alone does not prove it."""

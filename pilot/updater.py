@@ -58,8 +58,27 @@ def perform_upgrade(on_progress: Progress = lambda message: None) -> None:
     else:
         _upgrade_release(on_progress)
     run_patches("post_update", on_progress=on_progress)
+<<<<<<< HEAD
     # The monitor runs for the life of the host, so it keeps the old modules until restarted.
     MonitorConfigurator().restart()
+=======
+
+
+def restart_admins_with_new_code() -> None:
+    """Restart every bench's Admin, as each runs Pilot's code and one of them runs the host monitor.
+    Try every bench, then fail naming those that did not restart."""
+    from pilot.core.server import Server
+
+    failed = []
+    for bench_path in Server().bench_paths:
+        try:
+            restart_admin_with_new_code(bench_path)
+        except subprocess.CalledProcessError:
+            failed.append(bench_path.name)
+    Server().vpn.client.restart_with_new_program()
+    if failed:
+        raise BenchError(f"Could not restart the admin of: {', '.join(failed)}")
+>>>>>>> 6f581f3 (feat(vpn): Open sites, paths and Pilot only on the VPN (#1142))
 
 
 def restart_admin_with_new_code(bench_path: Path) -> None:

@@ -30,7 +30,11 @@ CONTROL_FILES = (
     "site-aliases.json",
     "realtime-folders.txt",
     "gunicorn.conf.py",
+<<<<<<< HEAD
     "admin-gunicorn.conf.py",
+=======
+    "request_guard.py",
+>>>>>>> 6f581f3 (feat(vpn): Open sites, paths and Pilot only on the VPN (#1142))
     "Procfile",
     "redis_cache.conf",
     "redis_queue.conf",

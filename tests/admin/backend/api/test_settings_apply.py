@@ -9,6 +9,7 @@ from flask import Flask
 from admin.backend.api.v1.settings import settings_bp
 from admin.backend.api.v1.settings.config import ConfigPatcher
 from pilot.config import BenchConfig
+from pilot.internal.atomic_file import exclusive_file_lock
 
 
 def _client(bench_root: Path, configure=None):
@@ -170,6 +171,32 @@ def test_a_port_change_on_production_rewrites_nginx_after_the_restart(tmp_path: 
 
     assert response.status_code == 200
     assert calls == ["units", "restart", "nginx"]
+
+
+@pytest.mark.parametrize("field", ["http_port", "socketio_port"])
+def test_settings_do_not_move_a_process_to_a_port_that_the_vpn_opens(tmp_path: Path, field: str) -> None:
+    client = _client(tmp_path / "bench")
+    (tmp_path / "common_config.toml").write_text(
+        '[vpn.wireguard]\nname = "Home"\naddress = "10.8.0.12"\nprivate_key = "a"\npublic_key = "b"\n'
+        'endpoint = "192.0.2.1:51820"\nallowed_networks = ["10.8.0.0/24"]\nports = [443, 18000]\n'
+    )
+    before = (tmp_path / "bench" / "bench.toml").read_text()
+    held = []
+    check = BenchConfig.check_new_ports
+
+    def check_under_lock(config: BenchConfig, previous: set[int]) -> None:
+        with pytest.raises(BlockingIOError), exclusive_file_lock(tmp_path / "vpn", blocking=False):
+            pass
+        held.append(True)
+        check(config, previous)
+
+    with patch.object(BenchConfig, "check_new_ports", check_under_lock):
+        response = client.patch("/api/v1/settings", json={"bench": {field: 18000}})
+
+    assert response.status_code == 422
+    assert response.get_json()["error"]["message"] == "The VPN opens port 18000, so Pilot cannot use it."
+    assert (tmp_path / "bench" / "bench.toml").read_text() == before
+    assert held
 
 
 def test_a_failed_restart_on_production_still_rewrites_nginx(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pilot.internal import request_guard
 from pilot.internal.template import Template
 
 if TYPE_CHECKING:
@@ -10,6 +11,7 @@ if TYPE_CHECKING:
 
 
 class GunicornManager:
+    request_guard_source = Path(request_guard.__file__)
     config_template = Template.from_path(Path(__file__).parent / "templates" / "gunicorn.conf.py.template")
 
     def __init__(self, bench: "Bench") -> None:
@@ -21,14 +23,21 @@ class GunicornManager:
         return self.bench.config_path / "gunicorn.conf.py"
 
     @property
+<<<<<<< HEAD
     def admin_config_path(self) -> Path:
         """The Admin gunicorn config file."""
         return self.bench.config_path / "admin-gunicorn.conf.py"
+=======
+    def request_guard_path(self) -> Path:
+        """The copy of the VPN check that the web process loads. A sandboxed one cannot read Pilot itself."""
+        return self.bench.config_path / "request_guard.py"
+>>>>>>> 6f581f3 (feat(vpn): Open sites, paths and Pilot only on the VPN (#1142))
 
     def generate_config(self) -> None:
         """Write the gunicorn config."""
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(self._render_config())
+        self.request_guard_path.write_text(self.request_guard_source.read_text())
 
     def generate_admin_config(self) -> None:
         """Write admin Gunicorn config for socket activation."""

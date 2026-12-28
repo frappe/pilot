@@ -6,6 +6,7 @@ import Cloudflare from '@/components/settings/Cloudflare.vue'
 import Firewall from '@/components/settings/Firewall.vue'
 import SshKeys from '@/components/settings/SshKeys.vue'
 import { SECURITY_SECTIONS } from '@/components/settings/sections'
+import Vpn from '@/components/settings/Vpn.vue'
 import Waf from '@/components/settings/Waf.vue'
 
 const openSection = defineModel<{ id: string } | null>('openSection')
@@ -34,6 +35,7 @@ const selectTab = (id: string | number) => {
   <Account v-if="currentTab === 'account'" />
   <SshKeys v-else-if="currentTab === 'ssh-keys'" />
   <Firewall v-else-if="currentTab === 'ip-rules'" />
+  <Vpn v-else-if="currentTab === 'vpn'" />
   <Cloudflare v-else-if="currentTab === 'cloudflare'" />
   <Waf v-else />
 </template>

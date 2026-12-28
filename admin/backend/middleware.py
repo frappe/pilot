@@ -11,6 +11,7 @@ from admin.backend.api.responses import error_response
 from admin.backend.api.routes import is_api_path
 from admin.backend.internal.rate_limiter import SlidingWindow
 from pilot.core.bench import Bench
+from pilot.internal.request_guard import ACCESS_HEADER
 
 _AUTH_POLICY = "_auth_policy"
 _SITE_SCOPE_RESOLVER = "_site_scope_resolver"
@@ -146,10 +147,11 @@ def _check_auth_request(app: Flask, bench_root):
     if view is None:
         return None
 
-    if get_auth_policy(view) == AuthPolicy.OPEN:
-        return None
-
     bench, response = _auth_config(bench_root)
+    if get_auth_policy(view) == AuthPolicy.OPEN:
+        return _vpn_response(bench)
+
+    response = response or _vpn_response(bench)
     if response is not None:
         return response
 
@@ -169,6 +171,23 @@ def _check_auth_request(app: Flask, bench_root):
         g.jwt_token or "",
     )
     return error_response("forbidden", error, 403) if error else None
+
+
+def _vpn_response(bench):
+    """The error response when only the VPN opens this Admin and the request came from outside, or None.
+    Central calls from outside with its own token. nginx cannot check a token, so it lets every bearer
+    token pass, also to the routes that need no sign-in."""
+    # Setup answers before there is a config, and then there is no VPN either.
+    if bench is None or not bench.config.admin.is_vpn_only or request.path == "/api/v1/health":
+        return None
+    if is_on_vpn() or is_direct_local_call():
+        return None
+    from admin.backend.internal.session import Session
+
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme == "Bearer" and Session(bench).is_from_central(token):
+        return None
+    return error_response("vpn_required", "Connect to the VPN to use Pilot.", 403)
 
 
 def _resolve_site_route(bench):
@@ -223,6 +242,11 @@ def is_cross_site_cookie_request() -> bool:
     if request.method in frozenset({"GET", "HEAD", "OPTIONS"}) or g.jwt_token != request.cookies.get("sid"):
         return False
     return request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+
+
+def is_on_vpn() -> bool:
+    """Whether nginx saw the visitor on the VPN. nginx always sets this header, so a visitor cannot."""
+    return request.headers.get(ACCESS_HEADER) == "vpn"
 
 
 def is_direct_local_call() -> bool:

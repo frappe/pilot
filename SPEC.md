@@ -65,7 +65,7 @@ The stable top-level config groups are:
 - `[s3]`
 - `[llm]`
 
-Settings shared by every bench under one benches directory - `[mariadb]`, `[postgres]`, `[letsencrypt]`, `[central]`, `[telemetry]`, `[updates]`, and `admin.jwks_url`/`jwks_audience` - live in `common_config.toml` instead, merged in by `BenchConfig` alone. See [Configuration](docs/configuration.md#common-config).
+Settings shared by every bench under one benches directory - `[mariadb]`, `[postgres]`, `[letsencrypt]`, `[central]`, `[telemetry]`, `[updates]`, `[vpn]`, and `admin.jwks_url`/`jwks_audience` - live in `common_config.toml` instead, merged in by `BenchConfig` alone. See [Configuration](docs/configuration.md#common-config).
 
 Sites are represented by site directories and bench config records where needed.
 
@@ -88,5 +88,6 @@ Use `@step` for visible progress and `@on_success`, `@on_failure`, or `@on_cance
 - [Admin UI](docs/admin-ui.md)
 - [Production](docs/production.md)
 - [Sandbox](docs/sandbox.md)
+- [VPN](docs/vpn.md)
 - [Prebuilt Assets](docs/prebuilt-assets.md)
 - [Domain Provider](docs/domain-provider.md)

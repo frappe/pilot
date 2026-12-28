@@ -168,6 +168,10 @@ With the sandbox on:
 
 All benches still run as one user. Code running in one bench can still read the files and environment of another bench's process through `/proc/<pid>`, signal its processes, reach its redis on `127.0.0.1` and reach its loopback ports. Put workloads that must not reach each other under separate host users.
 
+## VPN
+
+A site, some of its paths or Pilot can be open only on your VPN. See [VPN](vpn.md).
+
 ## Firewall And WAF
 
 Firewall and WAF config are bench settings. Settings apply code should delegate to core/managers so API routes do not perform system orchestration directly.
