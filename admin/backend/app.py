@@ -6,6 +6,7 @@ from pathlib import Path
 from flask import Flask, make_response, render_template, send_from_directory
 from werkzeug.exceptions import NotFound
 
+from admin.backend.api.body import AdminRequest
 from admin.backend.api.errors import install_api_error_handlers
 from admin.backend.api.responses import error_response
 from admin.backend.api.routes import API_V1_PREFIX
@@ -42,17 +43,7 @@ def create_app(bench_root: Path) -> Flask:
     app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config["BENCH_ROOT"] = bench_root
     app.config["TEMPLATES_AUTO_RELOAD"] = False
-<<<<<<< HEAD
-    app.config["TRUSTED_PROXY_PEERS"] = trusted_proxy_peers(bench_root)
-    app.config["SESSION_COOKIE_SECURE"] = is_secure_cookie(bench_root)
-
-    app.extensions["used_logins"] = UsedTokens()
-=======
-    app.config["MAX_CONTENT_LENGTH"] = None
-    app.config["BODY_TIMEOUT"] = None
-    app.config["RESPONSE_TIMEOUT"] = None
-    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = None
->>>>>>> db82297 (fix: Input and config consistency (#1144))
+    app.request_class = AdminRequest
 
     from admin.backend.middleware import request_audit_context
     from pilot.core.bench.audit_log import set_audit_context_provider
@@ -233,7 +224,7 @@ def configure_idle_watchdog(
     )
 
 
-def install_edge_settings(app: Quart, bench_root: Path) -> None:
+def install_edge_settings(app: Flask, bench_root: Path) -> None:
     """Read how clients reach the Admin now, and again after a config change such as production setup."""
     from pilot.config import BenchConfig
     from pilot.config.common import CommonConfig
@@ -257,7 +248,7 @@ def install_edge_settings(app: Quart, bench_root: Path) -> None:
     app.before_request(refresh)
 
 
-def install_response_headers(app: Quart) -> None:
+def install_response_headers(app: Flask) -> None:
     """Keep other origins from framing the Admin. A site frames the code editor on its own origin."""
 
     @app.after_request

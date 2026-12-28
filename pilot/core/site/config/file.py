@@ -13,19 +13,8 @@ from pilot.internal.atomic_file import exclusive_file_lock, replace_private_text
 class SiteConfigFile:
     """A site's site_config.json. Writes hold the file lock and refuse a path that leaves the bench."""
 
-<<<<<<< HEAD
-=======
-    PROTECTED_USER_KEYS = PublicConfig.PROTECTED_KEYS - {"host_name"} | {"encryption_key"}
     MANAGED_KEY_PREFIXES = ("db_", "pilot_", "redis_")
 
-    @classmethod
-    def validate_user_keys(cls, values: dict) -> None:
-        """Refuse Pilot-managed keys that must not be overwritten via direct CLI config edits."""
-        for key in values:
-            if key in cls.PROTECTED_USER_KEYS or key.startswith(cls.MANAGED_KEY_PREFIXES):
-                raise BenchError(f"Config key '{key}' is managed by Pilot and cannot be set directly.")
-
->>>>>>> db82297 (fix: Input and config consistency (#1144))
     def __init__(self, sites_root: Path, site_name: str) -> None:
         self.sites_root = sites_root
         self.site_name = site_name
