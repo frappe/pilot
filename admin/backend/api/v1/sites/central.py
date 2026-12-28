@@ -11,7 +11,7 @@ from admin.backend.api.v1.sites import sites_bp
 from admin.backend.api.v1.sites.shared import malformed_body, site_name
 from admin.backend.middleware import require_scope
 from pilot.integrations.central import CentralClient, CentralClientError
-from pilot.integrations.central.client import DEFAULT_TIMEOUT
+from pilot.integrations.central.client import DEFAULT_TIMEOUT, get_site_key
 
 # Cloud Settings matches this text to hide the panels that need Central. Keep it in step with request.ts.
 NOT_CONNECTED_MESSAGE = "This server is not connected to Frappe Cloud."
@@ -65,7 +65,8 @@ def central_proxy(name: str, method_path: str):
         return error_response(
             "central_method_forbidden", f"Central method '{method_path}' is not permitted.", 403
         )
-    if not ApiRequest.get_bench().config.central.enabled:
+    bench = ApiRequest.get_bench()
+    if not bench.config.central.enabled:
         return error_response("central_not_configured", NOT_CONNECTED_MESSAGE, 503)
     data = ApiRequest.read_json() if request.method == "POST" else None
     if data is not None and not isinstance(data, dict):
@@ -74,9 +75,11 @@ def central_proxy(name: str, method_path: str):
     try:
         # Central calls the provider during a sign-in. A site waits 30 seconds for Pilot.
         timeout = 28 if method_path.startswith("central.api.oauth.") else DEFAULT_TIMEOUT
-        return jsonify(
-            CentralClient().forward(method_path, request.method, data, query, site=name, timeout=timeout)
+        site_key = get_site_key(bench.sites_path, name)
+        answer = CentralClient().forward(
+            method_path, request.method, data, query, site=name, timeout=timeout, site_key=site_key
         )
+        return jsonify(answer)
     except CentralClientError as exc:
         # Central rejecting the input is not an outage; relaying a 502 would read
         # as though Central is down.

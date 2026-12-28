@@ -103,7 +103,7 @@ The login signs in the user the token names. A token whose `sub` is an email sig
 
 ### Site To Central
 
-A site calls Central through `GET` or `POST /sites/<name>/central/<method>`. Pilot forwards the call with this host's Pilot credential, so Central knows the server and its team. Pilot removes the reserved `cmd` field from the request body so it cannot override the method in the URL. Pilot sends the `<name>` that it authorized in the `X-Pilot-Site` header, because all sites of a server share one Pilot credential. A site cannot set this header itself. Pilot forwards only these methods and refuses others with `403`:
+A site calls Central through `GET` or `POST /sites/<name>/central/<method>`. Pilot forwards the call with this host's Pilot credential, so Central knows the server and its team. Pilot removes the reserved `cmd` field from the request body so it cannot override the method in the URL. Pilot sends the `<name>` that it authorized in the `X-Pilot-Site` header, because all sites of a server share one Pilot credential. A site cannot set this header itself. Pilot also sends `X-Pilot-Site-Key`, a SHA-256 hash of the site's database name. A rename keeps the key, and a copy of the site gets a new one, so Central can tell a renamed site from a copy. Pilot forwards only these methods and refuses others with `403`:
 
 | Method | Use |
 |---|---|

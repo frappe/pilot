@@ -340,7 +340,7 @@ def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=10)
+    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=10, site_key=None)
 
 
 @pytest.mark.parametrize(
@@ -365,7 +365,7 @@ def test_proxy_forwards_the_account_connect_calls(tmp_path: Path, method: str, t
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=timeout)
+    forward.assert_called_once_with(method, "POST", body, None, site="s1.localhost", timeout=timeout, site_key=None)
 
 
 @pytest.mark.parametrize("providers", [["microsoft", "yandex"], []])
@@ -377,7 +377,7 @@ def test_proxy_returns_the_active_providers_list(tmp_path: Path, providers: list
 
     assert response.status_code == 200
     assert response.get_json() == providers
-    forward.assert_called_once_with(method, "POST", {}, None, site="s1.localhost", timeout=10)
+    forward.assert_called_once_with(method, "POST", {}, None, site="s1.localhost", timeout=10, site_key=None)
 
 
 @pytest.mark.parametrize("module", ["email_oauth", "oauth"])
@@ -602,3 +602,58 @@ def test_each_call_is_recorded_for_the_monitor() -> None:
 
     [record] = get_central_request_log().read_newest_first()
     assert (record["method"], record["result"]) == ("report_pilot_event", "failed")
+
+
+def _write_site_config(bench_root: Path, site: str, database: str) -> None:
+    (bench_root / "sites" / site).mkdir(parents=True, exist_ok=True)
+    (bench_root / "sites" / site / "site_config.json").write_text(json.dumps({"db_name": database}))
+
+
+def test_proxy_sends_the_site_key(tmp_path: Path) -> None:
+    from pilot.integrations.central.client import get_site_key
+
+    bench_root = tmp_path / "bench"
+    client = _app_client(bench_root)
+    _write_site_config(bench_root, "s1.localhost", "_a1")
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        response = client.post(
+            "/api/v1/sites/s1.localhost/central/central.api.oauth.disconnect",
+            json={"provider": "quickbooks", "account_id": "1"},
+            headers={"X-Pilot-Site-Key": "forged"},
+        )
+
+    assert response.status_code == 200
+    sent = urlopen.call_args.args[0].get_header("X-pilot-site-key")
+    assert sent == get_site_key(bench_root / "sites", "s1.localhost")
+    assert sent != "forged"
+
+
+def test_site_key_survives_a_rename_but_not_a_copy(tmp_path: Path) -> None:
+    from pilot.integrations.central.client import get_site_key
+
+    sites = tmp_path / "sites"
+    _write_site_config(tmp_path, "old.localhost", "_a1")
+    _write_site_config(tmp_path, "new.localhost", "_a1")  # renamed: same database
+    _write_site_config(tmp_path, "copy.localhost", "_b2")  # a copy gets a new database
+
+    assert get_site_key(sites, "old.localhost") == get_site_key(sites, "new.localhost")
+    assert get_site_key(sites, "copy.localhost") != get_site_key(sites, "old.localhost")
+    assert "_a1" not in get_site_key(sites, "old.localhost")
+    assert get_site_key(sites, "missing.localhost") is None
+
+
+def test_a_site_with_no_key_sends_no_key_header(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        client.post("/api/v1/sites/s1.localhost/central/central.api.oauth.get_active_providers", json={})
+
+    assert urlopen.call_args.args[0].get_header("X-pilot-site") == "s1.localhost"
+    assert not urlopen.call_args.args[0].has_header("X-pilot-site-key")
