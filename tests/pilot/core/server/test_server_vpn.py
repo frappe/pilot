@@ -9,8 +9,9 @@ import pytest
 
 from pilot.config.common import CommonConfig
 from pilot.config.vpn import VpnConfig, VpnNetwork, WireGuardTunnel
+from pilot.core.bench.creator import BenchCreator
 from pilot.core.server import Server
-from pilot.exceptions import CommandError, VpnInUseError
+from pilot.exceptions import CommandError, ConfigError, VpnInUseError
 from pilot.managers.nginx import NginxManager
 from pilot.managers.wireguard import WireGuardClient
 
@@ -130,6 +131,38 @@ def test_tunnel_that_does_not_start_is_forgotten(host: Host) -> None:
 
     assert host.saved == VpnConfig(networks=[OFFICE])
     assert host.tunnel is None
+
+
+def test_own_ports_replace_the_default_and_survive_a_new_file(host: Host) -> None:
+    host.server.vpn.connect("Home", WIREGUARD_FILE)
+    assert host.tunnel.ports == [22, 80, 443]
+
+    host.server.vpn.set_ports([443, 3310])
+    assert host.tunnel.ports == [443, 3310]
+
+    host.server.vpn.connect("New home", WIREGUARD_FILE)
+    assert host.tunnel.ports == host.saved.wireguard.ports == [443, 3310]
+
+
+@pytest.mark.parametrize("port", [8000, 7001, 11000, 13000, 17080, 17443])
+def test_ports_that_skip_nginx_stay_closed(host: Host, port: int) -> None:
+    host.server.vpn.connect("Home", WIREGUARD_FILE)
+
+    with pytest.raises(ConfigError, match=f"Pilot uses port {port}"):
+        host.server.vpn.set_ports([443, port])
+
+    assert host.saved.wireguard.ports == [22, 80, 443]
+
+
+def test_new_bench_does_not_take_a_port_that_the_vpn_opens(host: Host, monkeypatch) -> None:
+    monkeypatch.setattr(BenchCreator, "_port_is_live", staticmethod(lambda port: False))
+    creator, path = BenchCreator.__new__(BenchCreator), host.server.benches_dir / "second"
+    assert creator._pick_port_offset(path) == 2
+    host.server.vpn.connect("Home", WIREGUARD_FILE)
+
+    host.server.vpn.set_ports([443, 13002])
+
+    assert creator._pick_port_offset(path) == 3
 
 
 def test_rollback_does_not_undo_the_change_of_another_person(host: Host) -> None:

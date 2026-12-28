@@ -47,6 +47,13 @@ def connect_wireguard():
     )
 
 
+@vpn_bp.put("/wireguard/ports")
+def set_wireguard_ports():
+    """Open only these ports of the server to the devices of the WireGuard VPN."""
+    ports = ApiRequest.get_json_body().get("ports")
+    return _change("wireguard_ports", {"ports": ports}, lambda: Server().vpn.set_ports(ports))
+
+
 @vpn_bp.delete("/wireguard")
 def disconnect_wireguard():
     """Leave the WireGuard VPN."""
@@ -102,6 +109,7 @@ def _describe() -> dict:
             "address": tunnel.address,
             "endpoint": tunnel.endpoint,
             "allowed_networks": tunnel.allowed_networks,
+            "ports": tunnel.ports,
             "is_connected": client.is_connected,
             "last_handshake": client.last_handshake,
         },

@@ -13,6 +13,7 @@ class WireGuard(TypedDict):
     address: str
     endpoint: str
     allowed_networks: list[str]
+    ports: list[int]
     is_connected: bool
     last_handshake: int
 

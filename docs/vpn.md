@@ -15,7 +15,13 @@ The last VPN cannot be removed while a site or Pilot needs it.
 
 `AllowedIPs` in the file must be the network of your VPN devices, such as `10.8.0.0/24`. Pilot refuses `0.0.0.0/0`. It does not use `DNS`, `PostUp` and other keys that change the host.
 
-The client runs without root rights as the systemd user unit `pilot-vpn.service`. It opens no network interface and changes no route. It accepts only ports 80 and 443 from the VPN and hands them to nginx on `127.0.0.1:17080` and `127.0.0.1:17443`, with the address of the device.
+The client runs without root rights as the systemd user unit `pilot-vpn.service`. It opens no network interface and changes no route.
+
+VPN devices reach TCP ports 22, 80 and 443 of this server. `ports` under `[vpn.wireguard]` in `common_config.toml` holds the list. Set your own list with [`PUT /vpn/wireguard/ports`](admin-api-reference.md#vpn). It replaces the default, and a new WireGuard file keeps it.
+
+- Ports 80 and 443 go to nginx on `127.0.0.1:17080` and `127.0.0.1:17443`, with the address of the device. Without them, no site opens through this VPN.
+- Each other port goes to the same port on `127.0.0.1`. The program there sees `127.0.0.1` and not the device, also in the SSH log. Rules and tools that trust `127.0.0.1` then trust every VPN device.
+- Pilot refuses the ports of its own Redis, web, realtime and Admin processes.
 
 Your devices must find the site at the VPN address of this server. Add the names that the details page of the VPN lists to the DNS of your VPN. The page lists only names with a certificate on this host. The HTTPS of some sites ends at an edge proxy, such as for a Frappe Cloud domain. They have no certificate here, so a browser cannot open them through WireGuard. Use a fixed address for them.
 
@@ -66,4 +72,4 @@ pilot admin allow-public-access
 - `pilot/core/site/vpn_access.py` and `pilot/core/bench/admin_vpn.py`: the rules of a site and of Pilot.
 - `pilot/managers/nginx/site_access.py`: the nginx maps.
 - `pilot/internal/request_guard.py`: the `cmd` check. It runs in Frappe's Python and uses only the standard library and Frappe.
-- `vpn-client/`: the WireGuard client in Go. It hands the web traffic of the VPN devices to nginx. WireGuard and the network stack run in its process, so it needs no root rights and no network interface. A release contains it. In a checkout, build it with `scripts/build-vpn-client.sh`.
+- `vpn-client/`: the WireGuard client in Go. It hands the connections of the VPN devices to nginx and other programs on the server. WireGuard and the network stack run in its process, so it needs no root rights and no network interface. A release contains it. In a checkout, build it with `scripts/build-vpn-client.sh`.

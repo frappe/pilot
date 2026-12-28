@@ -46,6 +46,8 @@ class WireGuardTunnel:
     endpoint: str
     allowed_networks: list[str]
     preshared_key: str = ""
+    # The ports of this server that a VPN device can reach.
+    ports: list[int] = field(default_factory=lambda: [22, 80, 443])
 
     @classmethod
     def from_file(cls, name: str, text: str) -> WireGuardTunnel:
@@ -111,6 +113,15 @@ class WireGuardTunnel:
                 "Set it to the network of your VPN devices, such as 10.8.0.0/24."
             )
         self.allowed_networks = [parse_network(network) for network in self.allowed_networks]
+
+    def set_ports(self, ports: object) -> None:
+        """Open only these ports to the VPN. Raises when the list has no port or something else in it."""
+        if not isinstance(ports, list) or not ports:
+            raise ConfigError("Enter at least one port, such as 443.")
+        for port in ports:
+            if type(port) is not int or not 0 < port < 65536:
+                raise ConfigError(f"'{port}' is not a port. Use numbers from 1 to 65535.")
+        self.ports = list(dict.fromkeys(ports))
 
     def _validate_endpoint(self) -> None:
         """Raise when the endpoint is not a host and a port."""

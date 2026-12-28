@@ -74,12 +74,10 @@ class WireGuardClient(SystemdUserMixin):
 
     def start(self, tunnel: WireGuardTunnel) -> None:
         """Run the client for this tunnel, now and at boot. It restarts only when something changed."""
-        from pilot.managers.nginx import TUNNEL_LISTEN
-
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         settings = asdict(tunnel)
         settings.pop("name")
-        settings["forwards"] = {"80": TUNNEL_LISTEN.http, "443": TUNNEL_LISTEN.https}
+        settings["forwards"] = self._forwards(settings.pop("ports"))
         is_changed = self._write(self._config_path, json.dumps(settings, indent=1))
         is_changed |= self._write(
             self._unit_path,
@@ -134,6 +132,18 @@ class WireGuardClient(SystemdUserMixin):
     def _run(self, *args: str) -> subprocess.CompletedProcess:
         """Run systemctl for the units of this user."""
         return run_command(self._systemctl(*args), env=self._systemctl_env(), timeout=30)
+
+    @staticmethod
+    def _forwards(ports: list[int]) -> dict[str, dict]:
+        """Where each port of the VPN address leads. Only nginx learns the address of the device, because
+        other programs do not read the PROXY protocol."""
+        from pilot.managers.nginx import TUNNEL_LISTEN
+
+        nginx = {80: TUNNEL_LISTEN.http, 443: TUNNEL_LISTEN.https}
+        return {
+            str(port): {"target": nginx.get(port, f"127.0.0.1:{port}"), "sends_device_address": port in nginx}
+            for port in ports
+        }
 
     @staticmethod
     def _write(path: Path, content: str) -> bool:

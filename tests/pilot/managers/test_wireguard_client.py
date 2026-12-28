@@ -9,7 +9,7 @@ from pilot.config.vpn import WireGuardTunnel
 from pilot.managers import wireguard
 from pilot.managers.wireguard import WireGuardClient
 
-TUNNEL = WireGuardTunnel("Home", "10.8.0.12", "private", "public", "vpn.test:51820", ["10.8.0.0/24"])
+TUNNEL = WireGuardTunnel("Home", "10.8.0.12", "private", "public", "vpn.test:51820", ["10.8.0.0/24"], ports=[22, 443])
 
 
 @pytest.fixture
@@ -43,7 +43,10 @@ def test_client_file_has_the_keys_that_the_program_reads(tmp_path: Path, command
         "preshared_key": "",
         "endpoint": "vpn.test:51820",
         "allowed_networks": ["10.8.0.0/24"],
-        "forwards": {"80": "127.0.0.1:17080", "443": "127.0.0.1:17443"},
+        "forwards": {
+            "22": {"target": "127.0.0.1:22", "sends_device_address": False},
+            "443": {"target": "127.0.0.1:17443", "sends_device_address": True},
+        },
     }
     assert config.stat().st_mode & 0o777 == 0o600
 

@@ -11,7 +11,7 @@ import (
 type halfCloser interface{ CloseWrite() error }
 
 // forward hands each connection to the target until the listener fails.
-func forward(listener net.Listener, target string) error {
+func forward(listener net.Listener, target Forward) error {
 	for {
 		client, err := listener.Accept()
 		if err != nil {
@@ -21,17 +21,19 @@ func forward(listener net.Listener, target string) error {
 	}
 }
 
-// serve copies one connection both ways. nginx closes idle connections, which ends the copy.
-func serve(client net.Conn, target string) {
+// serve copies one connection both ways, until the program on this host closes it.
+func serve(client net.Conn, target Forward) {
 	defer client.Close()
-	server, err := net.DialTimeout("tcp", target, 5*time.Second)
+	server, err := net.DialTimeout("tcp", target.Target, 5*time.Second)
 	if err != nil {
-		log.Printf("connect to nginx: %v", err)
+		log.Printf("connect to %s: %v", target.Target, err)
 		return
 	}
 	defer server.Close()
-	if _, err := io.WriteString(server, proxyHeader(client.RemoteAddr(), client.LocalAddr())); err != nil {
-		return
+	if target.SendsDeviceAddress {
+		if _, err := io.WriteString(server, proxyHeader(client.RemoteAddr(), client.LocalAddr())); err != nil {
+			return
+		}
 	}
 	go func() {
 		io.Copy(server, client)

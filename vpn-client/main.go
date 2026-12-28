@@ -46,13 +46,19 @@ func main() {
 
 // Config is the file that Pilot writes. Keys are in base64, as in a WireGuard file.
 type Config struct {
-	Address         string            `json:"address"`
-	PrivateKey      string            `json:"private_key"`
-	PublicKey       string            `json:"public_key"`
-	PresharedKey    string            `json:"preshared_key"`
-	Endpoint        string            `json:"endpoint"`
-	AllowedNetworks []string          `json:"allowed_networks"`
-	Forwards        map[uint16]string `json:"forwards"`
+	Address         string             `json:"address"`
+	PrivateKey      string             `json:"private_key"`
+	PublicKey       string             `json:"public_key"`
+	PresharedKey    string             `json:"preshared_key"`
+	Endpoint        string             `json:"endpoint"`
+	AllowedNetworks []string           `json:"allowed_networks"`
+	Forwards        map[uint16]Forward `json:"forwards"`
+}
+
+// Forward is where the connections to one port go.
+type Forward struct {
+	Target             string `json:"target"`
+	SendsDeviceAddress bool   `json:"sends_device_address"`
 }
 
 func readConfig(path string) (Config, error) {

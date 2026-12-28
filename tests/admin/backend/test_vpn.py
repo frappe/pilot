@@ -75,6 +75,15 @@ def test_private_key_never_leaves_the_server(client) -> None:
     assert KEY not in response.get_data(as_text=True)
 
 
+def test_saved_ports_come_back(client) -> None:
+    with patch("pilot.managers.wireguard.WireGuardClient.start"):
+        response = client.put("/api/v1/vpn/wireguard/ports", json={"ports": [22, 443]}, headers=VISITOR)
+        refused = client.put("/api/v1/vpn/wireguard/ports", json={"ports": "all"}, headers=VISITOR)
+
+    assert (response.status_code, refused.status_code) == (200, 422)
+    assert client.get("/api/v1/vpn", headers=VISITOR).get_json()["wireguard"]["ports"] == [22, 443]
+
+
 def test_saved_rules_come_back(client) -> None:
     assert client.put("/api/v1/sites/erp.test/vpn-access", json=RULES, headers=VISITOR).status_code == 200
 

@@ -32,6 +32,7 @@ def test_wireguard_file_gives_the_tunnel() -> None:
         public_key="B" * 43 + "=",
         endpoint="vpn.example.com:51820",
         allowed_networks=["10.8.0.0/24", "10.9.0.0/16"],
+        ports=[22, 80, 443],
     )
 
 
@@ -73,8 +74,19 @@ def test_network_that_would_open_too_much_is_refused(address: str, message: str)
     assert vpn.networks == [VpnNetwork("Office", "198.51.100.7/32")]
 
 
+@pytest.mark.parametrize("ports", [[], None, "443", [0], [65536], ["443"], [True]])
+def test_ports_that_are_not_ports_are_refused(ports: object) -> None:
+    tunnel = WireGuardTunnel.from_file("Home", WIREGUARD_FILE)
+
+    with pytest.raises(ConfigError, match="port"):
+        tunnel.set_ports(ports)
+
+    assert tunnel.ports == [22, 80, 443]
+
+
 def test_vpn_survives_a_write_and_a_key_from_a_newer_pilot(tmp_path: Path) -> None:
     tunnel = WireGuardTunnel.from_file("Home", WIREGUARD_FILE)
+    tunnel.set_ports([443, 3310])
     vpn = VpnConfig(networks=[VpnNetwork("Office", "198.51.100.7/32")], wireguard=tunnel)
     CommonConfig(vpn=vpn).write(tmp_path)
     path = tmp_path / "common_config.toml"

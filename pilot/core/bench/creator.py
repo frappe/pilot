@@ -118,6 +118,7 @@ class BenchCreator:
     def _pick_port_offset(self, bench_path: Path) -> int:
         """Pick the first base-port offset unused by configs or live processes."""
         from pilot.config import BenchConfig
+        from pilot.config.common import CommonConfig
 
         defaults = BenchConfig.default_ports()
         bases = [*defaults.values(), defaults["admin.port"] + 1]
@@ -126,6 +127,8 @@ class BenchCreator:
             for _, config in BenchDirectory.siblings_of(bench_path).iter_configs()
             for port in self.get_configured_ports(config)
         }
+        if tunnel := CommonConfig.read(bench_path.parent).vpn.wireguard:
+            used.update(tunnel.ports)
 
         offset = 0
         while self.has_ports_in_use(bases, used, offset):

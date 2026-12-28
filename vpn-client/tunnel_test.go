@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -26,7 +25,7 @@ const (
 	clientAddress = "10.8.0.12"
 )
 
-func TestDeviceOnTheVpnReachesNginx(t *testing.T) {
+func TestDeviceOnTheVpnReachesTheServer(t *testing.T) {
 	serverPrivate, serverPublic := newKey(1)
 	clientPrivate, clientPublic := newKey(2)
 	server, port := startServer(t, serverPrivate, clientPublic)
@@ -34,7 +33,9 @@ func TestDeviceOnTheVpnReachesNginx(t *testing.T) {
 	folder := t.TempDir()
 	config, err := readConfig(writeFile(t, folder, fmt.Sprintf(`{
 		"address": %q, "private_key": %q, "public_key": %q, "preshared_key": "",
-		"endpoint": "127.0.0.1:%s", "allowed_networks": ["10.8.0.0/24"], "forwards": {"80": %q}
+		"endpoint": "127.0.0.1:%s", "allowed_networks": ["10.8.0.0/24"], "forwards": {
+			"22": {"target": %[5]q, "sends_device_address": false}, "80": {"target": %[5]q, "sends_device_address": true}
+		}
 	}`, clientAddress, clientPrivate, serverPublic, port, nginx.Addr())))
 	if err != nil {
 		t.Fatal(err)
@@ -45,26 +46,19 @@ func TestDeviceOnTheVpnReachesNginx(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.close()
-	listener, err := client.listen(80)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go forward(listener, config.Forwards[80])
-
-	// nginx answers with the PROXY line and the request that it got.
-	go func() {
-		connection, err := nginx.Accept()
+	for port, target := range config.Forwards {
+		listener, err := client.listen(port)
 		if err != nil {
-			return
+			t.Fatal(err)
 		}
-		defer connection.Close()
-		received := bufio.NewReader(connection)
-		header, _ := received.ReadString('\n')
-		request, _ := io.ReadAll(received)
-		fmt.Fprintf(connection, "%s%s", header, request)
-	}()
+		go forward(listener, target)
+	}
+	go echo(nginx)
 
-	answer := ask(t, server, "GET /desk")
+	if answer := ask(t, server, 22, "SSH-2.0"); answer != "SSH-2.0" {
+		t.Errorf("a program other than nginx got more than the request: %q", answer)
+	}
+	answer := ask(t, server, 80, "GET /desk")
 	fields := strings.Fields(strings.SplitN(answer, "\r\n", 2)[0])
 	if len(fields) != 6 || strings.Join(fields[:4], " ") != "PROXY TCP4 10.8.0.1 10.8.0.12" || fields[5] != "80" {
 		t.Errorf("nginx got the wrong device address: %q", answer)
@@ -138,11 +132,11 @@ func startServer(t *testing.T, private, peer string) (*netstack.Net, string) {
 }
 
 // ask sends a request to the client through the tunnel and returns the whole answer.
-func ask(t *testing.T, server *netstack.Net, request string) string {
+func ask(t *testing.T, server *netstack.Net, port uint16, request string) string {
 	t.Helper()
 	deadline, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	connection, err := server.DialContextTCPAddrPort(deadline, netip.MustParseAddrPort(clientAddress+":80"))
+	connection, err := server.DialContextTCPAddrPort(deadline, netip.AddrPortFrom(netip.MustParseAddr(clientAddress), port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +149,19 @@ func ask(t *testing.T, server *netstack.Net, request string) string {
 		t.Fatal(err)
 	}
 	return string(answer)
+}
+
+// echo answers each connection with everything that it got.
+func echo(listener net.Listener) {
+	for {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		received, _ := io.ReadAll(connection)
+		connection.Write(received)
+		connection.Close()
+	}
 }
 
 func listenLocal(t *testing.T) net.Listener {

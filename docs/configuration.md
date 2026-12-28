@@ -360,7 +360,7 @@ Run `pilot setup nginx` on each production bench after a change. The front proxy
 
 ### VPN Networks
 
-`[[vpn.networks]]` lists the fixed addresses that count as on the VPN, and `[vpn.wireguard]` holds the WireGuard client file with its private key. Change them in Settings, which also updates nginx and the client. See [VPN](vpn.md).
+`[[vpn.networks]]` lists the fixed addresses that count as on the VPN, and `[vpn.wireguard]` holds the WireGuard client file with its private key and the `ports` that VPN devices can reach. Change them in Settings or with the Admin API, which also updates nginx and the client. See [VPN](vpn.md).
 
 ### Automatic Updates
 

@@ -81,7 +81,16 @@ class ServerVpn:
         tunnel = WireGuardTunnel.from_file(name, file_text)
         self.client.check_support()
         with self._changing() as vpn:
+            if vpn.wireguard:
+                tunnel.ports = vpn.wireguard.ports
             vpn.wireguard = tunnel
+
+    def set_ports(self, ports: object) -> None:
+        """Open only these ports of the host to the devices of the WireGuard VPN."""
+        with self._changing() as vpn:
+            if not vpn.wireguard:
+                raise ConfigError("Connect a WireGuard VPN first.")
+            vpn.wireguard.set_ports(ports)
 
     def disconnect(self) -> None:
         """Leave the WireGuard VPN."""
@@ -101,6 +110,7 @@ class ServerVpn:
             yield config.vpn
             if not config.vpn.is_enabled and (users := self.users):
                 raise VpnInUseError(users)
+            self._refuse_own_ports(config.vpn)
             changed = copy.deepcopy(config.vpn)
         try:
             self._publish(changed)
@@ -112,6 +122,18 @@ class ServerVpn:
             except Exception:
                 logging.exception("Could not put the previous VPN back.")
             raise
+
+    def _refuse_own_ports(self, vpn: VpnConfig) -> None:
+        """Raise when the VPN would reach a process of Pilot without nginx. Redis has no password, and the
+        web process trusts the headers that it gets."""
+        from pilot.core.bench.creator import BenchCreator
+        from pilot.managers.nginx import TUNNEL_LISTEN
+
+        own = {int(address.rpartition(":")[2]) for address in (TUNNEL_LISTEN.http, TUNNEL_LISTEN.https)}
+        for bench in self._benches:
+            own |= BenchCreator.get_configured_ports(bench.config)
+        if vpn.wireguard and (ports := sorted(own.intersection(vpn.wireguard.ports))):
+            raise ConfigError(f"Pilot uses port {ports[0]} itself, so the VPN cannot open it.")
 
     def _publish(self, vpn: VpnConfig) -> None:
         """Give the VPN to nginx on every production bench, and to the WireGuard client."""
