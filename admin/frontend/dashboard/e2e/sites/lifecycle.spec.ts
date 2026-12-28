@@ -82,7 +82,7 @@ test('Create a site', async ({ page }) => {
   await page.goto('/sites')
   await page.getByRole('button', { name: 'New site' }).click()
   await page.getByRole('textbox', { name: 'Site name' }).fill(site)
-  await page.getByRole('button', { name: `Create ${site}` }).click()
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
 
   await waitForTask(page, new RegExp(`/sites/${site}$`))
   await expect(page.locator('header')).toContainText(site)

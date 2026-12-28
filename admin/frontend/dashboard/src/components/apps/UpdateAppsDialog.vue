@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { Button, Checkbox, Dialog, ErrorMessage, Skeleton } from 'frappe-ui'
+import { useRoute, useRouter } from 'vue-router'
+import { Alert, Button, Checkbox, Dialog, ErrorMessage, Skeleton } from 'frappe-ui'
 
 import AppIcon from '@/components/apps/AppIcon.vue'
 
@@ -12,6 +12,7 @@ import { errorMessage } from '@/utils/error'
 import { needsMigrate } from '@/utils/updateFormat'
 
 const open = defineModel<boolean>()
+const route = useRoute()
 const router = useRouter()
 
 const { updates, appsWithUpdates, checking } = useAppUpdates()
@@ -97,6 +98,13 @@ const runUpdate = async () => {
     </div>
 
     <template v-else>
+      <Alert
+        v-if="route.name === 'SiteDetail'"
+        class="mb-6"
+        theme="amber"
+        title="Updates every site on this bench"
+      />
+
       <div class="items-center gap-x-3 grid grid-cols-[auto_auto_1fr_auto_auto] -mt-3 -mb-4">
         <label
           class="items-center grid grid-cols-subgrid col-span-full border-b border-outline-gray-1.5 h-10 text-ink-gray-6 text-sm cursor-pointer"
@@ -161,12 +169,7 @@ const runUpdate = async () => {
 
     <template #actions>
       <div class="flex items-center gap-2">
-        <Checkbox
-          v-if="selected.size"
-          v-model="safeguard"
-          label="Backup sites"
-          :disabled="!isMigrating"
-        />
+        <Checkbox v-if="isMigrating" v-model="safeguard" label="Backup sites" />
 
         <Button class="ml-auto" variant="subtle" @click="open = false">
           {{ appNames.length || checking ? 'Cancel' : 'Close' }}
