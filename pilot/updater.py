@@ -49,7 +49,6 @@ def update_available() -> tuple[bool, str | None]:
 def perform_upgrade(on_progress: Progress = lambda message: None) -> None:
     """Update the Pilot code in place and restart the monitor. Restarting the admin service is
     the caller's job."""
-    from pilot.core.server import Server
     from pilot.core.server.monitoring_config import MonitorConfigurator
     from pilot.internal.patch_runner import run_patches
 
@@ -61,7 +60,6 @@ def perform_upgrade(on_progress: Progress = lambda message: None) -> None:
     run_patches("post_update", on_progress=on_progress)
     # The monitor runs for the life of the host, so it keeps the old modules until restarted.
     MonitorConfigurator().restart()
-    Server().vpn.client.restart_with_new_program()
 
 
 def restart_admin_with_new_code(bench_path: Path) -> None:

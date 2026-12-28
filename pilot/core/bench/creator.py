@@ -43,12 +43,11 @@ class BenchCreator:
 
     def run(self, on_progress: Callable[[str], None] = lambda message: None) -> "Bench":
         """Create the bench under a lock on its directory and return it."""
-        from pilot.config.vpn import vpn_change_lock
         from pilot.internal.atomic_file import exclusive_file_lock
 
         benches_dir = self.target_directory.parent
         benches_dir.mkdir(parents=True, exist_ok=True)
-        with exclusive_file_lock(benches_dir / "bench-creation"), vpn_change_lock(benches_dir):
+        with exclusive_file_lock(benches_dir / "bench-creation"):
             return self.create(on_progress)
 
     def create(self, on_progress: Callable[[str], None]) -> "Bench":
@@ -120,7 +119,6 @@ class BenchCreator:
     def _pick_port_offset(self, bench_path: Path) -> int:
         """Pick the first base-port offset unused by configs or live processes."""
         from pilot.config import BenchConfig
-        from pilot.config.common import CommonConfig
 
         defaults = BenchConfig.default_ports()
         bases = [*defaults.values(), defaults["admin.port"] + 1]
@@ -129,8 +127,6 @@ class BenchCreator:
             for _, config in BenchDirectory.siblings_of(bench_path).iter_configs()
             for port in config.own_ports
         }
-        if tunnel := CommonConfig.read(bench_path.parent).vpn.wireguard:
-            used.update(tunnel.ports)
 
         offset = 0
         while self.has_ports_in_use(bases, used, offset):

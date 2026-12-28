@@ -22,9 +22,8 @@ import pytest
 from pilot.config import BenchConfig
 from pilot.config.central import HostnameAlias
 from pilot.config.site_access import SiteAccess
-from pilot.config.vpn import VpnConfig, VpnNetwork, WireGuardTunnel
+from pilot.config.vpn import VpnConfig, VpnNetwork
 from pilot.core.bench import Bench
-from pilot.managers import nginx as nginx_module
 from pilot.managers.nginx import NginxManager
 
 pytestmark = pytest.mark.skipif(not shutil.which("nginx"), reason="nginx is not installed")
@@ -104,8 +103,8 @@ def _free_port() -> int:
 class Edge:
     """A running nginx. The test plays the edge proxy, so it can set the address of the visitor."""
 
-    def __init__(self, port: int, tunnel_port: int) -> None:
-        self.port, self.tunnel_port = port, tunnel_port
+    def __init__(self, port: int) -> None:
+        self.port = port
 
     def request(
         self,
@@ -121,14 +120,6 @@ class Edge:
         connection.request(method, path, body=body, headers={"Host": host, "X-Forwarded-For": ip, **headers})
         return self._read(connection)
 
-    def through_tunnel(self, path: str, host: str = "private.test"):
-        with socket.create_connection(("127.0.0.1", self.tunnel_port), timeout=5) as sock:
-            sock.sendall(f"PROXY TCP4 {VPN_DEVICE} 10.8.0.12 5000 80\r\n".encode())
-            sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
-            response = http.client.HTTPResponse(sock)
-            response.begin()
-            return SimpleNamespace(status=response.status, body=response.read().decode())
-
     @staticmethod
     def _read(connection):
         response = connection.getresponse()
@@ -140,20 +131,16 @@ def edge(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("edge")
     backend = ThreadingHTTPServer(("127.0.0.1", 0), EchoHandler)
     threading.Thread(target=backend.serve_forever, daemon=True).start()
-    port, tunnel_port, https_port = _free_port(), _free_port(), _free_port()
-    tunnel = SimpleNamespace(http=f"127.0.0.1:{tunnel_port}", https=f"127.0.0.1:{_free_port()}")
+    port, https_port = _free_port(), _free_port()
 
     bench = _bench(tmp_path / "bench", backend.server_port, port, https_port)
-    with (
-        patch.object(nginx_module, "TUNNEL_LISTEN", tunnel),
-        patch.object(NginxManager, "serviceable_tls_domains", return_value=[]),
-    ):
+    with patch.object(NginxManager, "serviceable_tls_domains", return_value=[]):
         manager = NginxManager(bench)
         manager._renderer._proxy_servers_cache = ["127.0.0.1"]
         manager.generate_config()
         server_config = manager._renderer.generate_server_config(bench.config_path / "nginx" / "error_pages")
     process = _start_nginx(tmp_path, server_config, manager.include_path, port)
-    yield Edge(port, tunnel_port)
+    yield Edge(port)
     process.terminate()
     process.wait(timeout=10)
     backend.shutdown()
@@ -173,11 +160,7 @@ def _bench(root: Path, backend_port: int, port: int, https_port: int) -> Bench:
         }
     )
     config.nginx.http_port, config.nginx.https_port = port, https_port
-    key = "A" * 43 + "="
-    config.vpn = VpnConfig(
-        networks=[VpnNetwork("Office", f"{VPN_DEVICE}/32")],
-        wireguard=WireGuardTunnel("Home", "10.8.0.12", key, key, "vpn.test:51820", ["10.8.0.0/24"]),
-    )
+    config.vpn = VpnConfig(networks=[VpnNetwork("WireGuard", "10.8.0.0/24")])
     config.central.enabled = True
     config.central.hostname_aliases = [
         HostnameAlias("site", "site-*.zone.test", "private.test", True),
@@ -359,13 +342,6 @@ def test_realtime_learns_who_is_on_the_vpn(edge: Edge, host: str) -> None:
     seen = json.loads(edge.request("/socket.io-page?cmd=pay", host=host, **forged).body)
 
     assert (seen["access"], seen["ip"]) == ("public", VISITOR)
-
-
-def test_tunnel_opens_every_site_with_the_device_address(edge: Edge) -> None:
-    response = edge.through_tunnel("/desk")
-
-    assert json.loads(response.body) == {"path": "/desk", "access": "vpn", "ip": VPN_DEVICE}
-    assert edge.through_tunnel("/", host="unknown.test").status == 404
 
 
 @pytest.mark.parametrize(
