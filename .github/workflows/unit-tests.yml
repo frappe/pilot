@@ -43,6 +43,22 @@ jobs:
           # sys.monitoring tracing is faster than the default C tracer on Python 3.12+.
           COVERAGE_CORE: sysmon
 
+  vpn-client:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'skip-backend'))
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: vpn-client/go.mod
+          cache-dependency-path: vpn-client/go.sum
+
+      - name: Test the WireGuard client
+        working-directory: vpn-client
+        run: go vet ./... && go test ./...
+
   lint:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'skip-backend'))
     runs-on: ubuntu-22.04
