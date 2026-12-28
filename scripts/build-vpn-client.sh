@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Build the WireGuard client that Pilot runs for a server on a VPN.
 set -euo pipefail
 
 cd "$(dirname "$0")/../vpn-client"
