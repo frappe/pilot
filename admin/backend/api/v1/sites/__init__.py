@@ -17,6 +17,7 @@ from admin.backend.api.v1.sites import (  # noqa: E402
     storage,
     uploads,
     uptime,
+    vpn_access,
 )
 
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "storage",
     "uploads",
     "uptime",
+    "vpn_access",
 ]
