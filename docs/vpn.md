@@ -21,6 +21,7 @@ VPN devices reach TCP ports 22, 80 and 443 of this server. `ports` under `[vpn.w
 
 - Ports 80 and 443 go to nginx on `127.0.0.1:17080` and `127.0.0.1:17443`, with the address of the device. Without them, no site opens through this VPN.
 - Each other port goes to the same port on `127.0.0.1`. The program there sees `127.0.0.1` and not the device, also in the SSH log. Rules and tools that trust `127.0.0.1` then trust every VPN device.
+- One VPN device can have 256 open connections, and all devices together 1024. The client refuses more and logs it.
 - Pilot refuses the ports of its own Redis, web, realtime and Admin processes. It also refuses to move one of them to a port that the VPN opens.
 
 Your devices must find the site at the VPN address of this server. Add the names that the details page of the VPN lists to the DNS of your VPN. The page lists only names with a certificate on this host. The HTTPS of some sites ends at an edge proxy, such as for a Frappe Cloud domain. They have no certificate here, so a browser cannot open them through WireGuard. Use a fixed address for them.

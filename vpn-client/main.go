@@ -38,13 +38,13 @@ func run(ctx context.Context, config Config, statusPath string) error {
 	}
 	defer tunnel.close()
 
-	failed := make(chan error, len(config.Forwards))
+	failed, devices := make(chan error, len(config.Forwards)), newDevices()
 	for port, target := range config.Forwards {
 		listener, err := tunnel.listen(port)
 		if err != nil {
 			return fmt.Errorf("listen on port %d: %w", port, err)
 		}
-		go func() { failed <- forward(ctx, listener, target) }()
+		go func() { failed <- forward(ctx, listener, target, devices) }()
 	}
 	go tunnel.watch(ctx, statusPath)
 
