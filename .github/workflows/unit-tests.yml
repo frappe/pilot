@@ -35,6 +35,10 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[test,admin]"
 
+      - name: Install ripgrep
+        # install.sh puts it on every server; the editor searches and replaces with it.
+        run: sudo apt-get update -qq && sudo apt-get install -y ripgrep
+
       - name: Run unit tests with coverage
         # e2e (Playwright, browser-driven) runs in its own workflow and needs a
         # live bench + browser, so keep it out of the unit run alongside integration.

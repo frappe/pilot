@@ -45,6 +45,8 @@ const showRegenerate = ref(false)
 
 const deviceName = ref('')
 const otp = ref('')
+// Proves an enrolled device again before a change to two-factor itself.
+const currentCode = ref('')
 const enrollment = ref<TwoFactorEnrollment | null>(null)
 const codes = ref<string[]>([])
 const removing = ref<TwoFactorCredential | null>(null)
@@ -74,18 +76,23 @@ watch(showAdd, async (open) => {
 const openAdd = () => {
   deviceName.value = ''
   otp.value = ''
+  currentCode.value = ''
   enrollment.value = null
   error.value = ''
   showAdd.value = true
 }
 
+const canEnroll = computed(
+  () => Boolean(deviceName.value.trim()) && (!status.value.enabled || Boolean(currentCode.value)),
+)
+
 const startEnrollment = async () => {
   // Fired on blur and Enter, so guard against re-enrolling an already-named device.
-  if (enrollment.value || busy.value || !deviceName.value.trim()) return
+  if (enrollment.value || busy.value || !canEnroll.value) return
   error.value = ''
   busy.value = true
   try {
-    enrollment.value = await twoFactorApi.startEnrollment(deviceName.value)
+    enrollment.value = await twoFactorApi.startEnrollment(deviceName.value, currentCode.value)
   } catch (e) {
     error.value = errorMessage(e, 'Could not start enrollment.')
   } finally {
@@ -120,6 +127,7 @@ const confirmEnrollment = async () => {
 
 const promptRemove = (row: TwoFactorCredential) => {
   removing.value = row
+  currentCode.value = ''
   error.value = ''
   showRemove.value = true
 }
@@ -131,7 +139,7 @@ const confirmRemove = async () => {
   error.value = ''
   busy.value = true
   try {
-    status.value = await twoFactorApi.removeDevice(target.name)
+    status.value = await twoFactorApi.removeDevice(target.name, currentCode.value)
     showRemove.value = false
     toast.success('Device removed')
   } catch (e) {
@@ -141,11 +149,17 @@ const confirmRemove = async () => {
   }
 }
 
+const promptRegenerate = () => {
+  currentCode.value = ''
+  error.value = ''
+  showRegenerate.value = true
+}
+
 const regenerate = async () => {
   error.value = ''
   busy.value = true
   try {
-    const result = await twoFactorApi.regenerateRecoveryCodes()
+    const result = await twoFactorApi.regenerateRecoveryCodes(currentCode.value)
     codes.value = result.recovery_codes
     showRegenerate.value = false
     showCodes.value = true
@@ -261,7 +275,7 @@ onMounted(load)
         label="Recovery codes"
         :description="`${status.recovery_codes_remaining} unused. Use one when no device is available.`"
       >
-        <Button @click="showRegenerate = true">Regenerate</Button>
+        <Button @click="promptRegenerate">Regenerate</Button>
       </SettingsRow>
     </div>
   </div>
@@ -275,6 +289,17 @@ onMounted(load)
         required
         placeholder="My Phone"
         maxlength="40"
+        @keydown.enter="startEnrollment"
+      />
+
+      <TextInput
+        v-if="!enrollment && status.enabled"
+        v-model="currentCode"
+        label="Current code"
+        description="From one of your devices, or a recovery code."
+        required
+        placeholder="123456"
+        autocomplete="one-time-code"
         @keydown.enter="startEnrollment"
       />
 
@@ -321,7 +346,7 @@ onMounted(load)
           v-if="!enrollment"
           variant="solid"
           :loading="busy"
-          :disabled="!deviceName.trim()"
+          :disabled="!canEnroll"
           @click="startEnrollment"
           >Get QR code</Button
         >
@@ -376,12 +401,28 @@ onMounted(load)
           : 'Codes from this device stop working.' }}
     </p>
 
+    <TextInput
+      v-model="currentCode"
+      class="mt-4"
+      label="Current code"
+      description="From one of your devices, or a recovery code."
+      required
+      placeholder="123456"
+      autocomplete="one-time-code"
+    />
+
     <ErrorMessage v-if="error" :message="error" class="mt-2" />
 
     <template #actions>
       <div class="flex justify-end gap-2">
         <Button variant="ghost" @click="showRemove = false">Cancel</Button>
-        <Button variant="solid" theme="red" :loading="busy" @click="confirmRemove">
+        <Button
+          variant="solid"
+          theme="red"
+          :loading="busy"
+          :disabled="!currentCode"
+          @click="confirmRemove"
+        >
           {{ isLastDevice ? 'Remove and turn off' : 'Remove device' }}
         </Button>
       </div>
@@ -393,11 +434,23 @@ onMounted(load)
       Your current codes stop working and you get a new set to save.
     </p>
 
+    <TextInput
+      v-model="currentCode"
+      class="mt-4"
+      label="Current code"
+      description="From one of your devices, or a recovery code."
+      required
+      placeholder="123456"
+      autocomplete="one-time-code"
+    />
+
     <ErrorMessage v-if="error" :message="error" class="mt-2" />
     <template #actions>
       <div class="flex justify-end gap-2">
         <Button variant="ghost" @click="showRegenerate = false">Cancel</Button>
-        <Button variant="solid" :loading="busy" @click="regenerate">Regenerate</Button>
+        <Button variant="solid" :loading="busy" :disabled="!currentCode" @click="regenerate"
+          >Regenerate</Button
+        >
       </div>
     </template>
   </Dialog>

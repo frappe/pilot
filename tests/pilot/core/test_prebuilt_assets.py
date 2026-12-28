@@ -120,6 +120,16 @@ def test_a_wrong_manifest_is_refused(tmp_path: Path, release: Path, manifest: di
         PrebuiltAssets(app).install()
 
 
+@pytest.mark.parametrize("path", ["myapp/hooks.py", "myapp/www/x.py", ".git/hooks/post-checkout"])
+def test_a_path_that_no_build_writes_is_refused(tmp_path: Path, release: Path, path: str) -> None:
+    app = _app(tmp_path)
+    manifest = {"app": "myapp", "commit": app.installed_hash, "paths": ["myapp/public/dist", path]}
+    _publish(release, app, manifest=manifest, extra={path: "x"})
+
+    with pytest.raises(BenchError, match="not a build output"):
+        PrebuiltAssets(app).install()
+
+
 def test_a_refused_archive_leaves_the_current_build_in_place(tmp_path: Path, release: Path) -> None:
     app = _app(tmp_path)
     paths = ["myapp/public/dist", "myapp/public/missing"]

@@ -8,6 +8,7 @@ import pytest
 
 from pilot.config import WAF_MODES, BenchConfig, WafCondition, WafConfig, WafRule, parse_nginx_size
 from pilot.exceptions import ConfigError
+from pilot.managers.nginx.waf_render import ModSecurityRenderer
 
 
 def _config(waf: dict | None = None, client_max_body_size: str = "50m") -> BenchConfig:
@@ -90,6 +91,34 @@ def test_malicious_exempt_paths_rejected(path: str) -> None:
     with pytest.raises(ConfigError) as exc:
         _config({"exempt_paths": [path]})
     assert "exempt_paths" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "exclusion", ["Include /etc/x.conf", "SecRemoteRules k https://x", "SecRuleRemoveById 1\nx"]
+)
+def test_an_exclusion_that_loads_rules_is_rejected(exclusion: str) -> None:
+    with pytest.raises(ConfigError, match="exclusions"):
+        _config({"exclusions": [exclusion]})
+
+
+def test_a_rule_value_cannot_end_with_a_backslash() -> None:
+    def rule(name: str, value: str) -> dict:
+        condition = {"field": "uri_path", "operator": "matches", "value": value}
+        return {"custom_rules": [{"name": name, "conditions": [condition]}]}
+
+    assert _config(rule("dots", r"\.php$")).waf.custom_rules
+    for name, value in (("ok", "x\\"), ("x\\", "ok")):
+        with pytest.raises(ConfigError, match="trailing backslash"):
+            _config(rule(name, value))
+
+
+def test_an_exempt_path_does_not_cover_a_path_that_leaves_it() -> None:
+    rules = ModSecurityRenderer.render_overrides(WafConfig(exempt_paths=["/files/"]))
+
+    first, second = rules.splitlines()[-2:]
+    assert first == 'SecRule REQUEST_URI "@beginsWith /files/" "id:10000,phase:1,pass,nolog,chain"'
+    assert second.strip().startswith(r'SecRule REQUEST_FILENAME "!@rx (?:^|/)\.\.(?:/|$)"')
+    assert second.endswith('ctl:ruleEngine=Off"')
 
 
 def test_body_limit_below_client_max_rejected_when_enabled() -> None:

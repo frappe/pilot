@@ -132,6 +132,7 @@ class PrebuiltAssets:
                 raise BenchError(f"Prebuilt assets name a path outside the app: {str(path)!r}")
             if not (extracted / path).exists():
                 raise BenchError(f"Prebuilt assets list {str(path)!r} but do not contain it.")
+            self._require_build_output(extracted, path)
         self.asset_maps = self._asset_maps(manifest)
         self._validate_asset_files(extracted, paths)
         self.has_studio_apps = Path(self.app.module_name, "public", "app_builds") in paths
@@ -145,6 +146,19 @@ class PrebuiltAssets:
         )
         for path in paths:
             self._replace(extracted / path, self.app.path / path)
+
+    def _require_build_output(self, extracted: Path, path: Path) -> None:
+        """Refuse a path that no asset build writes. The commit owns every other file of the app."""
+        folder = path.parts[1] if len(path.parts) > 2 and path.parts[0] == self.app.module_name else ""
+        published = extracted / path
+        files = [published, *published.rglob("*")] if published.is_dir() else [published]
+        # Frappe runs a Python file in www/ as the page's controller.
+        is_page = folder == "www" and not any(file.suffix == ".py" for file in files)
+        if folder != "public" and not is_page and path.as_posix() not in build_output_paths(self.app):
+            raise BenchError(f"Prebuilt assets name a path that is not a build output: {str(path)!r}")
+        folders = [self.app.path / parent for parent in path.parents if parent != Path(".")]
+        if any(folder.is_symlink() for folder in folders):
+            raise BenchError(f"Prebuilt assets name a path behind a link: {str(path)!r}")
 
     @staticmethod
     def _read_manifest(path: Path) -> dict:

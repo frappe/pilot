@@ -56,6 +56,12 @@ class SiteBackups:
         """Held while a run moves in or retention deletes runs."""
         return self.site.path / "backup_runs"
 
+    def create_directory(self) -> None:
+        """Create the directory for its owner only. One linked to another disk keeps the mode it has there."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not self.directory.is_symlink():
+            self.directory.chmod(0o700)
+
     def take(self, with_files: bool = True) -> tuple[str, list[Path]]:
         """Run `frappe backup` in its own staging directory and return the run it made."""
         import tempfile
@@ -88,7 +94,7 @@ class SiteBackups:
 
     def ensure_disk_space(self, with_files: bool = True) -> None:
         """Refuse a local run the backups disk cannot hold, before Frappe writes anything."""
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self.create_directory()
         ensure_free_space(
             self.directory, self.get_estimated_size(with_files), f"the backup of {self.site.config.name}"
         )

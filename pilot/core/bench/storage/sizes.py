@@ -39,7 +39,7 @@ class FolderSizes:
 
     def get_entry(self, path: Path) -> StorageItem:
         """A file's length or a folder's size, by name."""
-        size = path.stat().st_size if path.is_file() else self.get_bytes(path)
+        size = path.stat().st_size if path.is_file() and not path.is_symlink() else self.get_bytes(path)
         return StorageItem(name=path.name, bytes=size)
 
     def get_node_modules_bytes(self, app_path: Path) -> int:

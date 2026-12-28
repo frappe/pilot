@@ -102,7 +102,7 @@ def test_release_install_clones_shallow(
 
     _repository(tmp_path / "app").clone()
 
-    assert git_calls[0][-3:-1] == ["--depth", "1"]
+    assert git_calls[0][-5:-3] == ["--depth", "1"]
 
 
 def test_dev_install_clones_the_full_history(
@@ -137,7 +137,7 @@ def test_update_leaves_an_inherited_shallow_repo_shallow(
 
     _repository(tmp_path / "app").update()
 
-    assert git_calls[0][-1] == "--depth=1"
+    assert "--depth=1" in git_calls[0]
 
 
 def test_update_of_a_full_repo_passes_no_depth(
@@ -212,7 +212,7 @@ def test_pinned_commit_fallback_fetch_passes_git_auth_env(
 
     fetch_calls = [(cmd, kwargs) for cmd, kwargs in calls if "fetch" in cmd]
     assert len(fetch_calls) == 2
-    assert fetch_calls[1][0][-3:] == ["fetch", "origin", "main"]
+    assert fetch_calls[1][0][-4:] == ["fetch", "--", "origin", "main"]
     assert fetch_calls[1][1]["env"] == {"GIT_CONFIG_COUNT": "1"}
 
 

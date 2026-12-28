@@ -4,7 +4,6 @@ import json
 import re
 import subprocess
 
-_SED_DELIM = "\x01"
 _TIMEOUT = 30
 
 
@@ -81,45 +80,56 @@ def _consume_match(raw: str, results: list[dict], by_file: dict[str, int]) -> bo
 
 
 def replace(workspace, query: str, replacement: str, regex: bool, case: bool, word: bool, files: list[str]) -> int:
-    """Replace across the given files with sed; returns the count of files changed."""
-    pattern = _sed_escape(query, literal=not regex, is_pattern=True)
+    """Replace across the given files with ripgrep; returns the count of files changed."""
+    args = ["rg", "--no-config", "--passthru", "--text", "--encoding=none", "--color=never"]
+    args += ["--no-filename", "--no-line-number", "--case-sensitive" if case else "--ignore-case"]
+    if not regex:
+        args.append("--fixed-strings")
     if word:
-        pattern = rf"\b{pattern}\b"
-    rep = _sed_escape(replacement, literal=not regex, is_pattern=False)
-    flags = "g" if case else "gI"
-    script = f"s{_SED_DELIM}{pattern}{_SED_DELIM}{rep}{_SED_DELIM}{flags}"
+        args.append("--word-regexp")
+    args += [f"--replace={_replacement_template(replacement, regex)}", f"--regexp={query}", "-"]
 
     changed = 0
     for name in files:
         target = workspace.safe(name)
         try:
-            src = target.read_text("utf-8")
+            source = target.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        try:
-            out = subprocess.run(
-                ["sed", "-E", script], input=src, text=True, capture_output=True, check=True
-            ).stdout
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if out != src:
-            target.write_text(out, "utf-8")
+        output = _run_replace(args, source)
+        if output != source:
+            target.write_bytes(output.encode("utf-8"))
             changed += 1
     return changed
 
 
-def _sed_escape(text: str, literal: bool, is_pattern: bool) -> str:
-    """The text escaped for sed."""
-    out = []
-    for ch in text:
-        if ch == _SED_DELIM:
-            out.append("\\" + ch)
-            continue
-        if literal:
-            if is_pattern:
-                out.append(re.escape(ch))
-                continue
-            if ch in ("\\", "&"):
-                out.append("\\")
-        out.append(ch)
-    return "".join(out)
+def _run_replace(args: list[str], source: str) -> str:
+    """The text with every match replaced, or SearchUnavailable if ripgrep could not do it."""
+    try:
+        proc = subprocess.run(args, input=source.encode("utf-8"), capture_output=True, timeout=_TIMEOUT)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise SearchUnavailable(f"Replace could not run: {error}") from error
+    # rg exits 1 when nothing matched.
+    if proc.returncode == 1:
+        return source
+    if proc.returncode:
+        raise SearchUnavailable(proc.stderr.decode(errors="replace").strip().split("\n")[-1] or "Replace failed.")
+    output = proc.stdout.decode("utf-8")
+    # rg ends its last line with a newline even when the source does not.
+    return output if source.endswith("\n") else output.removesuffix("\n")
+
+
+def _replacement_template(replacement: str, regex: bool) -> str:
+    """The replacement in ripgrep syntax. A regex replacement uses `&` for the match and `\\1` for a group."""
+    if not regex:
+        return replacement.replace("$", "$$")
+
+    def translate(token: re.Match) -> str:
+        text = token.group()
+        if text == "&":
+            return "${0}"
+        if text[0] == "\\" and text[1].isdigit():
+            return f"${{{text[1]}}}"
+        return {"$": "$$", "\\n": "\n", "\\t": "\t"}.get(text, text[-1].replace("$", "$$"))
+
+    return re.sub(r"\\[\s\S]|[&$]", translate, replacement)

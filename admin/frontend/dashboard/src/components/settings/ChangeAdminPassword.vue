@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Button, ErrorMessage, toast } from 'frappe-ui'
-import { computed, ref } from 'vue'
+import { Button, ErrorMessage, TextInput, toast } from 'frappe-ui'
+import { computed, onMounted, ref } from 'vue'
 import { settingsApi } from '@/api/settings'
+import { twoFactorApi } from '@/api/twoFactor'
 import PasswordInput from '@/components/common/PasswordInput.vue'
 import PasswordStrengthMeter from '@/components/common/PasswordStrengthMeter.vue'
 import { errorMessage } from '@/utils/error'
@@ -11,10 +12,22 @@ const emit = defineEmits(['passwordChanged'])
 
 const newPassword = ref('')
 const confirmPassword = ref('')
+const otp = ref('')
+const needsCode = ref(false)
 const saving = ref(false)
 const error = ref('')
 
-const canSubmit = computed(() => meetsPasswordRequirements(newPassword.value))
+const canSubmit = computed(
+  () => meetsPasswordRequirements(newPassword.value) && (!needsCode.value || Boolean(otp.value)),
+)
+
+const loadTwoFactor = async () => {
+  try {
+    needsCode.value = (await twoFactorApi.status()).enabled
+  } catch (e) {
+    error.value = errorMessage(e, 'Could not load two-factor settings.')
+  }
+}
 
 const validationError = () => {
   if (newPassword.value !== confirmPassword.value) return 'New passwords do not match.'
@@ -24,6 +37,7 @@ const validationError = () => {
 const reset = () => {
   newPassword.value = ''
   confirmPassword.value = ''
+  otp.value = ''
 }
 
 const save = async () => {
@@ -32,16 +46,20 @@ const save = async () => {
 
   saving.value = true
   try {
-    await settingsApi.changeAdminPassword({ new_password: newPassword.value })
+    await settingsApi.changeAdminPassword({ new_password: newPassword.value, otp: otp.value })
     reset()
     toast.success('Password changed')
     emit('passwordChanged')
   } catch (e) {
     error.value = errorMessage(e, 'Could not change the password.')
+    // Two-factor may have been turned on since this opened.
+    await loadTwoFactor()
   } finally {
     saving.value = false
   }
 }
+
+onMounted(loadTwoFactor)
 </script>
 
 <template>
@@ -79,6 +97,16 @@ const save = async () => {
         required
         placeholder="Repeat new password"
         autocomplete="new-password"
+      />
+
+      <TextInput
+        v-if="needsCode"
+        v-model="otp"
+        label="Two-factor code"
+        description="From one of your devices, or a recovery code."
+        required
+        placeholder="123456"
+        autocomplete="one-time-code"
       />
     </div>
 

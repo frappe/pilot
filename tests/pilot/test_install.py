@@ -534,13 +534,13 @@ visudo() { ! grep -q '\\*' "$2"; }
 sudo() { echo "sudo-rs 0.2.13"; }
 install() { cp "$3" "$TARGET"; }
 TARGET=$(mktemp)
-write_sudoers_file frappe-pilot-certbot "frappe ALL=(ALL) NOPASSWD: /usr/bin/test -f /a/*/b" "frappe ALL=(ALL) NOPASSWD: /usr/bin/test"
+write_sudoers_file frappe-pilot-certbot "frappe ALL=(root) NOPASSWD: /usr/bin/test -f /a/*/b" "frappe ALL=(root) NOPASSWD: /usr/bin/test"
 cat "$TARGET"
 """,
         tmp_path,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "frappe ALL=(ALL) NOPASSWD: /usr/bin/test"
+    assert result.stdout.strip() == "frappe ALL=(root) NOPASSWD: /usr/bin/test"
     assert "without argument limits" in result.stderr
 
 

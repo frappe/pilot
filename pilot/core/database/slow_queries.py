@@ -6,6 +6,8 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from pilot.internal.atomic_file import atomic_write_private_text
+
 
 def normalize(sql: str) -> str:
     """Strip comments and literals so queries differing only by values group together."""
@@ -116,7 +118,9 @@ class SlowQueryLog:
             return
         records = existing + new_records
         records.sort(key=lambda r: r["time"])
-        self.path.write_text(json.dumps({"watermark": watermark, "records": records[-MAX_RECORDS:]}))
+        atomic_write_private_text(
+            self.path, json.dumps({"watermark": watermark, "records": records[-MAX_RECORDS:]})
+        )
 
     def _read_all(self) -> dict:
         """The saved data, or an empty dict."""

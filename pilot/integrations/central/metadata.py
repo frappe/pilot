@@ -160,7 +160,7 @@ def apply_central_config(
         config_patch.apply(bench)
         # Read again: the patch can change the admin settings the site token config uses.
         configured = Bench(bench.path)
-        issue_missing_admin_tokens(configured)
+        replace_admin_tokens(configured)
         rotate_image_passwords(configured)
         for site in configured.sites():
             # Frappe signs links with `secret`, falling back to the encryption key.
@@ -180,16 +180,15 @@ def apply_central_config(
     return True
 
 
-def issue_missing_admin_tokens(bench: "Bench") -> None:
-    """Give the bench a JWT secret and each site a Pilot token when the image left none."""
+def replace_admin_tokens(bench: "Bench") -> None:
+    """Give the bench a new JWT secret and each site a new Pilot token, in place of any the image left.
+    The new secret ends every session signed with the old one."""
     from admin.backend.internal.session import Session
     from pilot.core.site.provisioning import SiteProvisioner
 
-    Session(bench).ensure_jwt_secret()
+    Session(bench).rotate_jwt_secret()
     for site in bench.sites():
-        config = json.loads((site.path / "site_config.json").read_text())
-        if "pilot_auth_token" not in config:
-            SiteProvisioner(bench, site.config.name, [], None).write_pilot_communication_config(site)
+        SiteProvisioner(bench, site.config.name, [], None).write_pilot_communication_config(site)
 
 
 def rotate_image_passwords(bench: "Bench") -> None:

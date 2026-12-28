@@ -17,6 +17,7 @@ from pilot.integrations.git.base import (
 from pilot.integrations.git.credentials import CREDENTIALS_FILENAME, GITHUB_APP_AUTH_TYPE, GitCredentialStore
 from pilot.integrations.git.github import GitHubProvider, parse_github_owner_repo
 from pilot.integrations.git.github_app import GitHubAppGrant, GitHubAppTokens
+from pilot.internal.validators import validate_app_name
 
 __all__ = [
     "CREDENTIALS_FILENAME",
@@ -96,6 +97,8 @@ def resolve_app_name_from_repo(bench_root: Path, repo_url: str, branch: str = ""
     name = project.get("name", "").strip()
     if not name:
         raise GitProviderError("pyproject.toml does not contain a [project] name field.")
+    if error := validate_app_name(name):
+        raise GitProviderError(f"pyproject.toml names the app {name!r}. {error}")
     description = (project.get("description") or "").strip()
 
     # A Frappe app must ship hooks.py under its importable module.

@@ -792,14 +792,14 @@ def test_setup_sudoers_grants_only_the_needed_nginx_verbs(tmp_path: Path) -> Non
     content, target = mock_stage.call_args.args[1:3]
     assert mock_stage.call_args.kwargs == {"validate": ["visudo", "-cf"]}
     assert target == sudoers_file
-    assert "runner ALL=(ALL) NOPASSWD:" in content
+    assert "runner ALL=(root) NOPASSWD:" in content
     assert "-t," in content
-    assert "-T," in content
+    assert "-T," not in content
     assert "start nginx," in content
     assert "stop nginx," in content
     assert "reload nginx," in content
     assert content.rstrip().endswith("enable nginx")
-    assert "ALL=(ALL) NOPASSWD: ALL" not in content
+    assert "NOPASSWD: ALL" not in content
 
     mock_run.assert_called_once()
     assert mock_run.call_args.args[0][-3:] == ["chmod", "440", str(sudoers_file)]
@@ -1668,7 +1668,7 @@ def test_the_locations_that_read_sites_follow_no_symlinks_below_the_bench(tmp_pa
     config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
     rule = f"disable_symlinks on from={renderer.bench.path};"
 
-    for opening in ("location /assets {", "location /files/ {", "location ~* ^/files/"):
+    for opening in ("location /assets/ {", "location /files/ {", "location ~* ^/files/"):
         bodies = _location_bodies(config, opening)
         assert bodies, opening
         assert all(rule in body for body in bodies), opening
@@ -1784,7 +1784,7 @@ def test_nginx_reloads_only_when_an_apps_assets_are_missing(tmp_path: Path, is_c
     _app_folder(manager._renderer)
     manager.include_path.parent.mkdir(parents=True)
     current = manager._renderer.render_asset_locations() if is_current else ""
-    manager.include_path.write_text(f"{current}    location /assets {{")
+    manager.include_path.write_text(f"{current}    location @previous_bundles {{")
 
     with patch.object(NginxManager, "reload_for_site_change") as reload:
         manager.reload_for_asset_change()

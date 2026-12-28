@@ -922,11 +922,12 @@ def test_settings_patch_ignores_admin_password(tmp_path: Path) -> None:
     )
 
 
-def _enroll_device(client, name: str = "phone") -> dict:
-    """Register and confirm a device through the API, returning the enrollment payload."""
+def _enroll_device(client, name: str = "phone", otp: str = "") -> dict:
+    """Register and confirm a device through the API, returning the enrollment payload. A second device
+    needs a code of the first one."""
     import pyotp
 
-    response = client.post("/api/v1/auth/two-factor/enrollment", json={"name": name})
+    response = client.post("/api/v1/auth/two-factor/enrollment", json={"name": name, "otp": otp})
     assert response.status_code == 200
     enrollment = response.get_json()
     # Confirm with the previous step so the current code stays unspent for the test body.
@@ -1007,12 +1008,12 @@ def test_adding_a_second_device_keeps_sessions(tmp_path: Path) -> None:
 
     client = _client(tmp_path)
     client.set_cookie("sid", _session_token(tmp_path))
-    _enroll_device(client, "phone")
+    codes = _enroll_device(client, "phone")["confirmation"]["recovery_codes"]
 
     bench = Bench(tmp_path / "benches" / "current")
     token, jti = Session(bench).issue_session_token()
     client.set_cookie("sid", token)
-    _enroll_device(client, "laptop")
+    _enroll_device(client, "laptop", otp=codes[0])
 
     assert jti not in RevokedTokens(bench)
 
@@ -1034,7 +1035,8 @@ def test_removing_a_device_turns_two_factor_off(tmp_path: Path) -> None:
     enrollment = _enroll_device(client)
     path = f"/api/v1/auth/two-factor/{enrollment['name']}"
 
-    response = client.delete(path)
+    assert client.delete(path).status_code == 422
+    response = client.delete(path, json={"otp": enrollment["confirmation"]["recovery_codes"][0]})
     assert response.status_code == 200
     body = response.get_json()
     assert body["enabled"] is False
@@ -1065,7 +1067,8 @@ def test_two_factor_changes_are_audited(tmp_path: Path) -> None:
     client = _client(tmp_path)
     client.set_cookie("sid", _session_token(tmp_path))
     enrollment = _enroll_device(client)
-    client.delete(f"/api/v1/auth/two-factor/{enrollment['name']}")
+    otp = enrollment["confirmation"]["recovery_codes"][0]
+    client.delete(f"/api/v1/auth/two-factor/{enrollment['name']}", json={"otp": otp})
 
     bench = Bench(tmp_path / "benches" / "current")
     events = [e["event"] for e in AuditLog(bench).entries(entry_type="session")]
@@ -1083,7 +1086,7 @@ def test_first_device_returns_recovery_codes_once(tmp_path: Path) -> None:
     assert len(body["recovery_codes"]) == 10
     assert body["recovery_codes_remaining"] == 10
     # A second device must not mint a new set.
-    second = _enroll_device(client, "laptop")["confirmation"]
+    second = _enroll_device(client, "laptop", otp=body["recovery_codes"][0])["confirmation"]
     assert "recovery_codes" not in second
 
 
@@ -1092,7 +1095,8 @@ def test_regenerating_replaces_the_recovery_codes(tmp_path: Path) -> None:
     client.set_cookie("sid", _session_token(tmp_path))
     original = _enroll_device(client)["confirmation"]["recovery_codes"]
 
-    accepted = client.post("/api/v1/auth/two-factor/recovery-codes")
+    assert client.post("/api/v1/auth/two-factor/recovery-codes").status_code == 422
+    accepted = client.post("/api/v1/auth/two-factor/recovery-codes", json={"otp": original[0]})
     assert accepted.status_code == 200
     assert set(accepted.get_json()["recovery_codes"]).isdisjoint(original)
 
