@@ -1,6 +1,6 @@
 module github.com/frappe/pilot/vpn-client
 
-go 1.24
+go 1.27.5
 
 require (
 	golang.org/x/crypto v0.37.0
