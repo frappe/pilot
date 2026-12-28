@@ -59,6 +59,8 @@ PUBLIC_SITE = {
         _rule("vpn", ("path", "is_or_under", "/api/method/pay")),
         _rule("vpn", ("path", "is", "/api/v2/method/refund")),
         _rule("vpn", ("path", "is", "/api/method/login.as")),
+        _rule("vpn", ("path", "is", "/api/method/report.html")),
+        _rule("vpn", ("path", "is", "/api/method/index")),
     ],
 }
 
@@ -323,6 +325,9 @@ def test_certificate_path_is_open(edge: Edge, host: str) -> None:
         ("/api/method/login.as/x", 403),
         ("/api/v1/method/login.as/x.html", 403),
         ("/api/method/login.assist", 200),
+        ("/api/method/report.html/x", 403),
+        ("/api/method/index", 403),
+        ("/api/method/report", 200),
         ("/api/method/payment", 200),
     ],
 )

@@ -25,7 +25,7 @@ def matches(condition, method, path, is_closing=False):
         return re.search(value, path, re.ASCII) is not None
     if is_closing:
         if not has_api_version(value):
-            path = re.sub(r"^/api/v[0-9]+/", "/api/", path, flags=re.IGNORECASE)
+            path = re.sub(r"^/api/v[0-9]+(?=/|$)", "/api", path, flags=re.IGNORECASE)
         path, value = page_of(path), page_of(value)
         operator = "is_or_under" if is_api_method(value) else operator
     path, value = path.rstrip("/"), value.rstrip("/")
@@ -33,9 +33,12 @@ def matches(condition, method, path, is_closing=False):
 
 
 def page_of(path):
-    """The page that Frappe opens for a path: /desk for /desk.html, /desk.md, /desk/index and /Desk."""
+    """The page that Frappe opens for a path: /desk for /desk.html, /desk.md, /desk/index and /Desk.
+    An API method is not a page, so its name stays complete."""
     # The lower() of bytes changes only A to Z, as nginx does.
     path = path.encode().lower().decode()
+    if is_api_method(path):
+        return path.rstrip("/")
     # Read from the end, so a long path costs one pass.
     ending = re.match(r"(?:/|lmth\.|dm\.|xedni/)*", path[::-1]).end()
     return path[: len(path) - ending]
@@ -48,7 +51,7 @@ def has_api_version(path):
 
 def is_api_method(path):
     """Whether a path names an API method. Frappe runs the method x for every path under /api/method/x."""
-    return re.match(r"/api/(?:v[0-9]+/)?method/", path, re.IGNORECASE) is not None
+    return re.match(r"/api/(?:v[0-9]+/)?method(?:/|$)", path, re.IGNORECASE) is not None
 
 
 def check_command(request):

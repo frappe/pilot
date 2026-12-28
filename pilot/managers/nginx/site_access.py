@@ -75,9 +75,11 @@ class SiteAccessMap:
         page = request_guard.page_of(condition.value)
         path = re.escape(page)
         if not request_guard.has_api_version(condition.value):
-            path = re.sub(r"^/api/", "/api/(?:v[0-9]+/)?", path)
+            path = re.sub(r"^/api(?=/|$)", "/api(?:/v[0-9]+)?", path)
+        if request_guard.is_api_method(page):
+            return rf"(?i:{path}(?:/|\z))"
         end = r"(?:/|\.html|\.md|/index)*\z"
-        if condition.operator == "is_or_under" or request_guard.is_api_method(page):
+        if condition.operator == "is_or_under":
             end = f"(?:/|{end})"
         return f"(?i:{path}{end})"
 
