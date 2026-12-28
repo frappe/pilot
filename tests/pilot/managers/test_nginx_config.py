@@ -1668,7 +1668,7 @@ def test_the_locations_that_read_sites_follow_no_symlinks_below_the_bench(tmp_pa
     config = renderer.generate_bench_config([(_BASE_SITE, [])], admin_ssl=False)
     rule = f"disable_symlinks on from={renderer.bench.path};"
 
-    for opening in ("location /assets {", "location /files/ {", "location ~* ^/files/"):
+    for opening in ("location /assets/ {", "location /files/ {", "location ~* ^/files/"):
         bodies = _location_bodies(config, opening)
         assert bodies, opening
         assert all(rule in body for body in bodies), opening
@@ -1784,7 +1784,7 @@ def test_nginx_reloads_only_when_an_apps_assets_are_missing(tmp_path: Path, is_c
     _app_folder(manager._renderer)
     manager.include_path.parent.mkdir(parents=True)
     current = manager._renderer.render_asset_locations() if is_current else ""
-    manager.include_path.write_text(f"{current}    location /assets {{")
+    manager.include_path.write_text(f"{current}    location @previous_bundles {{")
 
     with patch.object(NginxManager, "reload_for_site_change") as reload:
         manager.reload_for_asset_change()

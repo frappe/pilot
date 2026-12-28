@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 _TEMPLATES = Path(__file__).parent / "templates"
-ADMIN_CLIENT_MAX_BODY_SIZE = "1024m"
+UPLOAD_MAX_BODY_SIZE = "1024m"
 # Seconds nginx waits for an upstream to answer; site requests wait longer when gunicorn does.
 PROXY_READ_TIMEOUT = 120
 _ERROR_PAGE_TEMPLATE = Template.from_path(_TEMPLATES / "error_page.html.template")
@@ -440,9 +440,9 @@ class NginxConfigRenderer:
             "http_port": nginx.http_port,
             "https_port": nginx.https_port,
             "client_max_body_size": nginx.client_max_body_size,
-            # Backup uploads come in chunks of up to 256 MB, so the admin takes at least 1 GB.
-            "admin_client_max_body_size": max(
-                nginx.client_max_body_size, ADMIN_CLIENT_MAX_BODY_SIZE, key=parse_nginx_size
+            # Backup uploads come in chunks of up to 256 MB, so their locations take at least 1 GB.
+            "upload_max_body_size": max(
+                nginx.client_max_body_size, UPLOAD_MAX_BODY_SIZE, key=parse_nginx_size
             ),
             "realtime_socket": (socket := self.bench.realtime_socket_path),
             "realtime_port": self.bench.realtime_port,
@@ -475,14 +475,19 @@ class NginxConfigRenderer:
             "waf_rules_file": self.bench.config_path / "modsecurity" / "main.conf",
             "cors_paths": self.cors_paths,
             "admin_static": _admin_static_dir(),
-            "site_embed": self.embed_template.render(
-                admin_static=_admin_static_dir(),
-                admin_port=config.admin.internal_port,
-                is_vpn_only=config.admin.is_vpn_only,
-            ),
+            "render_site_embed": self.render_site_embed,
             "vhosts": vhosts,
             "aliases": aliases or [],
         }
+
+    def render_site_embed(self, public_scheme: str) -> str:
+        """The locations that serve the admin pages a site embeds, for clients on this scheme."""
+        return self.embed_template.render(
+            admin_static=_admin_static_dir(),
+            admin_port=self.bench.config.admin.internal_port,
+            is_vpn_only=self.bench.config.admin.is_vpn_only,
+            public_scheme=public_scheme,
+        )
 
 
 class NginxManager:
@@ -608,7 +613,7 @@ class NginxManager:
         if not self.bench.config.production.enabled or not self.is_installed():
             return
         current = self.include_path.read_text() if self.include_path.is_file() else ""
-        if "location /assets {" not in current:
+        if not self._has_site_blocks(current):
             return
         receipt = self.include_path.with_name(".previous-bundles-priority-loaded")
         if (
@@ -625,11 +630,16 @@ class NginxManager:
         or when the sandbox was turned on or off since nginx last got it. Asset locations are only in site
         blocks, so a config without them has nothing to update."""
         current = self.include_path.read_text() if self.include_path.is_file() else ""
-        if "location /assets {" not in current:
+        if not self._has_site_blocks(current):
             return
         is_stale = self._renderer.render_asset_locations() not in current
         if is_stale or ("disable_symlinks" in current) != self._renderer.is_refusing_symlinks:
             self.reload_for_site_change()
+
+    @staticmethod
+    def _has_site_blocks(config: str) -> bool:
+        """Whether the written config serves any site's assets, in the current or the earlier form."""
+        return "location @previous_bundles" in config or "location /assets {" in config
 
     def _write_error_pages(self, nginx_dir: Path) -> None:
         """Write the error pages."""
