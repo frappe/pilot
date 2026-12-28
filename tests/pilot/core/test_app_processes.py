@@ -122,6 +122,20 @@ def test_malformed_declaration_is_rejected(tmp_path: Path, pyproject: str) -> No
         _app(tmp_path, pyproject).processes.get_definitions()
 
 
+def test_a_socket_does_not_take_the_place_of_a_file_or_leave_through_a_link(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for socket in ("bench.toml", "linked/app.sock"):
+        app = _app(
+            tmp_path / socket.replace("/", "-"), _SECTION + f'command = ["/bin/true"]\nsocket = "{socket}"\n'
+        )
+        (app.bench.path / "bench.toml").touch()
+        (app.bench.path / "linked").symlink_to(outside)
+
+        with pytest.raises(AppProcessError, match="is a file or leaves the bench folder"):
+            app.processes.get_definitions()
+
+
 def test_a_process_declares_sandbox_paths(tmp_path: Path) -> None:
     app = _app(
         tmp_path,

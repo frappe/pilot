@@ -119,7 +119,13 @@ class AppProcesses:
         relative = PurePosixPath(value)
         if not value or relative.is_absolute() or ".." in relative.parts:
             raise self._error(f"process '{name}' socket must be a path inside the bench, such as run/app.sock.")
-        return str(self.app.bench.path / relative)
+        bench_path = self.app.bench.path
+        path = bench_path / relative
+        # systemd replaces what is at the path, outside the sandbox.
+        is_taken = path.is_symlink() or (path.exists() and not path.is_socket())
+        if is_taken or not path.parent.resolve().is_relative_to(bench_path.resolve()):
+            raise self._error(f"process '{name}' socket '{value}' is a file or leaves the bench folder.")
+        return str(path)
 
     def get_sandbox_paths(self) -> SandboxPaths:
         """Paths the app's `[tool.pilot.sandbox]` keeps for every workload unit."""
