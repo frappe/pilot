@@ -151,7 +151,7 @@ class GitHubProvider(GitProvider):
     def fetch_raw_file(self, repo_url: str, path: str, ref: str = "HEAD") -> str:
         """The text of a file in the repository."""
         owner, repo = parse_github_owner_repo(repo_url)
-        url = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
+        url = f"https://raw.githubusercontent.com/{owner}/{repo}/{urllib.parse.quote(f'{ref}/{path}')}"
         headers = {"User-Agent": "pilot"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
