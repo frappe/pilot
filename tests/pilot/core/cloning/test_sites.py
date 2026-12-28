@@ -5,9 +5,17 @@ from contextlib import nullcontext
 
 import pytest
 
+from pilot.core.bench.request_guard import BenchRequestGuard
 from pilot.core.site.clone import SiteClone
 from pilot.core.site.clone_database import SiteDatabaseClone
 from pilot.exceptions import BenchError
+
+SHOP_IS_PUBLIC = {
+    "name": "Shop",
+    "access": "everyone",
+    "enabled": True,
+    "conditions": [{"field": "path", "operator": "is_or_under", "value": "/shop"}],
+}
 
 
 @pytest.mark.parametrize("bench_engine", ["mariadb", "postgres"])
@@ -135,6 +143,32 @@ def test_site_clones_are_fresh_and_files_and_credentials_are_independent(source,
     assert (second.path / "public/files/marker.txt").read_text() == "new source data"
     (first.path / "private/files/marker.txt").write_text("changed destination")
     assert (original.path / "private/files/marker.txt").read_text() == "source files"
+
+
+@pytest.mark.parametrize(
+    ("access", "is_loaded"),
+    [
+        ({"default": "vpn", "rules": [SHOP_IS_PUBLIC]}, True),
+        ({"default": "vpn", "rules": []}, False),
+        (None, False),
+    ],
+)
+def test_web_process_checks_cmd_before_a_clone_with_public_paths_exists(
+    source, monkeypatch, access, is_loaded
+):
+    config_file = source.sites_path / "clone.localhost" / "site_config.json"
+    existed = []
+    source.config.production.enabled = True
+    if access:
+        source.site("source.localhost").config_file.set_values({"vpn_access": access})
+    monkeypatch.setattr(BenchRequestGuard, "ensure_loaded", lambda self: existed.append(config_file.exists()))
+    monkeypatch.setattr(SiteDatabaseClone, "run", lambda self: None)
+    monkeypatch.setattr(SiteClone, "finish", lambda self, site, on_progress: None)
+    monkeypatch.setattr("pilot.core.site.clone_runtime.CloneRuntime", lambda *args, **kwargs: nullcontext())
+
+    source.site("source.localhost").clone("clone.localhost", on_progress=lambda message: None)
+
+    assert existed == ([False] if is_loaded else [])
 
 
 @pytest.mark.parametrize("stage", ["database", "finish", "domain_cleanup"])

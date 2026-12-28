@@ -35,8 +35,7 @@ class SiteVpnAccess:
         bench = self.site.bench
         if access.is_restricted:
             self.check_vpn(bench)
-        if access.is_restricted and access.has_public_paths:
-            bench.request_guard.ensure_loaded()
+        self.load_request_guard(access)
         previous = self._store({SITE_ACCESS_KEY: access.to_dict()} if access != SiteAccess() else {})
         if not bench.config.production.enabled:
             return
@@ -49,6 +48,12 @@ class SiteVpnAccess:
                     f"nginx did not accept these rules, so the old ones stay. {error}"
                 ) from error
             raise
+
+    def load_request_guard(self, access: SiteAccess) -> None:
+        """Make the web process check `cmd`, when these rules leave a path that a visitor can open."""
+        bench = self.site.bench
+        if bench.config.production.enabled and access.is_restricted and access.has_public_paths:
+            bench.request_guard.ensure_loaded()
 
     @staticmethod
     def check_vpn(bench) -> None:
