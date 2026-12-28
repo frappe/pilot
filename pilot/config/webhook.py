@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 
+from pilot.internal.validators import validate_external_url
+
 WEBHOOK_EVENTS = {
     "task_failed": "Task failed",
     "site_created": "Site created",
@@ -43,8 +45,12 @@ class WebhookEndpoint:
 
     def validate(self) -> None:
         """Raise when the endpoint is invalid."""
-        if not self.url.startswith(("http://", "https://")):
-            raise ValueError(f"Webhook URL must start with http:// or https://: {self.url!r}.")
+        if (
+            error := validate_external_url(self.url, "Webhook URL")
+            if self.url
+            else "Webhook URL is required."
+        ):
+            raise ValueError(f"{error} Got {self.url!r}.")
         unknown = set(self.events) - WEBHOOK_EVENTS.keys()
         if unknown:
             raise ValueError(f"Unknown webhook events for {self.url}: {', '.join(sorted(unknown))}.")

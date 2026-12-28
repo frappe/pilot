@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import IO
 
 from pilot.exceptions import FrappeCloudError
+from pilot.internal.external_http import open_external_url
 
 # Cloudflare's Browser Integrity Check blocks urllib's default User-Agent with HTTP 403.
 _HEADERS = {"User-Agent": "pilot"}
@@ -64,7 +65,7 @@ class FrappeCloud:
         if self.token:
             request.add_header("X-Press-Migration-Token", self.token)
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with open_external_url(request, timeout=30) as response:
                 return json.loads(response.read() or b"{}").get("message")
         except urllib.error.HTTPError as error:
             raise FrappeCloudError(get_error_message(error)) from error
@@ -79,7 +80,7 @@ def open_download_link(url: str) -> IO[bytes]:
         raise FrappeCloudError("Frappe Cloud sent a download link that is not HTTP.")
     try:
         request = urllib.request.Request(url, headers=_HEADERS)
-        return urllib.request.urlopen(request, timeout=300)
+        return open_external_url(request, timeout=300)
     except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
         raise FrappeCloudError(f"Could not download the backup: {error}") from error
 

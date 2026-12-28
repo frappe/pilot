@@ -6,6 +6,7 @@ import urllib.request
 from typing import ClassVar
 
 from pilot.integrations.llm.self_hosted import SelfHostedIntegration
+from pilot.internal.external_http import open_external_url
 
 
 def _failure_reason(exc: Exception) -> str:
@@ -44,7 +45,7 @@ class FrappeLLMIntegration(SelfHostedIntegration):
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with open_external_url(request, timeout=10) as response:
                 payload = json.loads(response.read())
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
