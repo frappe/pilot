@@ -86,6 +86,12 @@ export const SECURITY_SECTIONS: SettingsSection[] = [
     description: 'Restrict server access with IP allow and block rules.',
   },
   {
+    id: 'vpn',
+    label: 'VPN',
+    icon: 'lucide-network',
+    description: 'Connect a VPN, then open sites or Pilot only on it.',
+  },
+  {
     id: 'cloudflare',
     label: 'Cloudflare',
     icon: 'lucide-cloud',

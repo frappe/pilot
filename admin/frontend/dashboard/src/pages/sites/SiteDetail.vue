@@ -21,12 +21,14 @@ import SiteBackups from '@/components/sites/Backups.vue'
 import SiteConfig from '@/components/sites/Config.vue'
 import SiteOverview from '@/components/sites/Overview.vue'
 import SiteSettings from '@/components/sites/Settings.vue'
+import SiteVpn from '@/components/sites/Vpn.vue'
 import { useAppRegistry } from '@/composables/apps/useAppRegistry'
 import { useAppUpdates } from '@/composables/apps/useAppUpdates'
 import { useSession } from '@/composables/auth/useSession'
 import { useBreadcrumbs } from '@/composables/common/useBreadcrumbs'
 import { useIsMobile } from '@/composables/common/useIsMobile'
 import { useSite } from '@/composables/sites/useSite'
+import { useVpn } from '@/composables/vpn/useVpn'
 import Activities from '@/pages/Activities.vue'
 import { errorMessage } from '@/utils/error'
 import { toSentenceCase } from '@/utils/format'
@@ -59,19 +61,27 @@ const STATUS_LABELS: Record<string, string> = {
 const statusLabel = computed(() => STATUS_LABELS[status.value] ?? status.value)
 const statusBadgeTheme = computed(() => STATUS_THEMES[status.value] ?? 'gray')
 
-const tabs = [
+const { vpn, isVpnEnabled, loadVpn } = useVpn()
+
+const ALL_TABS = [
   { value: 'overview', label: 'Overview', icon: 'lucide-layout-dashboard' },
   { value: 'analytics', label: 'Analytics', icon: 'lucide-chart-line' },
   { value: 'apps', label: 'Apps', icon: 'lucide-package' },
   { value: 'backups', label: 'Backups', icon: 'lucide-archive' },
   { value: 'config', label: 'Config', icon: 'lucide-braces' },
   { value: 'activity', label: 'Activity', icon: 'lucide-history' },
+  { value: 'vpn', label: 'VPN', icon: 'lucide-network' },
   { value: 'settings', label: 'Settings', icon: 'lucide-settings' },
 ]
 
-const VALID_TABS = tabs.map((t) => t.value)
+const VALID_TABS = ALL_TABS.map((t) => t.value)
 const tabParam = Array.isArray(route.params.tab) ? route.params.tab[0] : route.params.tab
 const activeTab = ref(VALID_TABS.includes(tabParam) ? tabParam : 'overview')
+
+// A direct link opens the VPN tab before the state of the VPN is known. The tab list would leave a tab
+// that it does not have.
+const hasVpnTab = computed(() => isVpnEnabled.value || (!vpn.value && activeTab.value === 'vpn'))
+const tabs = computed(() => ALL_TABS.filter((tab) => tab.value !== 'vpn' || hasVpnTab.value))
 
 watch(activeTab, (tab) => {
   router.replace({ name: 'SiteDetail', params: { name: siteName, tab } })
@@ -85,7 +95,7 @@ watch(
   },
 )
 
-const tabLabel = computed(() => tabs.find((t) => t.value === activeTab.value)?.label ?? '')
+const tabLabel = computed(() => ALL_TABS.find((t) => t.value === activeTab.value)?.label ?? '')
 watchEffect(() => {
   if (site.value) document.title = `${site.value.name} | ${tabLabel.value}`
 })
@@ -241,8 +251,10 @@ onUnmounted(() => {
   if (poll) clearInterval(poll)
 })
 
-onMounted(() => {
+onMounted(async () => {
   load()
+  await loadVpn().catch(() => {})
+  if (activeTab.value === 'vpn' && !isVpnEnabled.value) activeTab.value = 'overview'
 })
 </script>
 
@@ -275,6 +287,7 @@ onMounted(() => {
       <SiteBackups v-else-if="activeTab === 'backups'" :site-name="siteName" />
       <SiteConfig v-else-if="activeTab === 'config'" :site-name="siteName" />
       <Activities v-else-if="activeTab === 'activity'" :site-name="siteName" />
+      <SiteVpn v-else-if="activeTab === 'vpn' && isVpnEnabled" :site-name="siteName" />
       <SiteSettings v-else-if="activeTab === 'settings'" :site-name="siteName" />
     </div>
   </template>
