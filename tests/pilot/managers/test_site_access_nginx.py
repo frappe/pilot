@@ -20,6 +20,7 @@ from urllib.parse import unquote
 import pytest
 
 from pilot.config import BenchConfig
+from pilot.config.central import HostnameAlias
 from pilot.config.site_access import SiteAccess
 from pilot.config.vpn import VpnConfig, VpnNetwork, WireGuardTunnel
 from pilot.core.bench import Bench
@@ -57,6 +58,7 @@ PUBLIC_SITE = {
         _rule("vpn", ("path", "is", "/Überblick")),
         _rule("vpn", ("path", "is_or_under", "/api/method/pay")),
         _rule("vpn", ("path", "is", "/api/v2/method/refund")),
+        _rule("vpn", ("path", "is", "/api/method/login.as")),
     ],
 }
 
@@ -65,10 +67,13 @@ class EchoHandler(BaseHTTPRequestHandler):
     """Answers with what reached the application."""
 
     def _answer(self) -> None:
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        body = json.dumps(
-            {"path": self.path, "access": self.headers.get("X-Pilot-Access"), "ip": self.headers["X-Real-IP"]}
-        )
+        sent = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        received = {
+            "path": self.path,
+            "access": self.headers.get("X-Pilot-Access"),
+            "ip": self.headers["X-Real-IP"],
+        }
+        body = json.dumps(received | ({"sent": sent} if sent else {}))
         self.send_response(200)
         self.end_headers()
         if self.command != "HEAD":
@@ -106,10 +111,11 @@ class Edge:
         ip: str = VISITOR,
         host: str = "private.test",
         source: str = "127.0.0.1",
+        body: str | None = None,
         **headers,
     ):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5, source_address=(source, 0))
-        connection.request(method, path, headers={"Host": host, "X-Forwarded-For": ip, **headers})
+        connection.request(method, path, body=body, headers={"Host": host, "X-Forwarded-For": ip, **headers})
         return self._read(connection)
 
     def through_tunnel(self, path: str, host: str = "private.test"):
@@ -164,6 +170,8 @@ def _bench(root: Path, backend_port: int, port: int, https_port: int) -> Bench:
         networks=[VpnNetwork("Office", f"{VPN_DEVICE}/32")],
         wireguard=WireGuardTunnel("Home", "10.8.0.12", key, key, "vpn.test:51820", ["10.8.0.0/24"]),
     )
+    config.central.enabled = True
+    config.central.hostname_aliases = [HostnameAlias("site", "site-*.zone.test", "private.test", True)]
     config.letsencrypt.webroot_path = root / "acme"
     challenge = root / "acme" / ".well-known" / "acme-challenge"
     challenge.mkdir(parents=True)
@@ -310,6 +318,11 @@ def test_certificate_path_is_open(edge: Edge, host: str) -> None:
         ("/api/v1/method/pay", 403),
         ("/api/v2/method/pay/x", 403),
         ("/api/v2/method/refund", 403),
+        # Frappe runs the method and ignores what follows it.
+        ("/api/v2/method/refund/x", 403),
+        ("/api/method/login.as/x", 403),
+        ("/api/v1/method/login.as/x.html", 403),
+        ("/api/method/login.assist", 200),
         ("/api/method/payment", 200),
     ],
 )
@@ -356,3 +369,13 @@ def test_pilot_behind_the_vpn(edge: Edge, path: str, headers: dict, status: int)
 def test_pilot_behind_the_vpn_closes_its_sign_in_on_sites(edge: Edge) -> None:
     assert edge.request("/_pilot/login", host="open.test").status == 403
     assert edge.request("/_pilot/login", host="open.test", ip=VPN_DEVICE).status == 200
+
+
+def test_readiness_check_of_an_alias_carries_no_command(edge: Edge) -> None:
+    path = "/api/method/ping?cmd=frappe.client.get_list"
+    answer = edge.request(path, method="POST", host="site-a1.zone.test", body="cmd=frappe.client.get_list")
+
+    assert answer.status == 200
+    received = json.loads(answer.body)
+    assert received["path"] == "/api/method/ping"
+    assert "sent" not in received

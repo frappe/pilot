@@ -51,8 +51,12 @@ server {
     }
     {% elif alias.redirect %}
     {% if alias.site %}
-    {# Central probes the alias for readiness without following redirects. #}
+    {# Central probes the alias for readiness without following redirects. The query and the body could name
+       another method in cmd, so they stay here. #}
     location = /api/method/ping {
+        set $args "";
+        proxy_pass_request_body off;
+        proxy_set_header   Content-Length     "";
         proxy_pass         {{ alias.proxy_pass }};
         proxy_set_header   Host               $host;
         proxy_set_header   X-Frappe-Site-Name {{ alias.site }};

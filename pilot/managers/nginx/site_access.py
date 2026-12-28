@@ -72,11 +72,14 @@ class SiteAccessMap:
     @staticmethod
     def _closed_page(condition: AccessCondition) -> str:
         """Every path of a closed page, as in `request_guard.page_of`."""
-        path = re.escape(request_guard.page_of(condition.value))
+        page = request_guard.page_of(condition.value)
+        path = re.escape(page)
         if not request_guard.has_api_version(condition.value):
             path = re.sub(r"^/api/", "/api/(?:v[0-9]+/)?", path)
         end = r"(?:/|\.html|\.md|/index)*\z"
-        return f"(?i:{path}{end if condition.operator == 'is' else f'(?:/|{end})'})"
+        if condition.operator == "is_or_under" or request_guard.is_api_method(page):
+            end = f"(?:/|{end})"
+        return f"(?i:{path}{end})"
 
     def _pattern_variable(self, index: int) -> str:
         """The variable with the result of a regular expression."""

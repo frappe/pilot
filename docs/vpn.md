@@ -30,7 +30,7 @@ A rule has 1 to 10 conditions, and all of them must match:
 | Path | is, is or is under, matches regex | A slash at the end does not count, except in a regex. |
 | HTTP method | is, is not | `HEAD` counts as `GET`. |
 
-A rule for **Only the VPN** also closes the other paths of the same page: `/desk.html`, `/desk.md`, `/desk/index` and `/Desk` for `/desk`, and `/api/v1/method/x` for `/api/method/x`. A rule for **Everyone** opens only the exact path.
+A rule for **Only the VPN** also closes the other paths of the same page: `/desk.html`, `/desk.md`, `/desk/index` and `/Desk` for `/desk`, and `/api/v1/method/x` and `/api/method/x/y` for `/api/method/x`. A rule for **Everyone** opens only the exact path.
 
 `/.well-known/acme-challenge/` is always open to everyone, so certificates renew. **Test** shows who can open a request before you save the rules.
 
