@@ -162,7 +162,12 @@ def edge(tmp_path_factory):
 def _bench(root: Path, backend_port: int, port: int, https_port: int) -> Bench:
     config = BenchConfig._from_dict(
         {
-            "bench": {"name": "test-bench", "python": "3.14", "http_port": backend_port},
+            "bench": {
+                "name": "test-bench",
+                "python": "3.14",
+                "http_port": backend_port,
+                "socketio_port": backend_port,
+            },
             "apps": [{"name": "frappe", "repo": "https://github.com/frappe/frappe", "branch": "version-16"}],
             "admin": {"domain": "pilot.test", "port": backend_port - 1, "is_vpn_only": True},
         }
@@ -345,6 +350,15 @@ def test_application_learns_who_is_on_the_vpn(edge: Edge) -> None:
     assert seen(**{"X-Pilot-Access": "vpn"}) == {"path": "/shop", "access": "public", "ip": VISITOR}
     assert seen(ip=VPN_DEVICE)["access"] == "vpn"
     assert seen(host="open.test", **{"X-Pilot-Access": "vpn"})["access"] == "public"
+
+
+@pytest.mark.parametrize("host", ["public.test", "open-a1.zone.test"])
+def test_realtime_learns_who_is_on_the_vpn(edge: Edge, host: str) -> None:
+    # Lite mode serves realtime and every page from one process.
+    forged = {"X-Pilot-Access": "vpn", "X-Real-IP": VPN_DEVICE}
+    seen = json.loads(edge.request("/socket.io-page?cmd=pay", host=host, **forged).body)
+
+    assert (seen["access"], seen["ip"]) == ("public", VISITOR)
 
 
 def test_tunnel_opens_every_site_with_the_device_address(edge: Edge) -> None:
