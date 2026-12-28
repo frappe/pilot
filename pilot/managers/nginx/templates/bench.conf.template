@@ -20,6 +20,7 @@ geo $realip_remote_addr {{ proxy_gate_variable }} {
 }
 {% endif %}
 
+{{ access_maps }}
 {% for alias in aliases %}
 server {
     listen {{ http_port }};
@@ -27,6 +28,10 @@ server {
     server_name {{ alias.server_name }};
 
 {{ startup_recovery }}
+{{ vpn_required }}
+    set $pilot_access {{ alias.access }};
+    if ($pilot_access = refused) { return 460; }
+
     location /.well-known/acme-challenge/ {
         allow all;
         root {{ acme_root }};
@@ -51,6 +56,7 @@ server {
         proxy_pass         {{ alias.proxy_pass }};
         proxy_set_header   Host               $host;
         proxy_set_header   X-Frappe-Site-Name {{ alias.site }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
     }
 
     {% endif %}
@@ -111,6 +117,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    $proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto  $pilot_scheme;
+        proxy_set_header   X-Pilot-Access     $pilot_access;
         proxy_set_header   X-Frappe-Site-Name {{ alias.site }};
     }
 
@@ -133,6 +140,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    $proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto  $pilot_scheme;
+        proxy_set_header   X-Pilot-Access     $pilot_access;
         {% if alias.site %}
         proxy_set_header   X-Frappe-Site-Name {{ alias.site }};
         {% endif %}
@@ -146,19 +154,27 @@ server {
 {% if vhost.ssl %}
 {# HTTP vhost: redirect everything to HTTPS, minus the ACME challenge path #}
 server {
+    {% if vhost.is_tunnel %}
+    listen {{ tunnel.http }} proxy_protocol;
+    {% else %}
     listen {{ http_port }};
     listen [::]:{{ http_port }};
+    {% endif %}
     server_name {{ vhost.server_name }};
 
     {# trust known reverse proxies: adopt their client IP, reject direct hits #}
-    {% if vhost.trusted_proxy %}
+    {% if vhost.is_tunnel %}
+    set_real_ip_from   127.0.0.1;
+    real_ip_header     proxy_protocol;
+
+    {% elif vhost.trusted_proxy %}
     {% for ip in proxy_servers %}
     set_real_ip_from   {{ ip }};
     {% endfor %}
     real_ip_header     X-Forwarded-For;
     real_ip_recursive  on;
     set $bench_from_proxy {{ proxy_gate_variable }};
-    if ($request_uri ~ "^/\.well-known/acme-challenge/") { set $bench_from_proxy 1; }
+    if ($uri ~ "^/\.well-known/acme-challenge/") { set $bench_from_proxy 1; }
     if ($bench_from_proxy = 0) { return 403; }
     set $pilot_scheme $http_x_forwarded_proto;
     if ($pilot_scheme = "") { set $pilot_scheme $scheme; }
@@ -170,6 +186,8 @@ server {
     real_ip_header     CF-Connecting-IP;
 
     {% endif %}
+    set $pilot_access public;
+
     {# firewall: first-match allow / deny #}
     {% if firewall.enabled %}
     {% for ip in proxy_servers %}
@@ -212,6 +230,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    {{ vhost.forwarded_for }};
         proxy_set_header   X-Forwarded-Proto  {{ vhost.public_scheme }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
         proxy_hide_header  Access-Control-Allow-Origin;
         add_header         Access-Control-Allow-Origin * always;
         add_header         Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
@@ -228,7 +247,11 @@ server {
 {% endif %}
 {# main vhost: HTTPS when a cert is ready, plain HTTP otherwise #}
 server {
-    {% if vhost.ssl %}
+    {% if vhost.is_tunnel and vhost.ssl %}
+    listen {{ tunnel.https }} ssl http2 proxy_protocol;
+    {% elif vhost.is_tunnel %}
+    listen {{ tunnel.http }} proxy_protocol;
+    {% elif vhost.ssl %}
     listen {{ https_port }} ssl http2{% if vhost.proxy_protocol %} proxy_protocol{% endif %};
     listen [::]:{{ https_port }} ssl http2{% if vhost.proxy_protocol %} proxy_protocol{% endif %};
     {% else %}
@@ -239,14 +262,18 @@ server {
     error_log   {{ logs_path }}/nginx-error.log warn;
 
     {# trust known reverse proxies: adopt their client IP, reject direct hits #}
-    {% if vhost.trusted_proxy %}
+    {% if vhost.is_tunnel %}
+    set_real_ip_from   127.0.0.1;
+    real_ip_header     proxy_protocol;
+
+    {% elif vhost.trusted_proxy %}
     {% for ip in proxy_servers %}
     set_real_ip_from   {{ ip }};
     {% endfor %}
     real_ip_header     {% if vhost.proxy_protocol %}proxy_protocol{% else %}X-Forwarded-For{% endif %};
     real_ip_recursive  on;
     set $bench_from_proxy {{ proxy_gate_variable }};
-    if ($request_uri ~ "^/\.well-known/acme-challenge/") { set $bench_from_proxy 1; }
+    if ($uri ~ "^/\.well-known/acme-challenge/") { set $bench_from_proxy 1; }
     if ($bench_from_proxy = 0) { return 403; }
     set $pilot_scheme $http_x_forwarded_proto;
     if ($pilot_scheme = "") { set $pilot_scheme $scheme; }
@@ -258,6 +285,13 @@ server {
     real_ip_header     CF-Connecting-IP;
 
     {% endif %}
+    {# who the client is, and who may open the request: decided once, before any location #}
+    set $pilot_access {{ vhost.access }};
+    {% if vhost.is_vpn_checked %}
+    if ($pilot_on_vpn) { set $pilot_access vpn; }
+    if ($pilot_access = refused) { return 460; }
+    {% endif %}
+
     {# firewall: first-match allow / deny #}
     {% if firewall.enabled %}
     {% for ip in proxy_servers %}
@@ -296,15 +330,14 @@ server {
     {# the admin takes backup uploads, so it gets at least the site limit #}
     client_max_body_size {{ client_max_body_size if vhost.kind == "site" else admin_client_max_body_size }};
 
-    {# ACME http-01 challenge, kept reachable so cert issuance never 403s #}
-    {% if not vhost.ssl %}
+    {# ACME http-01 challenge, kept reachable so cert issuance never 403s; also on HTTPS, where an edge
+       that always redirects to HTTPS sends it #}
     location /.well-known/acme-challenge/ {
         allow all;
         root {{ acme_root }};
         try_files $uri =404;
     }
 
-    {% endif %}
     {# custom error pages for nginx-generated errors #}
     {% for code in error_codes %}
     {% if code != 502 %}
@@ -318,6 +351,7 @@ server {
     }
 
 {{ startup_recovery }}
+{{ vpn_required }}
 {{ gzip_settings }}
 
     {% if vhost.kind == "site" %}
@@ -363,6 +397,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    {{ vhost.forwarded_for }};
         proxy_set_header   X-Forwarded-Proto  {{ vhost.public_scheme }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
         proxy_set_header   X-Frappe-Site-Name {{ vhost.name }};
     }
 
@@ -398,6 +433,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    {{ vhost.forwarded_for }};
         proxy_set_header   X-Forwarded-Proto  {{ vhost.public_scheme }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
         proxy_set_header   X-Frappe-Site-Name {{ vhost.name }};
     }
 
@@ -426,6 +462,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    {{ vhost.forwarded_for }};
         proxy_set_header   X-Forwarded-Proto  {{ vhost.public_scheme }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
         proxy_hide_header  Access-Control-Allow-Origin;
         add_header         Access-Control-Allow-Origin * always;
         add_header         Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
@@ -481,6 +518,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    {{ vhost.forwarded_for }};
         proxy_set_header   X-Forwarded-Proto  {{ vhost.public_scheme }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
     }
 
     {# everything else to the local admin process #}
@@ -492,6 +530,7 @@ server {
         proxy_set_header   X-Real-IP          $pilot_client_addr;
         proxy_set_header   X-Forwarded-For    {{ vhost.forwarded_for }};
         proxy_set_header   X-Forwarded-Proto  {{ vhost.public_scheme }};
+        proxy_set_header   X-Pilot-Access     $pilot_access;
     }
 
     {% endif %}

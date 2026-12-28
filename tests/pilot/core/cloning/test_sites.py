@@ -111,6 +111,7 @@ def test_site_clone_generates_password_unless_explicitly_supplied(source, monkey
 def test_site_clones_are_fresh_and_files_and_credentials_are_independent(source, monkeypatch):
     imports = []
     original = source.site("source.localhost")
+    original.config_file.set_values({"vpn_access": {"default": "vpn", "rules": []}})
     (original.path / "public/files/alias.txt").symlink_to(original.path / "public/files/marker.txt")
     monkeypatch.setattr(SiteDatabaseClone, "run", lambda self: imports.append(self.config.copy()))
     monkeypatch.setattr(SiteClone, "finish", lambda self, site, on_progress: None)
@@ -126,6 +127,8 @@ def test_site_clones_are_fresh_and_files_and_credentials_are_independent(source,
     assert imports[0]["db_password"] != imports[1]["db_password"] != "source-secret"
     assert imports[0]["encryption_key"] == "source-key"
     assert imports[0]["pause_scheduler"] == imports[0]["mute_emails"] == 1
+    # A copy of a private site must not be public.
+    assert imports[0]["vpn_access"] == {"default": "vpn", "rules": []}
     assert not {"domains", "redis_cache", "pilot_auth_token"} & imports[0].keys()
     assert (first.path / "public/files/marker.txt").read_text() == "source files"
     assert (first.path / "public/files/alias.txt").resolve() == first.path / "public/files/marker.txt"

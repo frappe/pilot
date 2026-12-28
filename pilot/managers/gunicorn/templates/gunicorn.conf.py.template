@@ -9,3 +9,12 @@ control_socket_disable = True
 max_requests = {{ max_requests }}
 max_requests_jitter = {{ max_requests_jitter }}
 {% endif %}
+
+
+def post_worker_init(worker):
+    """Check the VPN rules of a site for the method named in `cmd`."""
+    import os
+    import runpy
+
+    guard = os.path.join(os.path.dirname(os.path.abspath(__file__)), "request_guard.py")
+    runpy.run_path(guard)["install"]()

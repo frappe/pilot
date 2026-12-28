@@ -32,6 +32,7 @@ from pilot.config.redis import RedisConfig
 from pilot.config.s3 import S3Config
 from pilot.config.schema import TomlSchema, field_names
 from pilot.config.telemetry import TelemetryConfig
+from pilot.config.vpn import VpnConfig
 from pilot.config.waf import WafCondition, WafConfig, WafRule
 from pilot.config.webhook import WebhookEndpoint, validate_webhook_endpoints
 from pilot.config.worker import WorkerConfig, WorkerGroup, parse_timeout
@@ -236,6 +237,8 @@ class BenchConfig:
     admin: AdminConfig = field(default_factory=AdminConfig)
     central: CentralConfig = field(default_factory=CentralConfig)
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
+    # Read only here: the shared baseline carries it through a write.
+    vpn: VpnConfig = field(default_factory=VpnConfig)
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     firewall: FirewallConfig = field(default_factory=FirewallConfig)
     waf: WafConfig = field(default_factory=WafConfig)
@@ -338,6 +341,7 @@ class BenchConfig:
             nginx=common.nginx,
             central=common.central,
             proxy=common.proxy,
+            vpn=common.vpn,
             telemetry=common.telemetry,
             resource_limits=common.resource_limits,
             webhook_endpoints=common.webhook_endpoints,
@@ -787,6 +791,8 @@ class BenchConfig:
             "allow_site_to_pilot_communication": self.admin.allow_site_to_pilot_communication,
             "allow_bench_management": self.admin.allow_bench_management,
         }
+        if self.admin.is_vpn_only:
+            admin["is_vpn_only"] = True
         if self.admin.route:
             admin["route"] = self.admin.route.to_dict()
         # jwks_url/jwks_audience are host-shared (common_config.toml), not written here.

@@ -1,0 +1,18 @@
+[Unit]
+Description=Pilot WireGuard client
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart="{{ program }}" "{{ config }}" "{{ status }}"
+Environment=GOMEMLIMIT=64MiB
+UMask=0077
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=192M
+
+[Install]
+WantedBy=default.target

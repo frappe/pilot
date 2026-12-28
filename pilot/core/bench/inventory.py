@@ -102,6 +102,7 @@ class BenchInventory:
     def _site_config(self, name: str, raw: dict):
         """The site config built from a raw site_config.json."""
         from pilot.config import RoutePolicy, SiteConfig, SiteDomain
+        from pilot.config.site_access import SiteAccess
 
         domains = [SiteDomain.from_entry(entry) for entry in (raw.get("domains") or [])]
         domains = [domain for domain in domains if domain.name]
@@ -115,14 +116,15 @@ class BenchInventory:
             primary_domain=primary,
             cert_name=str(raw.get("cert_name") or ""),
             route=RoutePolicy.from_dict(raw["route"]) if raw.get("route") else None,
+            access=SiteAccess.from_site_config(raw),
         )
 
     def _read_site_config(self, path: Path) -> dict:
-        """The parsed site config, or an empty dict when it cannot be read."""
+        """The parsed site config. One that cannot be read has no known VPN rules, so its site is closed."""
         try:
             return json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
-            return {}
+            return {"vpn_access": None}
 
     @staticmethod
     def _git_remote(path: Path) -> str:

@@ -17,6 +17,7 @@ from pilot.config.proxy import ProxyConfig
 from pilot.config.schema import TomlSchema, field_names
 from pilot.config.telemetry import TelemetryConfig
 from pilot.config.updates import UpdatesConfig
+from pilot.config.vpn import VpnConfig, VpnNetwork, WireGuardTunnel
 from pilot.config.webhook import WebhookEndpoint, read_webhook_endpoints
 from pilot.exceptions import ConfigError
 from pilot.internal.atomic_file import exclusive_file_lock, replace_private_text_locked
@@ -49,6 +50,10 @@ class CommonConfig:
             ),
             "frappe_cloud": TomlSchema(keys=field_names(FrappeCloudConfig)),
             "updates": TomlSchema(keys=field_names(UpdatesConfig)),
+            "vpn": TomlSchema(
+                tables={"wireguard": TomlSchema(keys=field_names(WireGuardTunnel))},
+                arrays={"networks": TomlSchema(keys=field_names(VpnNetwork))},
+            ),
             "admin": TomlSchema(keys={"jwks_url", "jwks_audience"}),
         },
         arrays={"webhook_endpoints": TomlSchema(keys=field_names(WebhookEndpoint))},
@@ -64,6 +69,7 @@ class CommonConfig:
     resource_limits: ResourceLimitConfig = field(default_factory=ResourceLimitConfig)
     frappe_cloud: FrappeCloudConfig = field(default_factory=FrappeCloudConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
+    vpn: VpnConfig = field(default_factory=VpnConfig)
     webhook_endpoints: list[WebhookEndpoint] = field(default_factory=list)
     jwks_url: str = ""
     jwks_audience: str = ""
@@ -104,6 +110,7 @@ class CommonConfig:
             ),
             frappe_cloud=FrappeCloudConfig.from_dict(data.get("frappe_cloud", {})),
             updates=UpdatesConfig.from_dict(data.get("updates", {})),
+            vpn=VpnConfig.from_dict(data.get("vpn", {})),
             webhook_endpoints=read_webhook_endpoints(data),
             jwks_url=admin.get("jwks_url", ""),
             jwks_audience=admin.get("jwks_audience", ""),
@@ -210,6 +217,8 @@ class CommonConfig:
             }
         if self.frappe_cloud != FrappeCloudConfig():
             data["frappe_cloud"] = {"url": self.frappe_cloud.url}
+        if self.vpn.is_enabled:
+            data["vpn"] = self._vpn_table()
         if self.webhook_endpoints:
             data["webhook_endpoints"] = [asdict(endpoint) for endpoint in self.webhook_endpoints]
         if self.country:
@@ -217,6 +226,13 @@ class CommonConfig:
         if self.jwks_url:
             data["admin"] = {"jwks_url": self.jwks_url, "jwks_audience": self.jwks_audience}
         return data
+
+    def _vpn_table(self) -> ConfigDict:
+        """The [vpn] table."""
+        table: ConfigDict = {"networks": [asdict(network) for network in self.vpn.networks]}
+        if self.vpn.wireguard:
+            table["wireguard"] = asdict(self.vpn.wireguard)
+        return table
 
     def _central_table(self) -> ConfigDict:
         """The [central] table."""

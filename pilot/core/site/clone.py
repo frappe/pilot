@@ -7,6 +7,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from pilot.config.site_access import SITE_ACCESS_KEY
 from pilot.core.bench.artifacts import BenchArtifacts
 from pilot.core.site.provisioning import (
     SiteProvisioner,
@@ -175,6 +176,9 @@ class SiteClone:
             "maintenance_mode": 1,
             "host_name": f"http://{self.name}:{self.bench.config.http_port}",
         }
+        if SITE_ACCESS_KEY in original:
+            # A copy of a private site holds the same data.
+            config[SITE_ACCESS_KEY] = original[SITE_ACCESS_KEY]
         if original.get("encryption_key"):
             config["encryption_key"] = original["encryption_key"]
         if engine == "mariadb":

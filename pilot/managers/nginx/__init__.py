@@ -21,6 +21,7 @@ from pilot.internal.atomic_file import exclusive_file_lock, replace_private_text
 from pilot.internal.command import run_command
 from pilot.internal.template import Template
 from pilot.managers.gunicorn import GunicornManager
+from pilot.managers.nginx.site_access import AdminAccessMap, SiteAccessMap
 from pilot.managers.nginx.waf_render import ModSecurityRenderer
 from pilot.managers.packages import get_package_manager
 from pilot.managers.platform import HostPlatform, Privileges, SystemService
@@ -67,6 +68,12 @@ ERROR_PAGES = {
         "The service is temporarily unavailable. Please try again shortly.",
     ),
 }
+
+VPN_PAGE = ("Connect to the VPN to open this page", "Turn on the VPN, then try again.")
+
+# Where the VPN client hands the traffic of the tunnel to nginx, with the PROXY protocol. Only processes on
+# this host can connect here.
+TUNNEL_LISTEN = SimpleNamespace(http="127.0.0.1:17080", https="127.0.0.1:17443")
 
 LETSENCRYPT_LIVE = Path("/etc/letsencrypt/live")
 
@@ -117,6 +124,7 @@ class NginxConfigRenderer:
     server_template = Template.from_path(_TEMPLATES / "server.conf.template")
     recovery_template = Template.from_path(_TEMPLATES / "recovery.conf.template")
     gzip_template = Template.from_path(_TEMPLATES / "gzip.conf.template")
+    vpn_required_template = Template.from_path(_TEMPLATES / "vpn_required.conf.template")
     embed_template = Template.from_path(_TEMPLATES / "embed.conf.template")
     asset_locations_template = Template.from_path(_TEMPLATES / "asset_locations.conf.template")
     asset_snapshot_rule_template = Template.from_path(_TEMPLATES / "asset_snapshot_rule.conf.template")
@@ -137,8 +145,46 @@ class NginxConfigRenderer:
         if self.bench.config.admin.domain:
             vhosts.append(self._admin_vhost(admin_ssl))
 
+        if self.bench.config.vpn.wireguard:
+            vhosts += [self._tunnel_vhost(vhost) for vhost in vhosts]
         aliases = self._cloud_aliases(sites, admin_ssl)
-        return self.bench_template.render(**self._bench_context(vhosts, aliases))
+        access_maps = self.render_access_maps([site for site, _ in sites])
+        return self.bench_template.render(**self._bench_context(vhosts, aliases, access_maps))
+
+    def render_access_maps(self, sites: list["SiteConfig"]) -> str:
+        """The nginx maps for the sites with VPN rules, and for the Admin when only the VPN opens it."""
+        maps = [SiteAccessMap(site.name, site.access).render() for site in sites if site.access.is_restricted]
+        if self.bench.config.admin.is_vpn_only:
+            maps.append(AdminAccessMap(self.bench.config.name).render())
+        return "\n".join(maps)
+
+    def _site_access(self, site: "SiteConfig") -> str:
+        """The nginx value that says who can open a request to the site."""
+        return SiteAccessMap(site.name, site.access).variable if site.access.is_restricted else "public"
+
+    @property
+    def _admin_access(self) -> str:
+        """The nginx value that says who can open a request to the Admin."""
+        config = self.bench.config
+        return AdminAccessMap(config.name).variable if config.admin.is_vpn_only else "public"
+
+    def _is_vpn_checked(self, access: str) -> bool:
+        """Whether a server block looks up if the client is on the VPN."""
+        return self.bench.config.vpn.is_enabled or access != "public"
+
+    @staticmethod
+    def _tunnel_vhost(vhost: SimpleNamespace) -> SimpleNamespace:
+        """The same server block for the devices that arrive through the WireGuard tunnel. The tunnel
+        checks each device, and nothing sits between it and nginx."""
+        changes = {
+            "is_tunnel": True,
+            "access": "vpn",
+            "is_vpn_checked": False,
+            "trusted_proxy": False,
+            "forwarded_for": "$pilot_client_addr",
+            "public_scheme": "$scheme",
+        }
+        return SimpleNamespace(**{**vars(vhost), **changes})
 
     def _cloud_aliases(
         self, sites: list[tuple["SiteConfig", list[str]]], admin_ssl: bool
@@ -175,6 +221,7 @@ class NginxConfigRenderer:
             server_name=vm_hostname_pattern(mapping.pattern),
             pending=False,
             redirect=f"{scheme}://{mapping.target}" if mapping.redirect else "",
+            access=self._admin_access,
             proxy_pass=f"http://127.0.0.1:{admin.internal_port}",
             read_timeout=PROXY_READ_TIMEOUT,
             site="",
@@ -186,7 +233,9 @@ class NginxConfigRenderer:
         """The server block for a site alias."""
         entry = next((entry for entry in sites if entry[0].name == mapping.target), None)
         if entry is None:
-            return SimpleNamespace(server_name=vm_hostname_pattern(mapping.pattern), pending=True)
+            return SimpleNamespace(
+                server_name=vm_hostname_pattern(mapping.pattern), pending=True, access="public"
+            )
 
         site, tls_domains = entry
         # Redirect to the domain the site calls home, on the scheme clients reach it with.
@@ -198,7 +247,9 @@ class NginxConfigRenderer:
         return SimpleNamespace(
             server_name=vm_hostname_pattern(mapping.pattern),
             pending=False,
-            redirect=f"{scheme}://{target}" if mapping.redirect else "",
+            # Only the main domain checks the VPN rules of a site.
+            redirect=f"{scheme}://{target}" if mapping.redirect or site.access.is_restricted else "",
+            access="public",
             proxy_pass=f"http://bench-{self.bench.config.name}",
             read_timeout=self.web_read_timeout,
             site=site.name,
@@ -214,6 +265,8 @@ class NginxConfigRenderer:
             error_dir=error_dir,
             error_codes=list(ERROR_PAGES),
             cloudflare_networks=CLOUDFLARE_NETWORKS if self.bench.config.proxy.cloudflare else (),
+            vpn_addresses=self.bench.config.vpn.addresses,
+            tunnel=TUNNEL_LISTEN if self.bench.config.vpn.wireguard else None,
         )
 
     def get_asset_locations(self) -> list[tuple[str, Path, Path]]:
@@ -309,6 +362,9 @@ class NginxConfigRenderer:
         canonical = site.primary if (len(site.all_domains) > 1 and site.primary_domain) else ""
         return SimpleNamespace(
             kind="site",
+            is_tunnel=False,
+            access=(access := self._site_access(site)),
+            is_vpn_checked=self._is_vpn_checked(access),
             server_name=" ".join(domains),
             ssl=ssl,
             proxy_protocol=client_ip_source == "proxy_protocol_v2",
@@ -342,6 +398,9 @@ class NginxConfigRenderer:
         client_ip_source = route.client_ip_source if admin.route else legacy_source
         return SimpleNamespace(
             kind="admin",
+            is_tunnel=False,
+            access=self._admin_access,
+            is_vpn_checked=self._is_vpn_checked(self._admin_access),
             server_name=admin.domain,
             ssl=ssl,
             proxy_protocol=client_ip_source == "proxy_protocol_v2",
@@ -360,7 +419,10 @@ class NginxConfigRenderer:
         )
 
     def _bench_context(
-        self, vhosts: list[SimpleNamespace], aliases: list[SimpleNamespace] | None = None
+        self,
+        vhosts: list[SimpleNamespace],
+        aliases: list[SimpleNamespace] | None = None,
+        access_maps: str = "",
     ) -> dict[str, Any]:
         """The template context for the bench config."""
         config = self.bench.config
@@ -392,6 +454,9 @@ class NginxConfigRenderer:
             "acme_root": config.letsencrypt.webroot_path,
             "error_dir": error_dir,
             "startup_recovery": self.recovery_template.render(error_dir=error_dir),
+            "vpn_required": self.vpn_required_template.render(error_dir=error_dir),
+            "access_maps": access_maps,
+            "tunnel": TUNNEL_LISTEN,
             "gzip_settings": self.gzip_template.render(),
             "error_codes": list(ERROR_PAGES),
             "proxy_servers": self.get_proxy_servers(),
@@ -406,7 +471,9 @@ class NginxConfigRenderer:
             "cors_paths": self.cors_paths,
             "admin_static": _admin_static_dir(),
             "site_embed": self.embed_template.render(
-                admin_static=_admin_static_dir(), admin_port=config.admin.internal_port
+                admin_static=_admin_static_dir(),
+                admin_port=config.admin.internal_port,
+                is_vpn_only=config.admin.is_vpn_only,
             ),
             "vhosts": vhosts,
             "aliases": aliases or [],
@@ -501,8 +568,9 @@ class NginxManager:
         # Removing a bench's routes renders nothing, so it never depends on the provider.
         self._renderer.get_proxy_servers()
         with self.config_lock():
-            # The proxy switch is host-wide and may have changed since this bench was read.
-            self.bench.config.proxy = CommonConfig.read(self.bench.path.parent).proxy
+            # The proxy switch and the VPN are host-wide and may have changed since this bench was read.
+            common = CommonConfig.read(self.bench.path.parent)
+            self.bench.config.proxy, self.bench.config.vpn = common.proxy, common.vpn
             yield
 
     def write_config(self, ssl_ready: bool = False) -> None:
@@ -575,6 +643,7 @@ class NginxManager:
         )
         for code, (title, message) in ERROR_PAGES.items():
             (error_dir / f"{code}.html").write_text(render_error_html(code, title, message))
+        (error_dir / "vpn.html").write_text(render_error_html(403, *VPN_PAGE))
 
     def install_default_server(self) -> None:
         """Install the shared catch-all vhost and error pages. Idempotent."""

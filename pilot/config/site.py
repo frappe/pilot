@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass, field
 
 from pilot.config.route import RoutePolicy
+from pilot.config.site_access import SiteAccess
 
 
 def email_sender_name(site_name: str) -> str:
@@ -54,6 +55,7 @@ class SiteConfig:
     # Certbot lineage name; empty means the current site name.
     cert_name: str = ""
     route: RoutePolicy | None = None
+    access: SiteAccess = field(default_factory=SiteAccess)
 
     def __post_init__(self) -> None:
         self.domains = [SiteDomain.from_entry(entry) for entry in self.domains if entry]

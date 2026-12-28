@@ -41,6 +41,8 @@ class AdminConfig:
     # an operator with server access can still read them; the API returns them only when
     # they are issued, never on demand.
     recovery_codes: list[str] = field(default_factory=list)
+    # Only devices on the VPN open Pilot. Central still reaches its API.
+    is_vpn_only: bool = False
 
     @property
     def central_url(self) -> str:
@@ -65,6 +67,7 @@ class AdminConfig:
             route=RoutePolicy.from_dict(data["route"]) if data.get("route") else None,
             allow_bench_management=data.get("allow_bench_management", default_allow_bench_management()),
             recovery_codes=list(data.get("recovery_codes", [])),
+            is_vpn_only=bool(data.get("is_vpn_only", False)),
         )
 
     def set_password(self, password: str) -> None:
