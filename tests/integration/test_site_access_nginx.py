@@ -199,20 +199,10 @@ def _start_nginx(tmp_path: Path, server_config: str, include: Path, port: int) -
         f"daemon off; pid {tmp_path}/nginx.pid; error_log {tmp_path}/error.log;\nevents {{}}\n"
         f"http {{ access_log off; {temporary}\ninclude {tmp_path}/server.conf;\ninclude {include};\n}}\n"
     )
-    process = subprocess.Popen(
-        [
-            str(shutil.which("nginx")),
-            "-p",
-            str(tmp_path),
-            "-e",
-            f"{tmp_path}/error.log",
-            "-c",
-            f"{tmp_path}/nginx.conf",
-        ]
-    )
+    process = subprocess.Popen(["nginx", "-p", str(tmp_path), "-c", str(tmp_path / "nginx.conf")])
     for _ in range(100):
         if process.poll() is not None:
-            pytest.fail((tmp_path / "error.log").read_text())
+            pytest.fail("nginx stopped. Its output says why.")
         with socket.socket() as sock:
             if sock.connect_ex(("127.0.0.1", port)) == 0:
                 return process
