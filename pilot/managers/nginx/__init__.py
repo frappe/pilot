@@ -71,10 +71,6 @@ ERROR_PAGES = {
 
 VPN_PAGE = ("Connect to the VPN to open this page", "Turn on the VPN, then try again.")
 
-# Where the VPN client hands the traffic of the tunnel to nginx, with the PROXY protocol. Only processes on
-# this host can connect here.
-TUNNEL_LISTEN = SimpleNamespace(http="127.0.0.1:17080", https="127.0.0.1:17443")
-
 LETSENCRYPT_LIVE = Path("/etc/letsencrypt/live")
 
 
@@ -145,8 +141,6 @@ class NginxConfigRenderer:
         if self.bench.config.admin.domain:
             vhosts.append(self._admin_vhost(admin_ssl))
 
-        if self.bench.config.vpn.wireguard:
-            vhosts += [self._tunnel_vhost(vhost) for vhost in vhosts]
         aliases = self._cloud_aliases(sites, admin_ssl)
         access_maps = self.render_access_maps([site for site, _ in sites])
         return self.bench_template.render(**self._bench_context(vhosts, aliases, access_maps))
@@ -171,20 +165,6 @@ class NginxConfigRenderer:
     def _is_vpn_checked(self, access: str) -> bool:
         """Whether a server block looks up if the client is on the VPN."""
         return self.bench.config.vpn.is_enabled or access != "public"
-
-    @staticmethod
-    def _tunnel_vhost(vhost: SimpleNamespace) -> SimpleNamespace:
-        """The same server block for the devices that arrive through the WireGuard tunnel. The tunnel
-        checks each device, and nothing sits between it and nginx."""
-        changes = {
-            "is_tunnel": True,
-            "access": "vpn",
-            "is_vpn_checked": False,
-            "trusted_proxy": False,
-            "forwarded_for": "$pilot_client_addr",
-            "public_scheme": "$scheme",
-        }
-        return SimpleNamespace(**{**vars(vhost), **changes})
 
     def _cloud_aliases(
         self, sites: list[tuple["SiteConfig", list[str]]], admin_ssl: bool
@@ -271,7 +251,6 @@ class NginxConfigRenderer:
             error_codes=list(ERROR_PAGES),
             cloudflare_networks=CLOUDFLARE_NETWORKS if self.bench.config.proxy.cloudflare else (),
             vpn_addresses=self.bench.config.vpn.addresses,
-            tunnel=TUNNEL_LISTEN if self.bench.config.vpn.wireguard else None,
         )
 
     def get_asset_locations(self) -> list[tuple[str, Path, Path]]:
@@ -367,7 +346,6 @@ class NginxConfigRenderer:
         canonical = site.primary if (len(site.all_domains) > 1 and site.primary_domain) else ""
         return SimpleNamespace(
             kind="site",
-            is_tunnel=False,
             access=(access := self._site_access(site)),
             is_vpn_checked=self._is_vpn_checked(access),
             server_name=" ".join(domains),
@@ -403,7 +381,6 @@ class NginxConfigRenderer:
         client_ip_source = route.client_ip_source if admin.route else legacy_source
         return SimpleNamespace(
             kind="admin",
-            is_tunnel=False,
             access=self._admin_access,
             is_vpn_checked=self._is_vpn_checked(self._admin_access),
             server_name=admin.domain,
@@ -461,7 +438,6 @@ class NginxConfigRenderer:
             "startup_recovery": self.recovery_template.render(error_dir=error_dir),
             "vpn_required": self.vpn_required_template.render(error_dir=error_dir),
             "access_maps": access_maps,
-            "tunnel": TUNNEL_LISTEN,
             "gzip_settings": self.gzip_template.render(),
             "error_codes": list(ERROR_PAGES),
             "proxy_servers": self.get_proxy_servers(),

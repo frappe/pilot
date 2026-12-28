@@ -169,20 +169,12 @@ server {
 {% if vhost.ssl %}
 {# HTTP vhost: redirect everything to HTTPS, minus the ACME challenge path #}
 server {
-    {% if vhost.is_tunnel %}
-    listen {{ tunnel.http }} proxy_protocol;
-    {% else %}
     listen {{ http_port }};
     listen [::]:{{ http_port }};
-    {% endif %}
     server_name {{ vhost.server_name }};
 
     {# trust known reverse proxies: adopt their client IP, reject direct hits #}
-    {% if vhost.is_tunnel %}
-    set_real_ip_from   127.0.0.1;
-    real_ip_header     proxy_protocol;
-
-    {% elif vhost.trusted_proxy %}
+    {% if vhost.trusted_proxy %}
     {% for ip in proxy_servers %}
     set_real_ip_from   {{ ip }};
     {% endfor %}
@@ -262,11 +254,7 @@ server {
 {% endif %}
 {# main vhost: HTTPS when a cert is ready, plain HTTP otherwise #}
 server {
-    {% if vhost.is_tunnel and vhost.ssl %}
-    listen {{ tunnel.https }} ssl http2 proxy_protocol;
-    {% elif vhost.is_tunnel %}
-    listen {{ tunnel.http }} proxy_protocol;
-    {% elif vhost.ssl %}
+    {% if vhost.ssl %}
     listen {{ https_port }} ssl http2{% if vhost.proxy_protocol %} proxy_protocol{% endif %};
     listen [::]:{{ https_port }} ssl http2{% if vhost.proxy_protocol %} proxy_protocol{% endif %};
     {% else %}
@@ -277,11 +265,7 @@ server {
     error_log   {{ logs_path }}/nginx-error.log warn;
 
     {# trust known reverse proxies: adopt their client IP, reject direct hits #}
-    {% if vhost.is_tunnel %}
-    set_real_ip_from   127.0.0.1;
-    real_ip_header     proxy_protocol;
-
-    {% elif vhost.trusted_proxy %}
+    {% if vhost.trusted_proxy %}
     {% for ip in proxy_servers %}
     set_real_ip_from   {{ ip }};
     {% endfor %}
