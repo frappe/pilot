@@ -1,3 +1,4 @@
+import json
 import shlex
 import subprocess
 from pathlib import Path
@@ -1054,8 +1055,9 @@ def _capture_site_cmd(monkeypatch) -> dict:
 
     captured: dict = {}
 
-    def stub(cmd, **kw):
-        captured["cmd"] = cmd
+    def stub(cmd, stdin_text=None, **kw):
+        # The Administrator password follows on stdin, in a second command.
+        captured["stdin" if stdin_text else "cmd"] = stdin_text or cmd
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr("pilot.core.site.commands.run_command", stub)
@@ -1155,7 +1157,8 @@ def test_site_reinstall_postgres_root_creds(tmp_path: Path, monkeypatch: pytest.
 
     cmd = captured["cmd"]
     assert "reinstall" in cmd and "--yes" in cmd
-    assert cmd[cmd.index("--admin-password") + 1] == "secret"
+    assert "secret" not in cmd
+    assert json.loads(captured["stdin"]) == {"site": "pg.localhost", "password": "secret"}
     assert cmd[cmd.index("--db-root-username") + 1] == "postgres"
     assert cmd[cmd.index("--db-root-password") + 1] == "pgpw"
 

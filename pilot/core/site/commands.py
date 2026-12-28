@@ -40,7 +40,8 @@ class SiteCommands:
         self.run_frappe_script("set_admin_password", {"password": password}, redactions=[password])
 
     def create(self, db_type: str | None = None) -> None:
-        """Create the site with bench new-site."""
+        """Create the site with bench new-site. Frappe takes the Administrator password from argv, so it
+        gets a throwaway one, and the real one follows on stdin."""
         if (
             not isinstance(self.site.config.admin_password, str)
             or not self.site.config.admin_password.strip()
@@ -54,7 +55,7 @@ class SiteCommands:
             "new-site",
             self.site.config.name,
         )
-        cmd += ["--admin-password", self.site.config.admin_password]
+        cmd += ["--admin-password", secrets.token_urlsafe(24)]
         cmd += self.db_args(engine)
         # frappe would name the database itself, at random; pilot names it so the setup
         # account can be granted that database and nothing else.
@@ -63,6 +64,7 @@ class SiteCommands:
             cmd += ["--db-name", database]
         with self.setup_credentials(engine, database) as credentials:
             run_command(cmd + credentials, cwd=self.site.bench.sites_path, stream_output=True)
+        self.set_admin_password(self.site.config.admin_password)
 
     def restore(
         self,
@@ -82,7 +84,7 @@ class SiteCommands:
             run_command(cmd + credentials, cwd=self.site.bench.sites_path, stream_output=True)
 
     def reinstall(self, admin_password: str) -> None:
-        """Reinstall the site with a new admin password."""
+        """Reinstall the site with a new admin password, set as create() does."""
         if not isinstance(admin_password, str) or not admin_password.strip():
             raise BenchError("Site Administrator password must not be empty.")
         cmd = self.site._frappe_call(
@@ -92,10 +94,11 @@ class SiteCommands:
             "reinstall",
             "--yes",
             "--admin-password",
-            admin_password,
+            secrets.token_urlsafe(24),
         )
         with self.setup_credentials(self.site.db_type) as credentials:
             run_command(cmd + credentials, cwd=self.site.bench.sites_path, stream_output=True)
+        self.set_admin_password(admin_password)
 
     def migrate(self, skip_failing: bool) -> str:
         """Run migration, streaming output live and returning the full captured output."""
