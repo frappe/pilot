@@ -1,6 +1,3 @@
-// Command pilot-vpn joins a WireGuard VPN as a client and hands the web traffic of its devices to nginx.
-//
-// WireGuard and the network stack run in this process, so it needs no root and no network interface.
 package main
 
 import (

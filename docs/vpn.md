@@ -66,4 +66,4 @@ pilot admin allow-public-access
 - `pilot/core/site/vpn_access.py` and `pilot/core/bench/admin_vpn.py`: the rules of a site and of Pilot.
 - `pilot/managers/nginx/site_access.py`: the nginx maps.
 - `pilot/internal/request_guard.py`: the `cmd` check. It runs in Frappe's Python and uses only the standard library and Frappe.
-- `vpn-client/`: the WireGuard client in Go. A release contains it. In a checkout, build it with `scripts/build-vpn-client.sh`.
+- `vpn-client/`: the WireGuard client in Go. It hands the web traffic of the VPN devices to nginx. WireGuard and the network stack run in its process, so it needs no root rights and no network interface. A release contains it. In a checkout, build it with `scripts/build-vpn-client.sh`.

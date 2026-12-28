@@ -221,7 +221,6 @@ class ProcessDefinitionBuilder:
     def lite_definition(self, dev: bool = False) -> ProcessDefinition:
         """Web, realtime and background jobs in one self-recycling process."""
         lite_mode = self.bench.config.lite_mode
-        # The guard checks the VPN rules of a site, then runs the module.
         launcher = ["-m"] if dev else ["../config/request_guard.py"]
         argv = [
             str(self.python),
