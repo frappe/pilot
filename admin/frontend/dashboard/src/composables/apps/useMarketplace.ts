@@ -183,6 +183,7 @@ export const useMarketplace = (initialSiteName = '') => {
         name: app.name,
         title: toSentenceCase(app.title || app.name),
         description: app.description,
+        installed: isAppInstalled(app.name),
         compatible: true,
         inBench: true,
       }))
