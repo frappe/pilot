@@ -127,7 +127,8 @@ class TaskProcess:
         return ownership
 
     def _resolve_unknown(self, task_id: str) -> ProcessOwnership:
-        """Look for the wrapper or replay callback when its record is unreadable."""
+        """Look for the wrapper or replay callback, then for the rest of the group, when the record
+        or a process is unreadable."""
         task_dir = str(self._store.task_dir(task_id))
         try:
             for module in (WRAPPER_MODULE, "pilot.internal.tasks.callbacks"):
@@ -136,6 +137,9 @@ class TaskProcess:
                     return ProcessOwnership.OWNED
         except OSError:
             return self._unknown_within_grace(task_id)
+        with contextlib.suppress(TaskNotRunningError):
+            if self._has_members(self._running_record(task_id).identity):
+                return self._unknown_within_grace(task_id)
         self._unknown_since.pop(task_id, None)
         return ProcessOwnership.DEAD
 
@@ -165,7 +169,7 @@ class TaskProcess:
         if self._ownership_prevents_cancel(task_id, ownership):
             return
 
-        outcome = self._signal(record, signal.SIGTERM)
+        outcome = self._signal_members(record.identity, signal.SIGTERM)
         if self._ownership_prevents_cancel(task_id, outcome, changed=True):
             return
 
@@ -292,20 +296,61 @@ class TaskProcess:
         self._expired.discard(task_id)
 
     def _stop_interrupted_processes(self, record: TaskProcessRecord) -> ProcessOwnership:
-        """Kill what is left of an interrupted task; UNKNOWN when some processes may survive."""
+        """Kill what is left of an interrupted task, the wrapper first: one that outlives its command
+        records a failed command and runs its callback. UNKNOWN when some processes may survive."""
         ownership = self._inspector.inspect(record.identity, record.argv)
-        if ownership == ProcessOwnership.OWNED:
-            outcome = self._signal(record, signal.SIGKILL)
-            if outcome == ProcessOwnership.UNKNOWN or self._inspector.owned_pids(record.identity):
+        if ownership != ProcessOwnership.OWNED:
+            return ownership
+        outcome = self._signal_members(record.identity, signal.SIGKILL, is_wrapper_first=True)
+        is_gone = outcome != ProcessOwnership.UNKNOWN and not self._has_members(record.identity)
+        return ProcessOwnership.OWNED if is_gone else ProcessOwnership.UNKNOWN
+
+    def _signal_members(
+        self,
+        identity: ProcessIdentity,
+        signum: signal.Signals,
+        *,
+        is_wrapper_first: bool = False,
+        exclude_pids: set[int] | None = None,
+    ) -> ProcessOwnership:
+        """Signal every process of the task; DEAD when there is none. Every check comes before the first
+        signal, so a process that cannot be read stops them all (UNKNOWN) instead of being left out."""
+        descriptors: dict[int, int | None] = {}
+        try:
+            for pid in self._inspector.inspect_members(identity):
+                descriptors[pid] = self._open_pid_descriptor(pid)
+            # Read again, because only a descriptor keeps a pid from being reused.
+            members = self._inspector.inspect_members(identity)
+            if ProcessOwnership.UNKNOWN in members.values():
                 return ProcessOwnership.UNKNOWN
-        return ownership
+            pids = members.keys() - (exclude_pids or set())
+            order = sorted(pids, key=lambda pid: (pid == identity.pid) != is_wrapper_first)
+            signalled = [self._send_signal(pid, descriptors.get(pid), signum) for pid in order]
+            return ProcessOwnership.OWNED if any(signalled) else ProcessOwnership.DEAD
+        except OSError:
+            return ProcessOwnership.UNKNOWN
+        finally:
+            for descriptor in descriptors.values():
+                if descriptor is not None:
+                    os.close(descriptor)
+
+    def _has_members(self, identity: ProcessIdentity, exempt: set[int] | None = None) -> bool:
+        """Whether a process of the task other than the exempt ones is left, or may be."""
+        try:
+            return bool(self._inspector.inspect_members(identity).keys() - (exempt or set()))
+        except OSError:
+            return True
 
     def _wait_for_exit(self, record: TaskProcessRecord, grace_seconds: float) -> None:
         """Wait for the group to exit within the grace period, then kill it."""
         if self._wait_for_process_to_stop(record, grace_seconds):
             return
 
-        outcome = self._signal(record, signal.SIGKILL, exclude_pids=self.get_cancel_exempt_pids(record))
+        try:
+            exempt = self.get_cancel_exempt_pids(record)
+        except OSError:
+            return
+        outcome = self._signal_members(record.identity, signal.SIGKILL, exclude_pids=exempt)
         if outcome == ProcessOwnership.UNKNOWN:
             return
 
@@ -324,21 +369,25 @@ class TaskProcess:
         """True once nothing the task launched is left running, other than its callback.
         A descendant that ignores SIGTERM outlives the leader, and it still has to be killed."""
         deadline = time.monotonic() + max(0, timeout_seconds)
-        cleared = False
         # UNKNOWN is not an exit: /proc reads fail briefly while a process dies.
         while time.monotonic() < deadline:
             ownership = self._inspector.inspect(record.identity, record.argv)
             if ownership in {ProcessOwnership.DEAD, ProcessOwnership.STALE}:
-                if not cleared:
+                if not self._has_members(record.identity):
                     self._clear_process(record.task_id)
-                    cleared = True
-                if not self._inspector.owned_pids(record.identity):
                     return True
-            elif exempt := self.get_cancel_exempt_pids(record):
-                if not self._inspector.owned_pids(record.identity) - exempt:
-                    return True
+            elif ownership == ProcessOwnership.OWNED and self._is_only_callback_left(record):
+                return True
             time.sleep(0.05)
         return False
+
+    def _is_only_callback_left(self, record: TaskProcessRecord) -> bool:
+        """Whether the callback runs and nothing else of the task does."""
+        try:
+            exempt = self.get_cancel_exempt_pids(record)
+        except OSError:
+            return False
+        return bool(exempt) and not self._has_members(record.identity, exempt)
 
     def _run_stored_callback(self, task_id: str, trigger: str) -> None:
         """Run the task's stored callback for a trigger, logging a failure to the task output."""
@@ -373,45 +422,18 @@ class TaskProcess:
         return None
 
     def _recover_finished_task(self, task_id: str) -> bool:
-        """Run the finished task's callback and clear its files; False while its process may live."""
+        """Run the finished task's callback and clear its files; False while its process may live. The check is
+        repeated, so the end of a grace period does not release a task whose callback may still run."""
         if self._reconciled_ownership(task_id) in {ProcessOwnership.OWNED, ProcessOwnership.UNKNOWN}:
             return False
         self._run_stored_callback_for_status(task_id)
         self._store.remove_private_files(task_id, "process.json", "secrets.json", "callbacks.json")
         return True
 
-    def _signal(
-        self, record: TaskProcessRecord, signum: signal.Signals, *, exclude_pids: set[int] | None = None
-    ) -> ProcessOwnership:
-        """Send a signal to every process in the task's group that carries its launch id."""
-        ownership = self._inspector.inspect(record.identity, record.argv)
-        if ownership == ProcessOwnership.UNKNOWN:
-            return ownership
-
-        # The launch id, not the leader pid, is what proves the group is ours, so
-        # survivors are still signalled once the leader itself is gone.
-        pids = self._inspector.owned_pids(record.identity) - (exclude_pids or set())
-        if not pids:
-            return ProcessOwnership.DEAD
-        signalled = False
+    @staticmethod
+    def _send_signal(pid: int, pid_descriptor: int | None, signum: signal.Signals) -> bool:
+        """Signal a process, by its pidfd when there is one; False when it is gone."""
         try:
-            for pid in sorted(pids, key=lambda value: value == record.identity.pid):
-                signalled = self._signal_owned_pid(record.identity, pid, signum) or signalled
-        except PermissionError:
-            return ProcessOwnership.UNKNOWN
-        return ProcessOwnership.OWNED if signalled else ProcessOwnership.DEAD
-
-    def _signal_owned_pid(
-        self,
-        identity: ProcessIdentity,
-        pid: int,
-        signum: signal.Signals,
-    ) -> bool:
-        """Signal one pid only if it still belongs to the identity; prefer a pidfd to avoid pid reuse."""
-        pid_descriptor = self._open_pid_descriptor(pid)
-        try:
-            if not self._inspector.has_pid(identity, pid):
-                return False
             if pid_descriptor is not None and hasattr(signal, "pidfd_send_signal"):
                 signal.pidfd_send_signal(pid_descriptor, signum)
             else:
@@ -419,9 +441,6 @@ class TaskProcess:
             return True
         except ProcessLookupError:
             return False
-        finally:
-            if pid_descriptor is not None:
-                os.close(pid_descriptor)
 
     @staticmethod
     def _open_pid_descriptor(pid: int) -> int | None:

@@ -298,6 +298,8 @@ def _default_backend() -> _ProcessBackend:
 class ProcessInspector:
     def __init__(self, backend: _ProcessBackend | None = None) -> None:
         self._backend = backend or _default_backend()
+        # The proven processes of each launch id, which stay ours when they can no longer be read.
+        self._proven: dict[str, dict[int, _ProcessSnapshot]] = {}
 
     def capture(
         self,
@@ -424,17 +426,67 @@ class ProcessInspector:
             return False
         return all(marker in command for marker in markers)
 
-    def has_pid(self, identity: ProcessIdentity, pid: int) -> bool:
-        """Whether the pid is a live process of this identity's owner and group."""
+    def inspect_members(self, identity: ProcessIdentity) -> dict[int, ProcessOwnership]:
+        """The task's processes as OWNED, and as UNKNOWN those that may be. Raise OSError when they cannot
+        be listed. Outside the group, only the launch id makes a process ours."""
+        proven = self._proven.get(identity.launch_id, {})
+        pids = {identity.pid, *proven, *self._find_pids(identity.launch_id, identity.pgid)}
+        snapshots = {pid: self._process_snapshot(pid)[0] for pid in pids}
+        states = {pid: self._inspect_member(identity, pid, snapshots[pid], proven.get(pid)) for pid in pids}
+        # A group id is not reused while the group has a member, so one with the launch id proves the
+        # others. A program can clear its environment, and macOS hides that of its own programs.
+        is_group_ours = any(
+            snapshot and snapshot.pgid == identity.pgid
+            for pid, snapshot in snapshots.items()
+            if states[pid] == ProcessOwnership.OWNED
+        )
+        unproven = ProcessOwnership.OWNED if is_group_ours else ProcessOwnership.UNKNOWN
+        members = {
+            pid: unproven if state == ProcessOwnership.STALE else state
+            for pid, state in states.items()
+            if state != ProcessOwnership.DEAD
+        }
+        known = {
+            pid: snapshots[pid] if state == ProcessOwnership.OWNED else proven.get(pid)
+            for pid, state in members.items()
+        }
+        self._proven.pop(identity.launch_id, None)
+        if kept := {pid: snapshot for pid, snapshot in known.items() if snapshot}:
+            self._proven[identity.launch_id] = kept
+        return members
+
+    def _inspect_member(
+        self,
+        identity: ProcessIdentity,
+        pid: int,
+        snapshot: _ProcessSnapshot | None,
+        proven: _ProcessSnapshot | None,
+    ) -> ProcessOwnership:
+        """OWNED with the launch id or when proven before, STALE for a process of the group without it,
+        UNKNOWN when it cannot be read, and DEAD when it has ended or is not the task's."""
+        if snapshot is None:
+            group = self._get_group(pid)
+            is_member = group == identity.pgid or (proven is not None and group is not None)
+            return ProcessOwnership.UNKNOWN if is_member else ProcessOwnership.DEAD
+        if snapshot.state == "Z" or snapshot.uid != identity.uid:
+            return ProcessOwnership.DEAD
+        has_launch_id, is_unreadable = self._snapshot_launch_id(pid, snapshot, identity)
+        if has_launch_id or (proven is not None and proven.start_ticks == snapshot.start_ticks):
+            return ProcessOwnership.OWNED
+        if self._get_group(pid) != identity.pgid:
+            return ProcessOwnership.DEAD
+        return ProcessOwnership.UNKNOWN if is_unreadable else ProcessOwnership.STALE
+
+    @staticmethod
+    def _get_group(pid: int) -> int | None:
+        """The process group, also when nothing else can be read: None when the process is gone, and -1
+        when not even the group can be read."""
         try:
-            snapshot = self._read_process(pid)
-            return (
-                snapshot.state != "Z"
-                and snapshot.uid == identity.uid
-                and self._has_launch_id(pid, identity.launch_id)
-            )
-        except (FileNotFoundError, ProcessLookupError, PermissionError, OSError, ValueError):
-            return False
+            return os.getpgid(pid)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            return -1
 
     def is_leader_dead(self, identity: ProcessIdentity) -> bool:
         """Whether the group leader has exited or become a zombie."""
@@ -486,9 +538,9 @@ class ProcessInspector:
             return ProcessOwnership.OWNED
         if snapshot.pgid != identity.pgid:
             return None
-        if launch_unknown:
-            return ProcessOwnership.UNKNOWN
-        return ProcessOwnership.STALE
+        # Without the launch id it may still be the task's: see inspect_members.
+        is_same_user = snapshot.uid == identity.uid
+        return ProcessOwnership.UNKNOWN if launch_unknown or is_same_user else ProcessOwnership.STALE
 
     def _process_snapshot(self, pid: int) -> tuple[_ProcessSnapshot | None, bool]:
         """The process snapshot, and whether a failed read means the state is unknown."""

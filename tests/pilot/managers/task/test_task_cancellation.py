@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -47,11 +50,9 @@ def create_running_task(bench_root: Path) -> TaskStore:
     return store
 
 
-def start_owned_process(
-    store: TaskStore,
-    argv: list[str],
-    launch_id: str = "cancellation-test",
-) -> subprocess.Popen:
+def start_owned_process(store: TaskStore, argv: list[str]) -> subprocess.Popen:
+    # Tests run in parallel, and a task's processes are found by this id on the whole machine.
+    launch_id = secrets.token_hex(16)
     process = subprocess.Popen(
         argv,
         start_new_session=True,
@@ -72,11 +73,10 @@ def stop_process_group(process: subprocess.Popen) -> None:
 
 
 def pid_is_running(pid: int) -> bool:
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().split()[2]
-        return state != "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return False
+    """Asks ps, which also works on macOS."""
+    result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    state = result.stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def test_cancel_terminates_only_the_verified_task_group(tmp_path: Path) -> None:
@@ -205,7 +205,8 @@ def test_cancel_kills_nested_command_session(tmp_path: Path) -> None:
 
     try:
         deadline = time.monotonic() + 5
-        while not child_pid_path.exists() and time.monotonic() < deadline:
+        # The file exists for a moment before the pid is in it.
+        while not (child_pid_path.exists() and child_pid_path.read_text()) and time.monotonic() < deadline:
             time.sleep(0.01)
         child_pid = int(child_pid_path.read_text())
 
@@ -308,3 +309,159 @@ def test_a_task_claimed_by_a_worker_that_stopped_before_starting_it_is_interrupt
     assert store.read_status(TASK_ID) == TaskStatus.FAILED
     assert store.read_metadata(TASK_ID)["failure"] == {"code": "task_interrupted"}
     assert reported == [TASK_ID]
+
+
+# Without line breaks: ps on macOS escapes them, so the wrapper's arguments would not match.
+# Starts a child and records its pid. Options: "cleared" environment, "detached" session, "resistant" to SIGTERM.
+CHILD_CODE = (
+    "import signal,sys,time; from pathlib import Path; "
+    "len(sys.argv) > 2 and signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "Path(sys.argv[1]).touch(); time.sleep(60)"
+)
+PARENT_CODE = (
+    "import subprocess,sys,time; from pathlib import Path; "
+    "options, pid_file = sys.argv[3:], Path(sys.argv[2]); ready = pid_file.with_name('ready'); "
+    "child = subprocess.Popen([sys.executable,'-c',sys.argv[1],str(ready),*(['x'] if 'resistant' in options else [])],"
+    " env={} if 'cleared' in options else None, start_new_session='detached' in options); "
+    "[time.sleep(0.01) for _ in iter(ready.exists, True)]; "
+    "pid_file.write_text(str(child.pid)); child.wait()"
+)
+
+
+@pytest.fixture
+def start_parent(tmp_path: Path) -> Iterator[Callable[..., tuple[TaskStore, subprocess.Popen, int]]]:
+    """Starts a running task with a child: its store, its process and the pid of the child."""
+    started: list[tuple[subprocess.Popen, int]] = []
+
+    def start(*options: str) -> tuple[TaskStore, subprocess.Popen, int]:
+        store, path = create_running_task(tmp_path), tmp_path / "child.pid"
+        argv = [sys.executable, "-c", PARENT_CODE, CHILD_CODE, str(path), *options]
+        task = start_owned_process(store, argv)
+        deadline = time.monotonic() + 5
+        while not (path.exists() and path.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        started.append((task, int(path.read_text())))
+        return store, *started[-1]
+
+    yield start
+    for task, child_pid in started:
+        stop_process_group(task)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
+
+
+def hide_environment(monkeypatch: pytest.MonkeyPatch, manager: TaskProcess, pid: int) -> None:
+    backend = manager._inspector._backend
+    read_environment = backend.has_environment_entry
+
+    def fail_to_read(read_pid: int, entry: str) -> bool:
+        if read_pid == pid:
+            raise PermissionError(pid)
+        return read_environment(read_pid, entry)
+
+    monkeypatch.setattr(backend, "has_environment_entry", fail_to_read)
+
+
+def test_cancel_signals_nothing_while_a_process_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_parent
+) -> None:
+    store, task, child_pid = start_parent()
+    manager = TaskProcess(tmp_path)
+    with monkeypatch.context() as patch:
+        hide_environment(patch, manager, child_pid)
+        with pytest.raises(TaskNotRunningError, match="ownership changed"):
+            manager.cancel(TASK_ID, grace_seconds=0.1)
+
+    assert task.poll() is None
+    assert pid_is_running(child_pid)
+    assert store.read_status(TASK_ID) == TaskStatus.RUNNING
+    assert store.read_process(TASK_ID) is not None
+
+    manager.cancel(TASK_ID, grace_seconds=1)
+    assert store.read_status(TASK_ID) == TaskStatus.KILLED
+    assert not pid_is_running(child_pid)
+
+
+@pytest.mark.parametrize("is_finished", [True, False])
+def test_a_task_blocks_the_queue_while_a_survivor_may_be_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_parent, is_finished: bool
+) -> None:
+    store, task, child_pid = start_parent(*([] if is_finished else ["cleared"]))
+    manager = TaskProcess(tmp_path)
+    if is_finished:
+        manager._mark_killed(TASK_ID)
+        hide_environment(monkeypatch, manager, child_pid)
+    task.kill()
+    task.wait(timeout=5)
+
+    assert manager.reconcile() == TASK_ID
+    # The end of the grace period does not release it: its callback could still run.
+    manager._unknown_since[TASK_ID] -= 61
+    assert manager.reconcile() == TASK_ID
+    assert store.read_process(TASK_ID) is not None
+    assert store.read_status(TASK_ID) == (TaskStatus.KILLED if is_finished else TaskStatus.RUNNING)
+
+    os.kill(child_pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while manager.reconcile() is not None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert store.read_process(TASK_ID) is None
+    assert store.read_status(TASK_ID) == (TaskStatus.KILLED if is_finished else TaskStatus.FAILED)
+
+
+@pytest.mark.parametrize("options", [("cleared",), ("cleared", "resistant")])
+def test_cancel_stops_a_child_that_cleared_its_environment(tmp_path: Path, start_parent, options) -> None:
+    store, task, child_pid = start_parent(*options)
+    # Collect the wrapper, as its worker does.
+    threading.Thread(target=task.wait, daemon=True).start()
+
+    TaskProcess(tmp_path).cancel(TASK_ID, grace_seconds=0.5)
+
+    assert not pid_is_running(child_pid)
+    assert store.read_status(TASK_ID) == TaskStatus.KILLED
+    assert store.read_process(TASK_ID) is None
+
+
+def test_cancel_stops_a_detached_child_that_can_no_longer_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_parent
+) -> None:
+    _, _, child_pid = start_parent("detached")
+    manager = TaskProcess(tmp_path)
+    backend = manager._inspector._backend
+    read_environment, reads = backend.has_environment_entry, []
+
+    def read_once(pid: int, entry: str) -> bool:
+        if pid == child_pid:
+            reads.append(pid)
+            if len(reads) > 1:
+                raise PermissionError(pid)
+        return read_environment(pid, entry)
+
+    monkeypatch.setattr(backend, "has_environment_entry", read_once)
+
+    manager.cancel(TASK_ID, grace_seconds=0.5)
+
+    assert len(reads) > 1
+    assert not pid_is_running(child_pid)
+
+
+def test_cancel_keeps_the_record_when_the_processes_can_no_longer_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_parent
+) -> None:
+    store, _, _ = start_parent("resistant")
+    manager = TaskProcess(tmp_path)
+    mark_killed = manager._mark_killed
+
+    def fail_to_list(*_: object) -> list[int]:
+        raise OSError("cannot list processes")
+
+    def mark_and_break(task_id: str) -> None:
+        mark_killed(task_id)
+        monkeypatch.setattr(manager._inspector._backend, "find_pids", fail_to_list)
+
+    monkeypatch.setattr(manager, "_mark_killed", mark_and_break)
+
+    manager.cancel(TASK_ID, grace_seconds=0.2)
+
+    assert store.read_status(TASK_ID) == TaskStatus.KILLED
+    assert store.read_process(TASK_ID) is not None

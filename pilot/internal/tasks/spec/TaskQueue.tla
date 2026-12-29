@@ -31,7 +31,7 @@ variables
   cbFile = [t \in Tasks |-> FALSE],       \* callbacks.json
   secrets = [t \in Tasks |-> FALSE],      \* secrets.json
   wst = [t \in Tasks |-> "none"],         \* wrapper: none, waiting, live, callback, exited, dead
-  cmd = [t \in Tasks |-> "none"],         \* command child: none, running, ok, fail
+  cmd = [t \in Tasks |-> "none"],         \* command child: none, running, ok, fail, overdue (killed by the time limit)
   cancelReq = [t \in Tasks |-> FALSE],    \* SIGTERM seen by the wrapper
   ready = [t \in Tasks |-> "pending"],    \* ready pipe: pending, ok, closed
   cbRuns = [t \in Tasks |-> <<>>],        \* triggers run, in order
@@ -80,6 +80,12 @@ macro interrupt(t) begin
   procRec[t] := FALSE;
   secrets[t] := FALSE;
   end if;
+end macro;
+
+\* TaskProcess.enforce_timeout: the first signal of the interrupt. The wrapper goes first, or it
+\* sees the command die, finalizes the task as a failed command and starts its callback.
+macro signal_overdue_wrapper(t) begin
+  wst[t] := IF wst[t] \in {"waiting", "live", "callback"} THEN "dead" ELSE wst[t];
 end macro;
 
 \* TaskProcess._abort_start: Popen.kill, remove process.json, then interrupt with no record
@@ -149,6 +155,13 @@ begin
         await Blocking = {} \/ HeadlessGroup /= {};
         goto Reconcile;
       or
+        \* enforce_timeout of a task that an earlier worker started
+        with t \in {u \in Blocking : status[u] = "running"} do
+          current := t;
+          signal_overdue_wrapper(t);
+        end with;
+        goto SignalCommand;
+      or
         await workerCrashes < MaxWorkerCrashes;
         goto Crash;
       end either;
@@ -215,6 +228,22 @@ begin
       \* enforce_timeout: the deadline only runs while the status is running
       \* with blind /proc, interrupt changes nothing and the wait goes on
       await status[current] = "running" /\ ~procBlind;
+      signal_overdue_wrapper(current);
+      goto SignalCommand;
+    or
+      await workerCrashes < MaxWorkerCrashes;
+      goto Crash;
+    end either;
+  SignalCommand:
+    \* the next signal: every pid was checked before the first one, so blind /proc cannot stop it
+    either
+      if cmd[current] = "running" then cmd[current] := "overdue"; end if;
+    or
+      await workerCrashes < MaxWorkerCrashes;
+      goto Crash;
+    end either;
+  InterruptOverdue:
+    either
       interrupt(current);
       goto Reconcile;
     or
@@ -501,7 +530,7 @@ Reconcile == /\ pc[<<"worker", "w">>] = "Reconcile"
              /\ IF drain
                    THEN /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Drained"]
                         /\ UNCHANGED << status, procRec, cbFile, secrets, wst, 
-                                        cmd, cbRuns >>
+                                        cmd, cbRuns, current >>
                    ELSE /\ IF Orphaned /= {}
                               THEN /\ \E t \in Orphaned:
                                         IF ~(procRec[t] /\ procBlind)
@@ -519,7 +548,7 @@ Reconcile == /\ pc[<<"worker", "w">>] = "Reconcile"
                                                                 secrets, wst, 
                                                                 cmd >>
                                    /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
-                                   /\ UNCHANGED << cbFile, cbRuns >>
+                                   /\ UNCHANGED << cbFile, cbRuns, current >>
                               ELSE /\ IF procBlind /\ Recorded /= {}
                                          THEN /\ \/ /\ ~procBlind \/ drain
                                                     /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
@@ -536,7 +565,8 @@ Reconcile == /\ pc[<<"worker", "w">>] = "Reconcile"
                                                          /\ secrets' = [secrets EXCEPT ![t] = FALSE]
                                                          /\ cbFile' = [cbFile EXCEPT ![t] = FALSE]
                                                     /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
-                                              /\ UNCHANGED << status, wst, cmd >>
+                                              /\ UNCHANGED << status, wst, cmd, 
+                                                              current >>
                                          ELSE /\ IF HeadlessGroup /= {}
                                                     THEN /\ \E t \in HeadlessGroup:
                                                               IF ~(procRec[t] /\ procBlind)
@@ -556,17 +586,23 @@ Reconcile == /\ pc[<<"worker", "w">>] = "Reconcile"
                                                                                       cmd >>
                                                          /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
                                                          /\ UNCHANGED << cbFile, 
-                                                                         cbRuns >>
+                                                                         cbRuns, 
+                                                                         current >>
                                                     ELSE /\ IF Blocking /= {}
                                                                THEN /\ \/ /\ Blocking = {} \/ HeadlessGroup /= {}
                                                                           /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
+                                                                          /\ UNCHANGED <<wst, current>>
+                                                                       \/ /\ \E t \in {u \in Blocking : status[u] = "running"}:
+                                                                               /\ current' = t
+                                                                               /\ wst' = [wst EXCEPT ![t] = IF wst[t] \in {"waiting", "live", "callback"} THEN "dead" ELSE wst[t]]
+                                                                          /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "SignalCommand"]
                                                                        \/ /\ workerCrashes < MaxWorkerCrashes
                                                                           /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Crash"]
+                                                                          /\ UNCHANGED <<wst, current>>
                                                                     /\ UNCHANGED << status, 
                                                                                     procRec, 
                                                                                     cbFile, 
                                                                                     secrets, 
-                                                                                    wst, 
                                                                                     cmd, 
                                                                                     cbRuns >>
                                                                ELSE /\ IF DeadRunning /= {}
@@ -607,9 +643,10 @@ Reconcile == /\ pc[<<"worker", "w">>] = "Reconcile"
                                                                                /\ UNCHANGED << status, 
                                                                                                wst, 
                                                                                                cmd >>
+                                                                    /\ UNCHANGED current
              /\ UNCHANGED << seq, nextSeq, cancelReq, ready, workerCrashes, 
                              wrapperCrashes, intent, stops, drain, drains, 
-                             procBlind, blinds, current, me, final, victim >>
+                             procBlind, blinds, me, final, victim >>
 
 ReconcileCleanup == /\ pc[<<"worker", "w">>] = "ReconcileCleanup"
                     /\ IF PendingCleanup /= {}
@@ -714,19 +751,9 @@ WaitForTask == /\ pc[<<"worker", "w">>] = "WaitForTask"
                                                 cmd >>
                      /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
                   \/ /\ status[current] = "running" /\ ~procBlind
-                     /\ IF ~(procRec[current] /\ procBlind)
-                           THEN /\ wst' = [wst EXCEPT ![current] = IF procRec[current] /\ GroupAlive(current) THEN "dead" ELSE wst[current]]
-                                /\ cmd' = [cmd EXCEPT ![current] = IF procRec[current] /\ cmd[current] = "running" THEN "fail" ELSE cmd[current]]
-                                /\ IF status[current] = "running"
-                                      THEN /\ status' = [status EXCEPT ![current] = "failed"]
-                                      ELSE /\ TRUE
-                                           /\ UNCHANGED status
-                                /\ procRec' = [procRec EXCEPT ![current] = FALSE]
-                                /\ secrets' = [secrets EXCEPT ![current] = FALSE]
-                           ELSE /\ TRUE
-                                /\ UNCHANGED << status, procRec, secrets, wst, 
-                                                cmd >>
-                     /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
+                     /\ wst' = [wst EXCEPT ![current] = IF wst[current] \in {"waiting", "live", "callback"} THEN "dead" ELSE wst[current]]
+                     /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "SignalCommand"]
+                     /\ UNCHANGED <<status, procRec, secrets, cmd>>
                   \/ /\ workerCrashes < MaxWorkerCrashes
                      /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Crash"]
                      /\ UNCHANGED <<status, procRec, secrets, wst, cmd>>
@@ -734,6 +761,43 @@ WaitForTask == /\ pc[<<"worker", "w">>] = "WaitForTask"
                                workerCrashes, wrapperCrashes, intent, stops, 
                                drain, drains, procBlind, blinds, current, me, 
                                final, victim >>
+
+SignalCommand == /\ pc[<<"worker", "w">>] = "SignalCommand"
+                 /\ \/ /\ IF cmd[current] = "running"
+                             THEN /\ cmd' = [cmd EXCEPT ![current] = "overdue"]
+                             ELSE /\ TRUE
+                                  /\ cmd' = cmd
+                       /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "InterruptOverdue"]
+                    \/ /\ workerCrashes < MaxWorkerCrashes
+                       /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Crash"]
+                       /\ cmd' = cmd
+                 /\ UNCHANGED << status, seq, nextSeq, procRec, cbFile, 
+                                 secrets, wst, cancelReq, ready, cbRuns, 
+                                 workerCrashes, wrapperCrashes, intent, stops, 
+                                 drain, drains, procBlind, blinds, current, me, 
+                                 final, victim >>
+
+InterruptOverdue == /\ pc[<<"worker", "w">>] = "InterruptOverdue"
+                    /\ \/ /\ IF ~(procRec[current] /\ procBlind)
+                                THEN /\ wst' = [wst EXCEPT ![current] = IF procRec[current] /\ GroupAlive(current) THEN "dead" ELSE wst[current]]
+                                     /\ cmd' = [cmd EXCEPT ![current] = IF procRec[current] /\ cmd[current] = "running" THEN "fail" ELSE cmd[current]]
+                                     /\ IF status[current] = "running"
+                                           THEN /\ status' = [status EXCEPT ![current] = "failed"]
+                                           ELSE /\ TRUE
+                                                /\ UNCHANGED status
+                                     /\ procRec' = [procRec EXCEPT ![current] = FALSE]
+                                     /\ secrets' = [secrets EXCEPT ![current] = FALSE]
+                                ELSE /\ TRUE
+                                     /\ UNCHANGED << status, procRec, secrets, 
+                                                     wst, cmd >>
+                          /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Reconcile"]
+                       \/ /\ workerCrashes < MaxWorkerCrashes
+                          /\ pc' = [pc EXCEPT ![<<"worker", "w">>] = "Crash"]
+                          /\ UNCHANGED <<status, procRec, secrets, wst, cmd>>
+                    /\ UNCHANGED << seq, nextSeq, cbFile, cancelReq, ready, 
+                                    cbRuns, workerCrashes, wrapperCrashes, 
+                                    intent, stops, drain, drains, procBlind, 
+                                    blinds, current, me, final, victim >>
 
 Crash == /\ pc[<<"worker", "w">>] = "Crash"
          /\ workerCrashes' = workerCrashes + 1
@@ -755,8 +819,8 @@ Drained == /\ pc[<<"worker", "w">>] = "Drained"
                            blinds, me, final, victim >>
 
 worker == Reconcile \/ ReconcileCleanup \/ ClaimNext \/ StartProcess
-             \/ WriteProcess \/ SignalReady \/ WaitForTask \/ Crash
-             \/ Drained
+             \/ WriteProcess \/ SignalReady \/ WaitForTask \/ SignalCommand
+             \/ InterruptOverdue \/ Crash \/ Drained
 
 Environment == /\ pc[<<"env", "e">>] = "Environment"
                /\ \/ /\ stops < MaxStops /\ intent = "running"
@@ -1107,7 +1171,7 @@ Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 TypeOK ==
   /\ \A t \in Tasks : status[t] \in {"none", "queued", "running", "rejected"} \cup Terminal
   /\ \A t \in Tasks : wst[t] \in {"none", "waiting", "live", "callback", "exited", "dead"}
-  /\ \A t \in Tasks : cmd[t] \in {"none", "running", "ok", "fail"}
+  /\ \A t \in Tasks : cmd[t] \in {"none", "running", "ok", "fail", "overdue"}
 
 \* The worker runs one task at a time
 OneRunningTask == Cardinality({t \in Tasks : status[t] = "running"}) <= 1
@@ -1129,6 +1193,9 @@ CommandOnlyAfterClaim == \A t \in Tasks : cmd[t] /= "none" => status[t] \in {"ru
 CallbackMatchesStatus ==
   \A t \in Tasks : \A i \in DOMAIN cbRuns[t] :
     status[t] \in Terminal /\ cbRuns[t][i] = TriggerOf(status[t])
+
+\* The wrapper never finalizes a task whose command the time limit killed: the worker records task_timeout
+TimeoutEndsTheTask == \A t \in Tasks : cmd[t] = "overdue" => wst[t] \notin {"callback", "exited"}
 
 \* Breaks with a wrapper crash: callbacks are at least once (see README)
 CallbackAtMostOnce == \A t \in Tasks : Len(cbRuns[t]) <= 1
