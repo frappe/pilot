@@ -129,6 +129,69 @@ def _split_percent(line: str) -> tuple[str, int | None]:
     return line[: match.start()], min(int(match[1]), 100)
 
 
+def _replay_step(steps: list[TaskStep], line: str) -> bool:
+    """Fold one display line's STEP marker into the steps, as a whole-log parse would.
+    Returns whether the line is a STEP marker."""
+    if match := TaskReader.step_re.match(line):
+        if steps and steps[-1]["status"] == "running":
+            steps[-1]["status"] = "done"
+        if match[1] != "done":
+            key, started_at, icon, label = match.groups()
+            steps.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "icon": icon or None,
+                    "status": "running",
+                    "started_at": float(started_at),
+                }
+            )
+        return True
+    if failed := TaskReader.step_failed_re.match(line):
+        for step in steps:
+            if step["key"] == failed[1]:
+                step["status"] = "failed"
+    return False
+
+
+def _scan_progress(output_path: Path) -> tuple[list[TaskStep], str, str]:
+    """(steps, last line, running step's last line) of a log: display-match only the
+    STEP-bearing lines and scan back from the end for the latest line."""
+    try:
+        data = output_path.read_bytes()
+    except FileNotFoundError:
+        return [], "", ""
+    steps: list[TaskStep] = []
+    last_step_end = 0
+    pos = 0
+    while (occurrence := data.find(b"STEP", pos)) != -1:
+        line_start = data.rfind(b"\n", 0, occurrence) + 1
+        newline = data.find(b"\n", occurrence)
+        line_end = len(data) if newline == -1 else newline
+        line = display_line(data[line_start:line_end].decode("utf-8", errors="replace"))
+        if _replay_step(steps, line):
+            last_step_end = line_end
+        pos = line_end + 1
+    last_line, last_line_start = _last_display_line(data)
+    return steps, last_line, last_line if last_line_start > last_step_end else ""
+
+
+def _last_display_line(data: bytes) -> tuple[str, int]:
+    """The last non-empty, non-marker display line and its byte start, scanned back
+    from the end of the log."""
+    end = len(data)
+    while end > 0:
+        prev = data.rfind(b"\n", 0, end)
+        start = prev + 1
+        line = display_line(data[start:end].decode("utf-8", errors="replace"))
+        if (stripped := line.strip()) and not (
+            TaskReader.step_re.match(line) or TaskReader.step_failed_re.match(line)
+        ):
+            return stripped, start
+        end = prev
+    return "", 0
+
+
 class TaskReader:
     step_re = re.compile(r"^STEP ([\w-]+),([\d.]+)(?:,([\w-]+))? ?(.*)$")
     step_failed_re = re.compile(r"^STEP-FAILED ([\w-]+),")
@@ -173,48 +236,37 @@ class TaskReader:
     def read_task(self, task_id: str) -> TaskInfo:
         """One task; raise when it does not exist."""
         task_dir = self._files.existing_task_dir(task_id)
-        return _read_task_dir(self, task_dir, self._queue.positions())
+        return _read_task_dir(self, task_dir, None)
 
     def read_output(self, task_id: str, lines: int | None = None) -> list[str]:
-        """The task output lines, or the last ones."""
-        self.read_task(task_id)  # validates task_id and existence
-        output_path = self._bench_root / "tasks" / task_id / "output.log"
-        if not output_path.exists():
+        """The task output lines, or the last ones, read back from the end of the log."""
+        output_path = self._files.existing_task_dir(task_id) / "output.log"
+        try:
+            size = output_path.stat().st_size
+        except FileNotFoundError:
             return []
-        with open(output_path, "r", errors="replace", newline="") as f:
-            text = f.read()
-        all_lines = [display_line(line) for line in text.split("\n")]
-        while all_lines and not all_lines[-1]:
-            all_lines.pop()
-        if lines is None:
-            return all_lines
-        return all_lines[-lines:]
+        wanted = lines if lines and lines > 0 else None
+        block = 65536 if wanted else size
+        with open(output_path, "rb") as f:
+            while True:
+                start = max(0, size - block)
+                f.seek(start)
+                segments = f.read().split(b"\n")
+                if start:
+                    segments = segments[1:]
+                while segments and not display_line(segments[-1].decode("utf-8", errors="replace")):
+                    segments.pop()
+                if not start or (wanted is not None and len(segments) >= wanted):
+                    display = [
+                        display_line(segment.decode("utf-8", errors="replace")) for segment in segments
+                    ]
+                    return display if lines is None else display[-lines:]
+                block *= 2
 
     def get_progress(self, task: TaskInfo) -> TaskProgress:
         """The steps from the task's STEP markers, the running step's latest output line,
         and the task's last output line when it failed."""
-        steps: list[TaskStep] = []
-        last_line = step_line = ""
-        for line in self.read_output(task.task_id):
-            if match := self.step_re.match(line):
-                if steps and steps[-1]["status"] == "running":
-                    steps[-1]["status"] = "done"
-                step_line = ""
-                if match[1] != "done":
-                    key, started_at, icon, label = match.groups()
-                    steps.append(
-                        {
-                            "key": key,
-                            "label": label,
-                            "icon": icon or None,
-                            "status": "running",
-                            "started_at": float(started_at),
-                        }
-                    )
-            elif match := self.step_failed_re.match(line):
-                steps = [{**step, "status": "failed"} if step["key"] == match[1] else step for step in steps]
-            elif line.strip():
-                last_line = step_line = line.strip()
+        steps, last_line, step_line = _scan_progress(task.output_path)
 
         # A task can end without a closing marker, so its last step takes the task's outcome.
         if steps and steps[-1]["status"] == "running" and not task.status.is_active:
@@ -310,7 +362,7 @@ class TaskReader:
 def _read_task_dir(
     reader: TaskReader,
     task_dir: Path,
-    queue_positions: dict[str, int],
+    queue_positions: dict[str, int] | None,
 ) -> TaskInfo:
     """The task from its directory."""
     meta = json.loads((task_dir / "meta.json").read_text())
@@ -326,6 +378,11 @@ def _read_task_dir(
         raw_status = status_file.read_text().strip()
 
     effective_status = parse_task_status(raw_status)
+
+    queue_position = None
+    if effective_status == TaskStatus.QUEUED:
+        positions = queue_positions if queue_positions is not None else reader._queue.positions()
+        queue_position = positions.get(meta["task_id"])
 
     queued_at_value = meta.get("queued_at") or meta.get("started_at")
     queued_at = datetime.fromisoformat(queued_at_value)
@@ -343,8 +400,6 @@ def _read_task_dir(
         finished_at=finished_at,
         exit_code=meta.get("exit_code"),
         output_path=task_dir / "output.log",
-        queue_position=(
-            queue_positions.get(meta["task_id"]) if effective_status == TaskStatus.QUEUED else None
-        ),
+        queue_position=queue_position,
         failure=safe_task_failure(meta.get("failure"), effective_status),
     )
