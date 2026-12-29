@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+
 import pytest
 from quart import Quart
 
@@ -54,6 +57,22 @@ def _no_privileged_certificate_reads(monkeypatch):
     monkeypatch.setattr("pilot.managers.nginx.NginxManager.has_cert", lambda self, site: False)
     monkeypatch.setattr("pilot.managers.nginx.cert_files_exist", lambda domain: False)
     monkeypatch.setattr("pilot.core.bench.certificates.read_certificate", lambda cert_file: (None, []))
+
+
+@pytest.fixture(scope="session")
+def _empty_crontab(tmp_path_factory) -> Path:
+    """A folder with a `crontab` command that has no entries and drops what it is given."""
+    folder = tmp_path_factory.mktemp("crontab")
+    command = folder / "crontab"
+    command.write_text('#!/bin/sh\n[ "$1" = - ] && exec cat >/dev/null\necho "no crontab" >&2\nexit 1\n')
+    command.chmod(0o755)
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def _no_host_crontab(monkeypatch, _empty_crontab):
+    """The first registry refresh installs a cron entry, which must not reach the user's crontab."""
+    monkeypatch.setenv("PATH", f"{_empty_crontab}{os.pathsep}{os.environ['PATH']}")
 
 
 @pytest.fixture(autouse=True)
