@@ -17,7 +17,7 @@ jobs:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'skip-backend'))
     # 24.04 ships nginx 1.24; production deploys emit ssl_reject_handshake,
     # which needs nginx >= 1.19.4 (22.04 only has 1.18 and fails nginx -t).
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SELF_HOSTED_RUNNERS == 'true' && !github.event.pull_request.head.repo.fork && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 90
 
     steps:
