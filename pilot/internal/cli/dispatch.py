@@ -98,11 +98,14 @@ def load_bench(context: CliContext, require_explicit: bool = False) -> "Bench":
 
 
 def strip_bench_flag(args: list[str]) -> tuple[str | None, list[str]]:
-    """The --bench value and the remaining arguments without it."""
+    """The --bench value and the remaining arguments without it. Everything after a `--`
+    belongs to the command being run."""
     bench_name = None
-    remaining = []
+    remaining: list[str] = []
     skip_next = False
-    for arg in args:
+    for index, arg in enumerate(args):
+        if arg == "--" and not skip_next:
+            return bench_name, remaining + args[index:]
         if skip_next:
             bench_name = arg
             skip_next = False
@@ -248,10 +251,12 @@ def run_native(context: CliContext, remaining: list[str]) -> None:
 
 
 def report_elapsed(elapsed: float) -> None:
-    """Print the elapsed time for commands that took two seconds or more."""
+    """Print the elapsed time for commands that took two seconds or more. It goes to stderr,
+    so it never ends up in output that a script parses."""
     if elapsed >= 2:
         minutes, seconds = divmod(int(elapsed), 60)
-        print(f"\nDone in {minutes}m {seconds}s" if minutes else f"\nDone in {seconds}s")
+        message = f"\nDone in {minutes}m {seconds}s" if minutes else f"\nDone in {seconds}s"
+        print(message, file=sys.stderr)
 
 
 def available_hint(benches_dir: Path, sort: bool = False) -> str:

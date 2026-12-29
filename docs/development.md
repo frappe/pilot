@@ -5,7 +5,8 @@ Develop a Frappe app the way most repositories work: clone it, set it up, start 
 ```sh
 git clone https://github.com/frappe/gameplan && cd gameplan
 pilot dev setup     # bench, Frappe, site, app installed. Safe to run again.
-pilot dev start     # foreground dev server. Ctrl-C stops everything.
+pilot dev start     # dev server in the background. Returns once the site answers.
+pilot dev stop
 ```
 
 The repository stays your own checkout. Pilot creates a bench for it in the benches directory and links the repository into that bench's `apps/`:
@@ -16,7 +17,7 @@ benches/dev-gameplan/              created by pilot dev setup
   bench.toml                       [[apps]] name = "gameplan", path = "~/Projects/gameplan"
   apps/frappe                      cloned by Pilot
   apps/gameplan  ->  ~/Projects/gameplan
-  sites/dev-gameplan.localhost/    developer_mode on, Administrator / admin, no scheduled backups
+  sites/dev-gameplan.localhost/    developer_mode and tests on, Administrator / admin, no scheduled backups
 ```
 
 ## Setup
@@ -45,6 +46,17 @@ Both follow the bench, not the command, so `pilot start` inside the repository r
 The repository's real path is outside the bench, so tools that look for the bench by walking up from the app cannot find it. Pilot sets `FRAPPE_BENCH_PATH` for asset builds and the `dev` script instead. Apps built with frappe-ui need a frappe-ui version that reads it. Older versions fail to build the frontend and cannot resolve imports such as `../../../../sites/common_site_config.json`.
 
 The site is served at `http://dev-<folder>.localhost:<port>`. Browsers resolve every `*.localhost` name to this machine, and each checkout gets its own name, so logins in two checkouts do not overwrite each other's cookies.
+
+`pilot dev start` writes the output to `logs/dev.log` in the bench, and each start begins a new log. See [Commands](commands.md) for the options.
+
+```sh
+pilot dev info --json             # URL, paths, ports and health
+pilot dev logs -n 50 --grep Error
+pilot dev exec -- python x.py     # the bench's Python and environment, in the current directory
+pilot frappe --site SITE run-tests --module my_app.tests.test_x
+```
+
+`info --json` reports the port realtime really uses. In lite mode that is the web port, not `socketio_port` from `bench.toml`. Pass `--no-watch` to save the asset watcher's memory when you do not change Desk bundles.
 
 ## Worktrees
 

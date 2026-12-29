@@ -1183,13 +1183,11 @@ def test_start_dev_initialized_stops_then_starts(tmp_path: Path) -> None:
     _mark_initialized(bench)
     with (
         patch("pilot.managers.processes.local.ProcessManager.stop") as stop,
-        patch.object(BenchRuntime, "_rebuild_manager_config") as rebuild,
         patch.object(BenchRuntime, "_ensure_admin_dist"),
         patch("pilot.managers.processes.local.ProcessManager.start") as start,
     ):
         BenchRuntime(bench).start(lambda _message: None)
     stop.assert_called_once()
-    rebuild.assert_called_once()
     start.assert_called_once()
 
 

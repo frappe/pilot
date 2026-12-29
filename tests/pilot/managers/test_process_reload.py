@@ -2,16 +2,33 @@
 
 from __future__ import annotations
 
+import ctypes
+import os
 import signal
+import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import ANY
 
 import pytest
 
+from pilot.exceptions import BenchError
 from pilot.managers.processes.definitions import ProcessDefinition
 from pilot.managers.processes.local import ProcessManager
+from pilot.managers.processes.spawned import (
+    RUNNER_VARIABLE,
+    WIZARD_VARIABLE,
+    PidFile,
+    find_pids,
+    is_group_running,
+    parse_process_arguments,
+    read_ps,
+    read_start,
+    stop_groups,
+)
 from tests.pilot.managers.test_managers_extra import make_bench
 
 
@@ -51,7 +68,7 @@ def test_reload_request_restarts_web_but_not_admin(tmp_path: Path, monkeypatch) 
     originals = {name: proc.pid for name, proc in manager._procs.items()}
 
     terminated: list[int] = []
-    monkeypatch.setattr(manager, "_terminate", lambda proc: terminated.append(proc.pid))
+    monkeypatch.setattr(manager, "_terminate", lambda proc: not terminated.append(proc.pid))
     monkeypatch.setattr(manager, "_spawn", lambda pd: manager._procs.__setitem__(pd.name, "restarted"))
 
     manager.reload_request_file.write_text("web")
@@ -74,7 +91,7 @@ def test_workload_reload_skips_admin_and_redis(tmp_path: Path, monkeypatch) -> N
     manager._procs = dict.fromkeys(definitions, "running")
 
     restarted: list[str] = []
-    monkeypatch.setattr(manager, "_terminate", lambda proc: None)
+    monkeypatch.setattr(manager, "_terminate", lambda proc: True)
     monkeypatch.setattr(manager, "_spawn", lambda pd: restarted.append(pd.name))
 
     manager.reload_request_file.write_text("workload")
@@ -191,7 +208,7 @@ from types import SimpleNamespace
 from pilot.managers.processes.definitions import ProcessDefinition
 from pilot.managers.processes.local import ProcessManager
 
-bench = SimpleNamespace(config=SimpleNamespace(watch_admin_js=False), pids_path=Path(sys.argv[1]))
+bench = SimpleNamespace(config=SimpleNamespace(watch_admin_js=False), pids_path=Path(sys.argv[1]), path=Path(sys.argv[1]))
 manager = ProcessManager(bench)
 definition = ProcessDefinition(
     name="probe",
@@ -240,3 +257,383 @@ def test_failed_critical_launch_stops_the_running_processes(tmp_path: Path, monk
 
     assert running.poll() is not None
     assert signal.getsignal(signal.SIGTERM) is sigterm
+
+
+def _pretend_reuse(pid_file: Path) -> None:
+    """Record another start, as if the pid had belonged to an earlier process a moment ago."""
+    pid = pid_file.read_text().splitlines()[0]
+    pid_file.write_text(f"{pid}\nan earlier start\n")
+
+
+def test_processes_of_a_killed_runner_are_stopped(tmp_path: Path, monkeypatch, start_process) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    pids = manager.bench.pids_path
+    leftovers = [start_process(pid_file=pids / f"{name}.pid") for name in ("web", "redis_cache")]
+    # The test is their parent, so they stay zombies until something waits for them.
+    for process in leftovers:
+        threading.Thread(target=process.wait, daemon=True).start()
+
+    assert manager.stop_orphans() is True
+
+    assert all(process.wait(timeout=5) == -signal.SIGTERM for process in leftovers)
+    assert not list(pids.glob("*.pid"))
+    assert manager.stop_orphans() is False
+
+
+def test_an_unrelated_process_that_reused_a_pid_is_left_alone(
+    tmp_path: Path, monkeypatch, start_process
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    pid_file = manager.bench.pids_path / "web.pid"
+    process = start_process(pid_file=pid_file)
+    _pretend_reuse(pid_file)
+
+    assert manager.stop_orphans() is False
+
+    assert process.poll() is None
+
+
+def test_a_reused_runner_pid_is_neither_running_nor_stopped(
+    tmp_path: Path, monkeypatch, start_process
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    process = start_process(pid_file=manager.pid_file)
+    _pretend_reuse(manager.pid_file)
+
+    assert manager.is_running() is False
+    with pytest.raises(BenchError, match="not running"):
+        manager.stop()
+
+    assert process.poll() is None
+
+
+@pytest.mark.parametrize("pid", ["0", "-1", "", "x"])
+def test_an_invalid_runner_pid_is_not_running(tmp_path: Path, monkeypatch, pid: str) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    manager.pid_file.write_text(pid)
+
+    assert manager.is_running() is False
+
+
+def test_a_second_runner_leaves_the_first_ones_processes_alone(
+    tmp_path: Path, monkeypatch, start_process
+) -> None:
+    first = _manager(tmp_path, monkeypatch)
+    second = ProcessManager(first.bench)
+    second.claim_timeout_seconds = 0
+
+    with first.claim(0):
+        PidFile(first.pid_file).write(os.getpid())
+        web = start_process(pid_file=first.bench.pids_path / "web.pid")
+        with pytest.raises(BenchError, match="already running"):
+            second.start()
+        assert second.stop_orphans() is False
+        assert second.is_running() is True
+
+    assert web.poll() is None
+
+
+def test_stop_without_a_runner_only_stops_its_own_wizard(tmp_path: Path, monkeypatch, start_process) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    config = manager.bench.config
+    root = str(manager.bench.path)
+    listen = """
+import socket, sys, time
+server = socket.create_server(("127.0.0.1", 0))
+print(server.getsockname()[1], flush=True)
+time.sleep(60)
+"""
+
+    def start(*arguments: str, **environment: str) -> tuple[subprocess.Popen, int]:
+        """A server and its port."""
+        command = [sys.executable, "-c", listen, *arguments]
+        process = start_process(*command, stdout=subprocess.PIPE, env={**os.environ, **environment})
+        return process, int(process.stdout.readline())
+
+    def start_wizard(bench_root: str, *arguments: str, **environment: str) -> tuple[subprocess.Popen, int]:
+        command = ["-m", "admin.backend.run_server", "--bench-root", bench_root, "--wizard"]
+        return start(*command, *arguments, **environment)
+
+    web, config.http_port = start()
+    others = [
+        web,
+        start_wizard("/elsewhere", **{WIZARD_VARIABLE: "/elsewhere"})[0],
+        # For example a shell whose script mentions the wizard.
+        start_wizard(root)[0],
+        # An argument that looks like the variable.
+        start_wizard(root, f"{WIZARD_VARIABLE}={root}")[0],
+    ]
+
+    with pytest.raises(BenchError, match="not running"):
+        manager.stop()
+
+    wizard, config.admin.port = start_wizard(root, **{WIZARD_VARIABLE: root})
+    manager.stop()
+    assert wizard.wait(timeout=5) == -signal.SIGTERM
+    assert [other.poll() for other in others] == [None] * len(others)
+
+
+def test_a_command_line_that_is_not_text_does_not_hide_the_others(tmp_path: Path, monkeypatch) -> None:
+    ps = tmp_path / "ps"
+    ps.write_text("#!/bin/sh\nprintf '  41 other \\377\\n  42 find-me\\nfind-me on a second line\\n'\n")
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+
+    assert find_pids("find-me") == {42}
+
+
+def test_a_reload_does_not_replace_a_process_that_cannot_be_stopped(
+    tmp_path: Path, monkeypatch, start_process
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    pid_file = manager.bench.pids_path / "web.pid"
+    process = manager._procs["web"] = start_process(pid_file=pid_file)
+    record = pid_file.read_text()
+    manager.reload_request_file.write_text("web")
+    monkeypatch.setattr("pilot.managers.processes.local.stop_groups", lambda groups, *_, **__: list(groups))
+
+    manager._apply_reload_request({"web": _definition("web")})
+
+    assert manager._procs["web"] is process
+    assert pid_file.read_text() == record
+
+
+def test_a_group_member_that_outlives_its_leader_is_killed(start_process) -> None:
+    script = "(trap '' TERM; echo ready; while :; do sleep 0.1; done) & wait"
+    leader = start_process("sh", "-c", script, stdout=subprocess.PIPE)
+    leader.stdout.readline()
+
+    stop_groups([leader.pid], 0.5, reap=leader.poll)
+
+    assert leader.returncode == -signal.SIGTERM
+    command = ["ps", "-A", "-o", "pgid=", "-o", "stat="]
+    rows = [line.split() for line in subprocess.check_output(command, text=True).splitlines()]
+    # An orphan that was killed stays in the group as a zombie until init reaps it.
+    assert all(state.startswith("Z") for group, state in rows if int(group) == leader.pid)
+
+
+def test_a_refused_signal_does_not_end_the_wait_for_a_group(monkeypatch, start_process) -> None:
+    """macOS refuses to signal a group whose last process is exiting."""
+    process = start_process("sleep", "0.5")
+
+    def refuse(group: int, number: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr("pilot.managers.processes.spawned.os.killpg", refuse)
+
+    assert stop_groups([process.pid], 5, reap=process.poll) == []
+    assert process.returncode == 0
+
+
+def test_a_stop_while_processes_start_is_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    spawn = manager._spawn
+
+    def spawn_and_stop(definition: ProcessDefinition) -> None:
+        spawn(definition)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(manager, "_spawn", spawn_and_stop)
+    sleeping = [
+        ProcessDefinition(name=name, argv=["sleep", "30"], log_file=Path("/dev/null"))
+        for name in ("web", "x")
+    ]
+
+    manager._run_processes(sleeping)
+
+    assert list(manager._procs) == ["web"]
+    assert manager._procs["web"].returncode == -signal.SIGTERM
+
+
+def test_a_stop_while_exits_are_checked_is_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    reap = manager._reap_exited
+
+    def stop_and_reap(is_critical: dict[str, bool]) -> str | None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        return reap(is_critical)
+
+    monkeypatch.setattr(manager, "_reap_exited", stop_and_reap)
+
+    manager._run_processes([ProcessDefinition(name="web", argv=["sleep", "30"], log_file=Path("/dev/null"))])
+
+    assert manager._procs["web"].returncode == -signal.SIGTERM
+
+
+def test_a_file_of_an_older_pilot_never_kills_its_process(tmp_path: Path, monkeypatch, start_process) -> None:
+    """It holds only a pid, which another process may have by now."""
+    manager = _manager(tmp_path, monkeypatch)
+    process = start_process()
+    for name in ("bench", "web"):
+        (manager.bench.pids_path / f"{name}.pid").write_text(str(process.pid))
+
+    with pytest.raises(BenchError, match="not running"):
+        manager.stop()
+
+    assert process.poll() is None
+
+
+def test_a_start_keeps_the_record_of_a_leftover_it_cannot_identify(
+    tmp_path: Path, monkeypatch, start_process
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(manager, "write_config", lambda: None)
+    monkeypatch.setattr(manager.bench, "write_common_site_config", lambda: None)
+    web = ProcessDefinition(name="web", argv=["true"], log_file=Path("/dev/null"))
+    monkeypatch.setattr(manager, "_process_definitions", lambda: [web])
+    pid_file = manager.bench.pids_path / "web.pid"
+    leftover = start_process(pid_file=pid_file)
+    record = pid_file.read_text()
+    monkeypatch.setattr(PidFile, "is_group_of", lambda *_: False)
+
+    with pytest.raises(BenchError, match=f"kill -9 -- -{leftover.pid}"):
+        manager.start()
+
+    assert pid_file.read_text() == record
+    assert leftover.poll() is None
+
+
+def _has_ended(pid: int) -> bool:
+    """Whether the process is gone or a zombie."""
+    state = read_ps(pid, "stat")
+    return not state or state.startswith("Z")
+
+
+def test_a_leftover_that_sigkill_does_not_end_keeps_its_record(
+    tmp_path: Path, monkeypatch, start_process
+) -> None:
+    """A process in uninterruptible I/O outlives SIGKILL."""
+    manager = _manager(tmp_path, monkeypatch)
+    pid_file = manager.bench.pids_path / "web.pid"
+    start_process(pid_file=pid_file)
+    monkeypatch.setattr("pilot.managers.processes.local.stop_groups", lambda groups, *_: list(groups))
+
+    for stop in (manager.clear_leftovers, manager.stop_orphans, manager.stop):
+        with pytest.raises(BenchError, match="could not stop it"):
+            stop()
+
+    assert pid_file.exists()
+
+
+def test_stop_groups_names_the_groups_that_did_not_end(monkeypatch) -> None:
+    monkeypatch.setattr("pilot.managers.processes.spawned.signal_group", lambda group, number: True)
+    monkeypatch.setattr("pilot.managers.processes.spawned.is_group_running", lambda group: group == 7)
+
+    assert stop_groups([6, 7], 0.1) == [7]
+
+
+def test_a_group_counts_as_running_when_it_cannot_be_listed(
+    tmp_path: Path, monkeypatch, start_process
+) -> None:
+    process = start_process()
+    ps = tmp_path / "ps"
+    ps.write_text("#!/bin/sh\nexit 1\n")
+    ps.chmod(0o755)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+        assert is_group_running(process.pid) is True
+    process.kill()
+    process.wait()
+    assert is_group_running(process.pid) is False
+
+
+def test_the_macos_environment_leaves_out_the_arguments() -> None:
+    information = (
+        struct.pack("=i", 3)
+        + b"/usr/bin/python\0\0\0\0\0"
+        + b"python\0\0BENCH=/argument\0"
+        + b"PATH=/bin\0BENCH=/environment\0\0ptr_munge=1\0"
+    )
+
+    assert parse_process_arguments(information) == [b"PATH=/bin", b"BENCH=/environment"]
+    assert parse_process_arguments(b"") == []
+
+
+def test_a_deleted_bench_cannot_be_claimed(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(manager.bench, "path", tmp_path / "gone")
+
+    with pytest.raises(BenchError, match="was deleted"), manager.claim(0):
+        pass
+
+
+def test_the_macos_start_has_microseconds(monkeypatch) -> None:
+    def fill(pid: int, flavor: int, argument: object, buffer: ctypes.Array, size: int) -> int:
+        struct.pack_into("=QQ", buffer, size - 16, 1700000000, 42)
+        return size if pid == 5 else 0
+
+    monkeypatch.setattr("pilot.managers.processes.spawned.sys.platform", "darwin")
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: SimpleNamespace(proc_pidinfo=fill))
+
+    assert read_start(5) == "1700000000.000042"
+    assert read_start(6) == ""
+
+
+def test_an_unreaped_leader_does_not_hide_its_group(tmp_path: Path, monkeypatch, start_process) -> None:
+    """A container without an init process never reaps a leftover leader."""
+    manager = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(manager, "stop_grace_seconds", 0.2)
+    leader = start_process(
+        "sh", "-c", "sleep 60 & echo $!", stdout=subprocess.PIPE, pid_file=manager.bench.pids_path / "web.pid"
+    )
+    member = int(leader.stdout.readline())
+    os.waitid(os.P_PID, leader.pid, os.WEXITED | os.WNOWAIT)
+
+    assert manager.stop_orphans() is True
+
+    assert _has_ended(member)
+
+
+@pytest.mark.parametrize("is_ours", [True, False])
+def test_a_leftover_group_without_its_leader_needs_the_marker(
+    tmp_path: Path, monkeypatch, is_ours: bool, start_process
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    root = str(manager.bench.path) if is_ours else "/elsewhere"
+    pid_file = manager.bench.pids_path / "web.pid"
+    # macOS hides the environment of its own programs, such as sleep.
+    script = '"$0" -c "import time; time.sleep(60)" & echo $!; read line'
+    environment = {**os.environ, RUNNER_VARIABLE: root}
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE}
+    leader = start_process("sh", "-c", script, sys.executable, pid_file=pid_file, env=environment, **pipes)
+    member = int(leader.stdout.readline())
+    leader.stdin.close()
+    leader.wait(timeout=5)
+
+    if is_ours:
+        assert manager.stop_orphans() is True
+    else:
+        with pytest.raises(BenchError, match="could not stop it"):
+            manager.stop_orphans()
+
+    # An unproven leftover is reported again next time.
+    assert pid_file.exists() is not is_ours
+    assert _has_ended(member) is is_ours
+    if not is_ours:
+        os.kill(member, signal.SIGKILL)
+
+
+def test_spawned_processes_carry_the_marker(tmp_path: Path, monkeypatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    output = tmp_path / "bench"
+    argv = ["sh", "-c", f'printf %s "${RUNNER_VARIABLE}" > "$0"', str(output)]
+    manager._spawn(ProcessDefinition(name="probe", argv=argv, log_file=Path("/dev/null")))
+
+    manager._procs["probe"].wait(timeout=5)
+
+    assert output.read_text() == str(manager.bench.path)
+
+
+def test_each_ps_field_has_its_own_option(monkeypatch) -> None:
+    """BSD ps reads `-o stat=,etime=` as one field with a header."""
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "S 00:01\n", "")
+
+    monkeypatch.setattr("pilot.managers.processes.spawned.subprocess.run", run)
+
+    read_ps(1, "stat", "etime")
+
+    assert commands[0][2:6] == ["-o", "stat=", "-o", "etime="]

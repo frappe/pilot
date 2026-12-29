@@ -39,14 +39,14 @@ class BenchRuntime:
         manager = PostgresManager(config.postgres) if config.db_type == "postgres" else MariaDBManager(config.mariadb)
         return manager.config.existing or manager.is_reachable()
 
-    def start(self, on_progress: Callable[[str], None]) -> None:
+    def start(self, on_progress: Callable[[str], None], replace: bool = True) -> None:
         """Start the bench in development, production or setup mode."""
         self.bench.site_aliases.release_expired()
         initialized = self.bench.is_initialized
         process_manager = self.bench.config.production.process_manager
 
         if not process_manager:
-            self._start_development(initialized, on_progress)
+            self._start_development(initialized, on_progress, replace)
             return
 
         manager = self._production_manager(process_manager)
@@ -152,21 +152,23 @@ class BenchRuntime:
         self._install_python_requirements(on_progress)
         self._install_js_requirements(on_progress)
 
-    def _start_development(self, initialized: bool, on_progress: Callable[[str], None]) -> None:
+    def _start_development(
+        self, initialized: bool, on_progress: Callable[[str], None], replace: bool = True
+    ) -> None:
         """Start the development processes."""
         from pilot.managers.processes.local import ProcessManager
 
-        try:
-            ProcessManager(self.bench).stop()
-        except Exception as exc:
-            logging.debug("Best-effort stop of a stale process manager failed: %s", exc)
+        if replace:
+            try:
+                ProcessManager(self.bench).stop()
+            except Exception as exc:
+                logging.debug("Best-effort stop of a stale process manager failed: %s", exc)
         if not initialized:
             self._start_wizard(on_progress)
             return
         self._warn_fixed_dev_site(on_progress)
         self._warn_missing_python_reloader(on_progress)
         manager = ProcessManager(self.bench)
-        self._rebuild_manager_config(manager)
         if self.bench.config.admin.enabled and not manager.watch_admin_js:
             self._ensure_admin_dist(on_progress)
         manager.start()
@@ -252,6 +254,7 @@ class BenchRuntime:
         from admin.backend.frontend import ensure_admin_frontend, is_admin_frontend_built
         from pilot.core.server import Server
         from pilot.managers.environment import AdminEnvManager
+        from pilot.managers.processes.spawned import WIZARD_VARIABLE
 
         root = Server().root
         admin_mgr = AdminEnvManager(root)
@@ -265,7 +268,7 @@ class BenchRuntime:
         on_progress(f"  Open http://localhost:{port}/?sid={self.bench.issue_setup_link()} in your browser")
         on_progress("  The link signs you in and expires in an hour.\n")
 
-        env = {**os.environ, "PYTHONPATH": str(root)}
+        env = {**os.environ, "PYTHONPATH": str(root), WIZARD_VARIABLE: str(self.bench.path)}
         subprocess.run(
             [
                 str(admin_mgr.python),

@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,19 +16,18 @@ from pilot.exceptions import BenchError
 from pilot.managers.environment import AdminEnvManager
 from pilot.managers.gunicorn import GunicornManager
 from pilot.managers.processes.definitions import ProcessDefinition, ProcessDefinitionBuilder, ProcessState
+from pilot.managers.processes.spawned import (
+    RUNNER_VARIABLE,
+    WIZARD_VARIABLE,
+    PidFile,
+    find_pids,
+    has_variable,
+    locked_directory,
+    stop_groups,
+)
 
 if TYPE_CHECKING:
     from pilot.core.bench import Bench
-
-
-def _live_pid(pid_file: Path) -> int | None:
-    """The pid in the file while that process is alive."""
-    try:
-        pid = int(pid_file.read_text().strip())
-        os.kill(pid, 0)
-    except (ValueError, OSError):
-        return None
-    return pid
 
 
 def _tcp_port_open(port: int, host: str = "127.0.0.1") -> bool:
@@ -42,24 +41,6 @@ def _tcp_port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def _pids_listening(port: int) -> set[int]:
-    """PIDs listening on port (this user), via ss."""
-    try:
-        result = subprocess.run(
-            ["ss", "-H", "-ltnp", f"sport = :{port}"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (FileNotFoundError, subprocess.SubprocessError):
-        return set()
-    return {int(m) for m in re.findall(r"pid=(\d+)", result.stdout)}
-
-
-
-
-
-
 class ProcessManager:
     # Redis holds the job queue, and the admin plane is what issues the reload.
     # Both must survive it, so only app-code processes are restarted.
@@ -67,6 +48,8 @@ class ProcessManager:
     # Stopped last, so their clients are already gone and cannot log a lost connection.
     datastores = frozenset({"redis_cache", "redis_queue"})
     stop_grace_seconds = 5
+    # Longer than a runner that is stopping needs for its two groups.
+    claim_timeout_seconds = 25
     colors = (
         "\033[36m",
         "\033[32m",
@@ -136,6 +119,12 @@ class ProcessManager:
         return self.bench.pids_path / "bench.pid"
 
     @property
+    def launched_file(self) -> Path:
+        """Exists once pilot start has launched its processes, so what answers on the
+        bench's ports is no longer a leftover of an earlier run."""
+        return self.bench.pids_path / "bench.launched"
+
+    @property
     def reload_request_file(self) -> Path:
         """The file that asks pilot start to reload workers."""
         return self.bench.pids_path / "reload.request"
@@ -177,46 +166,131 @@ class ProcessManager:
         return self.procfile_path.exists()
 
     def start(self) -> None:
-        """Run the processes in the foreground; raise when there is no Procfile."""
-        if not self.is_configured():
-            raise BenchError(f"Procfile not found at {self.procfile_path}. Run 'pilot init' first.")
-        self.write_config()
-        self.pid_file.write_text(str(os.getpid()))
-        try:
-            self._run_processes(self._process_definitions())
-        finally:
+        """Run the processes in the foreground."""
+        with self.claim(self.claim_timeout_seconds):
+            PidFile(self.pid_file).write(os.getpid())
+            try:
+                self.write_config()
+                self.bench.write_common_site_config()
+                self.clear_leftovers()
+                self._run_processes(self._process_definitions())
+            finally:
+                self.launched_file.unlink(missing_ok=True)
+                self._cleanup_proc_pid_files()
+                self.pid_file.unlink(missing_ok=True)
+
+    @contextlib.contextmanager
+    def claim(self, timeout: float) -> Iterator[None]:
+        """Be the only process that runs, changes or deletes the bench's processes. Raise when
+        another one still does after the timeout."""
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(locked_directory(self.bench.path, timeout))
+            except TimeoutError as error:
+                raise BenchError(f"Bench '{self.bench.config.name}' is already running.") from error
+            except FileNotFoundError as error:
+                raise BenchError(f"Bench '{self.bench.config.name}' was deleted.") from error
+            if not self.bench.path.exists():
+                raise BenchError(f"Bench '{self.bench.config.name}' was deleted.")
+            self.bench.pids_path.mkdir(exist_ok=True)
+            self.launched_file.unlink(missing_ok=True)
             self.pid_file.unlink(missing_ok=True)
-            self._cleanup_proc_pid_files()
+            yield
 
     def start_workload(self) -> None:
         """Run the processes in the foreground."""
         self.start()
 
     def stop(self) -> None:
-        """Stop pilot start and its processes."""
-        if self.pid_file.exists():
-            pid = int(self.pid_file.read_text().strip())
-            self.pid_file.unlink(missing_ok=True)
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError as exc:
-                raise BenchError(f"Process {pid} is not running. Removed stale PID file.") from exc
-            return
-
-        # No pid file (e.g. pre-init setup wizard): stop by port.
-        config = self.bench.config
-        pids = set()
-        for port in (config.admin.port, config.http_port):
-            pids |= _pids_listening(port)
-        if not pids:
-            raise BenchError("Bench is not running.")
+        """Stop pilot start and its processes, or what a killed one left behind."""
+        runner = PidFile(self.pid_file).pid
+        pids = self._find_wizard() if runner is None else [runner]
         for pid in pids:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
+        if runner is None and not self.stop_orphans() and not pids:
+            raise BenchError("Bench is not running.")
+
+    def _find_wizard(self) -> list[int]:
+        """The setup wizard, which has no pid file. Another program can hold the same text in its
+        command line, so the environment has to name the bench too."""
+        candidates = find_pids(f"-m admin.backend.run_server --bench-root {self.bench.path} ", "--wizard")
+        return [pid for pid in candidates if has_variable(pid, f"{WIZARD_VARIABLE}={self.bench.path}")]
 
     def is_running(self) -> bool:
         """Whether pilot start runs."""
-        return _live_pid(self.pid_file) is not None
+        return PidFile(self.pid_file).pid is not None
+
+    def is_runner(self, record: tuple[int, str] | None) -> bool:
+        """Whether the runner that this record names, and not a later one, still runs."""
+        pid_file = PidFile(self.pid_file)
+        return record is not None and pid_file.pid is not None and pid_file.record == record
+
+    @property
+    def is_launched(self) -> bool:
+        """Whether the runner launched its processes and no critical one died since, which the
+        runner may not have noticed yet."""
+        return self.launched_file.exists() and not any(
+            PidFile(self.bench.pids_path / f"{definition.name}.pid").is_dead
+            for definition in self._process_definitions()
+            if definition.critical
+        )
+
+    def stop_orphans(self) -> bool:
+        """Stop processes a killed pilot start left behind, which still hold the bench's
+        ports. True when there were any; raise when one is still there. Does nothing while a
+        runner owns the processes."""
+        if not any(self.bench.pids_path.glob("*.pid")):
+            return False
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(self.claim(timeout=1))
+            except BenchError:
+                return False
+            return self.clear_leftovers()
+
+    def _stop_orphans(self) -> bool:
+        """Stop the leftover processes; the caller holds the runner lock."""
+        orphans = {}
+        remaining: list[int] = []
+        for path in self._child_pid_files:
+            pid_file = PidFile(path)
+            group = pid_file.group
+            if group is None:
+                path.unlink(missing_ok=True)
+            elif pid_file.is_group_of(self.bench.path):
+                orphans[path] = group
+        for is_datastore in (False, True):
+            groups = [
+                group for path, group in orphans.items() if (path.stem in self.datastores) is is_datastore
+            ]
+            remaining += stop_groups(groups, self.stop_grace_seconds)
+        for path, group in orphans.items():
+            if group not in remaining:
+                print(f"[{path.stem}] stopped a leftover process of an earlier run", file=sys.stderr)
+                path.unlink(missing_ok=True)
+        return bool(orphans)
+
+    @property
+    def _child_pid_files(self) -> list[Path]:
+        """The pid files of the processes that a runner started."""
+        return [path for path in self.bench.pids_path.glob("*.pid") if path != self.pid_file]
+
+    def clear_leftovers(self) -> bool:
+        """Stop the leftover processes, and raise when one is still there. A new process would
+        take over its pid file, and a deleted bench would lose it. True when there were any. The
+        caller holds the claim."""
+        is_any_stopped = self._stop_orphans()
+        messages = [
+            f"[{path.stem}] process group {group} may be left over from an earlier run, and Pilot could "
+            f"not stop it safely. Check it, then stop it with: kill -9 -- -{group}\n"
+            f"If it is something else, delete {path} instead."
+            for path in self._child_pid_files
+            if (group := PidFile(path).group)
+        ]
+        if messages:
+            raise BenchError("\n".join(messages))
+        return is_any_stopped
 
     def stop_admin(self) -> None:
         """Do nothing; pilot start runs the Admin with the workload."""
@@ -241,7 +315,7 @@ class ProcessManager:
         """Read from the pid files the dev runner writes for each process."""
         states = {}
         for definition in definitions:
-            pid = _live_pid(self.bench.pids_path / f"{definition.name}.pid")
+            pid = PidFile(self.bench.pids_path / f"{definition.name}.pid").pid
             states[definition.name] = ProcessState("running", pid) if pid else ProcessState("stopped")
         return states
 
@@ -279,18 +353,15 @@ class ProcessManager:
             if definition is None or name not in self._procs:
                 continue
             print(f"[{name}] reloading", file=sys.stderr)
-            self._terminate(self._procs[name])
-            self._spawn(definition)
+            if self._terminate(self._procs[name]):
+                self._spawn(definition)
+            else:
+                # A new process would take over the pid file, and the old one would be lost.
+                print(f"[{name}] could not be stopped, so it was not reloaded", file=sys.stderr)
 
-    def _terminate(self, proc: subprocess.Popen) -> None:
-        """Stop a process group, and kill it when it does not stop."""
-        with contextlib.suppress(ProcessLookupError, OSError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        try:
-            proc.wait(timeout=self.stop_grace_seconds)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    def _terminate(self, proc: subprocess.Popen) -> bool:
+        """Stop a process group, and kill it when it does not stop. False when a member is left."""
+        return not stop_groups([proc.pid], self.stop_grace_seconds, reap=proc.poll)
 
     def _spawn(self, pd: ProcessDefinition) -> None:
         """Start a process and stream its output."""
@@ -302,7 +373,7 @@ class ProcessManager:
                 stderr=subprocess.STDOUT,
                 preexec_fn=os.setsid,
                 cwd=str(pd.working_dir) if pd.working_dir else None,
-                env={**os.environ, **pd.env} if pd.env else None,
+                env={**os.environ, **pd.env, RUNNER_VARIABLE: str(self.bench.path)},
             )
         except OSError as exc:
             if pd.critical:
@@ -310,7 +381,7 @@ class ProcessManager:
             print(f"[{pd.name}] failed to start: {exc}; continuing without it", file=sys.stderr)
             return
         self._procs[pd.name] = proc
-        (self.bench.pids_path / f"{pd.name}.pid").write_text(str(proc.pid))
+        PidFile(self.bench.pids_path / f"{pd.name}.pid").write(proc.pid)
         threading.Thread(target=self._stream, args=(pd.name, proc, self._color(pd.name)), daemon=True).start()
 
     def _color(self, name: str) -> str:
@@ -318,14 +389,13 @@ class ProcessManager:
         return self._colors.setdefault(name, self.colors[len(self._colors) % len(self.colors)])
 
     def _run_processes(self, defs: list[ProcessDefinition]) -> None:
-        """Run the processes until one exits or a signal arrives."""
+        """Run the processes until a signal arrives. Raise when a critical process exits."""
         original_sigterm = signal.getsignal(signal.SIGTERM)
         original_sigint = signal.getsignal(signal.SIGINT)
 
         def _stop(_signum, _frame):
-            """Stop every process."""
+            """Leave the loop, which stops every process."""
             self._stopping = True
-            self._stop_all()
 
         signal.signal(signal.SIGTERM, _stop)
         signal.signal(signal.SIGINT, _stop)
@@ -333,29 +403,43 @@ class ProcessManager:
         self.reload_request_file.unlink(missing_ok=True)
         defs_by_name = {pd.name: pd for pd in defs}
         is_critical = {pd.name: pd.critical for pd in defs}
+        crashed: str | None = None
         # finally also stops what already started when a critical process cannot launch.
         try:
             for pd in defs:
+                if self._stopping:
+                    break
                 self._spawn(pd)
+            if not self._stopping:
+                self.launched_file.touch()
 
             while not self._stopping:
-                for name, proc in list(self._procs.items()):
-                    if proc.poll() is None:
-                        continue
-                    if is_critical[name]:
-                        print(f"[{name}] exited with code {proc.returncode}", file=sys.stderr)
-                        self._stopping = True
-                        break
-                    print(f"[{name}] exited with code {proc.returncode}; continuing without it", file=sys.stderr)
-                    del self._procs[name]
-                    (self.bench.pids_path / f"{name}.pid").unlink(missing_ok=True)
-                if not self._stopping:
+                crashed = self._reap_exited(is_critical)
+                if crashed:
+                    self._stopping = True
+                else:
                     self._apply_reload_request(defs_by_name)
                     time.sleep(0.5)
         finally:
             self._stop_all()
             signal.signal(signal.SIGTERM, original_sigterm)
             signal.signal(signal.SIGINT, original_sigint)
+        if crashed:
+            raise BenchError(f"Stopped the bench because a critical process failed: {crashed}.")
+
+    def _reap_exited(self, is_critical: dict[str, bool]) -> str | None:
+        """Drop exited noncritical processes. Return why when a critical one exited."""
+        for name, proc in list(self._procs.items()):
+            if proc.poll() is None:
+                continue
+            if is_critical[name]:
+                print(f"[{name}] exited with code {proc.returncode}", file=sys.stderr)
+                return f"{name} exited with code {proc.returncode}"
+            print(f"[{name}] exited with code {proc.returncode}; continuing without it", file=sys.stderr)
+            del self._procs[name]
+            stop_groups([proc.pid], self.stop_grace_seconds)
+            self._forget_ended(name)
+        return None
 
     def _stream(self, name: str, proc: subprocess.Popen, color: str) -> None:
         """Print the process output with a colored prefix."""
@@ -374,22 +458,24 @@ class ProcessManager:
         self.reload_request_file.unlink(missing_ok=True)
 
     def _stop_group(self, names: list[str]) -> None:
-        """SIGTERM the whole group, then reap it, so the grace period is shared."""
+        """Stop the processes together, so they share the grace period."""
         procs = [self._procs[name] for name in names if name in self._procs]
-        for proc in procs:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        for proc in procs:
-            try:
-                proc.wait(timeout=self.stop_grace_seconds)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        stop_groups(
+            [proc.pid for proc in procs],
+            self.stop_grace_seconds,
+            reap=lambda: [proc.poll() for proc in procs],
+        )
 
     def _cleanup_proc_pid_files(self) -> None:
         """Remove the process PID files."""
         for name in self._procs:
-            (self.bench.pids_path / f"{name}.pid").unlink(missing_ok=True)
+            self._forget_ended(name)
+
+    def _forget_ended(self, name: str) -> None:
+        """Remove the PID file, unless a process that not even SIGKILL ended is still there."""
+        path = self.bench.pids_path / f"{name}.pid"
+        if PidFile(path).group is None:
+            path.unlink(missing_ok=True)
 
     @property
     def process_definitions(self) -> list[ProcessDefinition]:

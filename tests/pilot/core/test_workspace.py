@@ -19,6 +19,7 @@ from pilot.exceptions import BenchError, ConfigError
 from pilot.internal.cli.dispatch import CliContext, find_bench_root
 from pilot.internal.patch_state import is_applied
 from pilot.managers.environment import PythonEnvManager
+from pilot.managers.processes.spawned import PidFile
 from pilot.managers.redis import RedisManager
 from tests.pilot.commands.test_commands import make_bench
 
@@ -177,7 +178,10 @@ def test_setup_creates_a_linked_bench_and_reruns_only_sync_it(tmp_path: Path, be
     assert not bench.config.watch_apps_js
     assert bench.config.get_app_by_name("gameplan").path == str(repo)
     assert site.config.name == "dev-gameplan.localhost"
-    assert json.loads((site.path / "site_config.json").read_text()) == {"developer_mode": 1}
+    assert json.loads((site.path / "site_config.json").read_text()) == {
+        "developer_mode": 1,
+        "allow_tests": True,
+    }
     common_site_config = json.loads((bench.sites_path / "common_site_config.json").read_text())
     assert common_site_config["default_site"] == "dev-gameplan.localhost"
     initialize.assert_called_once_with(bench, on_progress=ANY)
@@ -394,7 +398,7 @@ def test_start_and_drop_wait_for_the_bench_to_stop(tmp_path: Path, benches: Path
         workspace.start()
     (bench.path / ".initializing").unlink()
     bench.pids_path.mkdir(parents=True, exist_ok=True)
-    (bench.pids_path / "bench.pid").write_text(str(os.getpid()))
+    PidFile(bench.pids_path / "bench.pid").write(os.getpid())
 
     with pytest.raises(BenchError, match="already running"):
         workspace.start()
