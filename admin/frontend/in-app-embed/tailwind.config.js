@@ -4,7 +4,7 @@ import frappeUIPreset, { content } from "frappe-ui/tailwind";
 export default {
   presets: [frappeUIPreset],
   content: [
-    "./src/**/*.{vue,js,ts}",
+    "./src/**/*.{vue,svg,js,ts}",
     ...content,
   ],
   theme: {

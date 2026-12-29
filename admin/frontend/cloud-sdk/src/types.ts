@@ -46,7 +46,7 @@ export interface BillingSummary {
   plan: { name: string; subtitle: string; specs: Record<string, string> } | null
   estimate: { amount: string; note: string }
   /** `available` is true when the team has credit, which Central uses before the card. */
-  credit: { amount: string; note: string; warning: boolean; available?: boolean }
+  credit: { amount: string; note: string; warning: boolean; available?: boolean; pay_with?: PayWithOption[] }
   payment_method: { name: string; label: string } | null
   profile_complete: boolean
   usage?: { name: string; percent: number; detail: string }[]
@@ -58,6 +58,11 @@ export interface BillingSummary {
   next_bill?: NextBill
   /** The AI credit of the server's trial key, when it has one and Grove answered. */
   ai_credits?: AiCredits | null
+}
+
+export interface PayWithOption {
+  instrument: string
+  networks: string[]
 }
 
 export interface AiCredits {

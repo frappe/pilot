@@ -3,7 +3,7 @@ import type { BillingSummary, Invoice } from '@frappe/cloud-sdk'
 import { Alert, type AlertAction } from 'frappe-ui'
 import { computed } from 'vue'
 import { openExternal } from '../external'
-import { formatDueDate, formatInvoiceMonth, type InvoicePayment } from '../invoicePayment'
+import { canAddCredit, formatDueDate, formatInvoiceMonth, type InvoicePayment } from '../invoicePayment'
 import { useTranslation } from '../translation'
 
 const __ = useTranslation()
@@ -16,7 +16,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
-const emit = defineEmits<{ 'change-card': [] }>()
+const emit = defineEmits<{ 'add-credit': []; 'change-card': [] }>()
 
 type Notice = {
   title: string
@@ -32,7 +32,9 @@ const getCheckoutNotice = (): Notice | null => {
 
   return {
     title: __('Finish paying in the checkout tab'),
-    description: __('Come back here after you pay your {0} invoice.', [formatInvoiceMonth(checkout.invoice.period_start)]),
+    description: checkout.invoice
+      ? __('Come back here after you pay your {0} invoice.', [formatInvoiceMonth(checkout.invoice.period_start)])
+      : __('Come back here after you pay. If you already paid, wait a few minutes and check again.'),
     theme: 'blue',
     primary: { label: __('Check payment'), loading: props.payment.isChecking, onClick: props.payment.check },
     secondary: { label: __('Reopen checkout'), onClick: props.payment.reopen },
@@ -61,6 +63,8 @@ const getUnpaidInvoiceNotice = (): Notice | null => {
   }
 }
 
+const CREDIT_BLOCKERS = ['no_settlement_source', 'no_active_method', 'credits_shortfall', 'on_session_mode']
+
 // Central sends why the next charge would fail; the words are the app's.
 const getBlockerNotice = (): Notice | null => {
   const bill = props.billing.next_bill
@@ -68,6 +72,19 @@ const getBlockerNotice = (): Notice | null => {
   if (!bill || !blocker) return null
 
   const dueOn = formatDueDate(bill.charge_on)
+  const { credit } = props.billing
+  if (CREDIT_BLOCKERS.includes(blocker.code)) {
+    if (credit.available && !credit.warning) return null
+    if (canAddCredit(props.billing))
+      return {
+        title: credit.available ? __("Your credit won't cover your next payment") : __('Add credit before {0}', [dueOn]),
+        description: __('Your next payment is {0} on {1}. Pay once, or set up automatic payment.', [bill.amount, dueOn]),
+        theme: 'amber',
+        primary: { label: __('Add credit'), onClick: () => emit('add-credit') },
+        secondary: { label: __('Set up automatic payment'), onClick: () => emit('change-card') },
+      }
+  }
+
   const addCard = { label: __('Add card'), onClick: () => emit('change-card') }
   const updateCard = { label: __('Update card'), onClick: () => emit('change-card') }
   const needsCard: Notice = {

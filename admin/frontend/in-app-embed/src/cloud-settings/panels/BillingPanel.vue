@@ -4,6 +4,7 @@ import { reconcilePaymentSetup, removePaymentMethod } from '@frappe/cloud-sdk/ap
 import type { PlanOption } from '@frappe/cloud-sdk'
 import { Button, ErrorMessage, Tooltip, toast } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
+import AddCreditCard from '../components/AddCreditCard.vue'
 import AddPaymentCard from '../components/AddPaymentCard.vue'
 import AiCreditsMeter from '../components/AiCreditsMeter.vue'
 import BillingNotice from '../components/BillingNotice.vue'
@@ -16,7 +17,7 @@ import PlanCard from '../components/PlanCard.vue'
 import PlanMoveCard from '../components/PlanMoveCard.vue'
 import TrialCard from '../components/TrialCard.vue'
 import { openExternal } from '../external'
-import { formatDate, useInvoicePayment } from '../invoicePayment'
+import { canAddCredit, formatDate, useInvoicePayment } from '../invoicePayment'
 import { useErrorMessage, type Store } from '../store'
 import { trackUpgrade } from '../telemetry'
 
@@ -31,7 +32,7 @@ interface Props {
 const props = defineProps<Props>()
 const store = props.store
 
-type Step = 'plan' | 'profile' | 'payment'
+type Step = 'plan' | 'profile' | 'payment' | 'credit'
 
 const flow = ref<'' | Step | 'moving'>('')
 // The steps of the open flow. Billing details and the payment method show only when Central still needs them.
@@ -121,7 +122,9 @@ const changeCard = () => {
 }
 
 const nextStep = (current: Step) => {
-  flow.value = steps.value[steps.value.indexOf(current) + 1] || ''
+  const next = steps.value[steps.value.indexOf(current) + 1] || ''
+  // Saving another country can move the team to USD.
+  flow.value = next === 'credit' && !(billing.value && canAddCredit(billing.value)) ? '' : next
 }
 
 const onPlanChosen = async (plan: PlanOption) => {
@@ -171,6 +174,13 @@ const changePlan = () => {
 }
 
 const changePlanUrl = computed(() => store.state.accountLinks?.change_plan)
+
+const addCredit = () => {
+  replacingCard.value = ''
+  replaceError.value = ''
+  steps.value = billing.value?.profile_complete ? ['credit'] : ['profile', 'credit']
+  flow.value = steps.value[0]
+}
 
 const invoicePayment = useInvoicePayment(async () => {
   await Promise.all([store.loadInvoices(), store.loadBilling(true)])
@@ -274,8 +284,18 @@ const invoicePayment = useInvoicePayment(async () => {
         v-else-if="flow === 'payment'"
         :store="store"
         :step="stepLabel('payment')"
+        :can-add-credit="canAddCredit(billing)"
         @close="closeFlow"
         @added="finishPayment"
+        @add-credit="addCredit"
+      />
+
+      <AddCreditCard
+        v-else-if="flow === 'credit'"
+        :billing="billing"
+        :payment="invoicePayment"
+        :step="stepLabel('credit')"
+        @close="flow = ''"
       />
 
       <ChangePlanCard
@@ -311,11 +331,13 @@ const invoicePayment = useInvoicePayment(async () => {
           :invoices="store.state.invoices"
           :payment="invoicePayment"
           :billing-url="store.state.accountLinks?.billing"
+          @add-credit="addCredit"
           @change-card="changeCard"
         />
 
         <BillingSummary
           :billing="billing"
+          @add-credit="addCredit"
           @change-plan="changePlan"
           @change-card="changeCard"
           @edit-details="editDetails"

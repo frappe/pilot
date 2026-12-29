@@ -31,10 +31,11 @@ interface Props {
   store: Store
   /** Where this form sits in the payment steps, such as "Step 2 of 2". */
   step?: string
+  canAddCredit?: boolean
 }
 
 const props = defineProps<Props>()
-const emit = defineEmits<{ close: []; added: [] }>()
+const emit = defineEmits<{ close: []; added: []; 'add-credit': [] }>()
 const store = props.store
 
 const RAZORPAY_SDK = 'https://checkout.razorpay.com/v1/checkout.js'
@@ -48,8 +49,8 @@ const METHODS = [
   },
   {
     value: 'UPI Autopay',
-    label: __('UPI'),
-    hint: __('Pay from any UPI app'),
+    label: __('UPI Autopay'),
+    hint: __('Your bank pays each bill for you'),
     image: UpiLogo,
   },
 ]
@@ -445,6 +446,20 @@ const run = async (action: () => Promise<void>) => {
       </p>
 
       <PaymentTrustNote :gateway="gateway" />
+
+      <p v-if="canAddCredit" class="flex items-start gap-1.5 text-p-sm text-ink-gray-5">
+        <span class="lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          {{ __("Want to pay by UPI just once?") }}
+          <button
+            type="button"
+            class="text-ink-gray-8 underline decoration-dotted underline-offset-[3px] transition-colors hover:decoration-solid"
+            @click="emit('add-credit')"
+          >
+            {{ __("Add credit") }}
+          </button>
+        </span>
+      </p>
     </div>
 
     <div class="flex justify-end gap-2">
