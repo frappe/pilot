@@ -232,3 +232,46 @@ def test_script_checks_out_required_apps_next_to_the_app(tmp_path: Path, environ
     )
 
     assert read_calls(environment)[-1] == "whatsapp develop, telephony main"
+
+
+def test_release_includes_catalogs_without_js_dependencies(tmp_path: Path, environment: dict[str, str]) -> None:
+    app = tmp_path / "checkout"
+    write_package(app)
+    (app / "yarn.lock").touch()
+    module = app / "frappe"
+    for name in ("utils", "locale", "gettext"):
+        (module / name).mkdir(parents=True)
+    (module / "__init__.py").touch()
+    (module / "hooks.py").touch()
+    (module / "utils/__init__.py").write_text("# FRAPPE_BENCH_ROOT")
+    (module / "locale/de.po").write_text("source")
+    (module / "gettext/translate.py").write_text(
+        """import os
+from pathlib import Path
+
+def get_mo_path(app, locale):
+    return Path(os.environ['FRAPPE_BENCH_ROOT']) / 'sites/assets/locale' / locale / 'LC_MESSAGES' / (app + '.mo')
+
+def compile_translations(app, force, verbose):
+    target = get_mo_path(app, 'de')
+    target.parent.mkdir(parents=True)
+    target.write_text('compiled')
+"""
+    )
+    make_repository(app, ["develop"])
+    write_executable(tmp_path / "bin/uv", f"""#!/bin/sh
+if [ "$1" = venv ]; then
+    mkdir -p "$3/bin"
+    ln -s "{sys.executable}" "$3/bin/python"
+fi
+""")
+    output = tmp_path / "out"
+    subprocess.run(
+        ["bash", str(SCRIPT), str(app), "develop", str(output)], env=environment, check=True, capture_output=True
+    )
+    (archive,) = output.glob("*.tar.gz")
+    assert sorted(p.name for p in output.iterdir()) == [archive.name, archive.name + ".sha256"]
+    with tarfile.open(archive) as bundle:
+        assert "translations/manifest.json" in bundle.getnames()
+        assert "translations/sites/assets/locale/de/LC_MESSAGES/frappe.mo" in bundle.getnames()
+        assert not any("node_modules" in path for path in bundle.getnames())
