@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from pilot.config.monitor import get_central_request_log
+from pilot.core.site.config.file import SiteConfigFile
 from pilot.exceptions import BenchError
 from pilot.internal.jsonl_log import utc_now
+
+DEFAULT_TIMEOUT = 10  # seconds
 
 
 class CentralClientError(BenchError):
@@ -57,6 +62,9 @@ class CentralClient:
     """Central transport using this host's pilot token."""
 
     TOKEN_HEADER = "X-Pilot-Token"
+    SITE_HEADER = "X-Pilot-Site"
+    # A rename keeps it and a copy changes it, so Central can tell the two apart.
+    SITE_KEY_HEADER = "X-Pilot-Site-Key"
 
     def datum_token(self) -> dict[str, Any]:
         """The JWT to present to Datum, for metrics and logs alike, plus its TTL, resource
@@ -120,13 +128,22 @@ class CentralClient:
         http_method: str,
         data: dict[str, Any] | None = None,
         query: dict[str, str] | None = None,
+        site: str | None = None,
+        timeout: int = DEFAULT_TIMEOUT,
+        site_key: str | None = None,
     ) -> Any:
         """Call a Central pilot-API method, returning its result with the
-        ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable."""
+        ``{"message": ...}`` envelope unwrapped. The caller decides what's reachable.
+        `site` names the site that the call is for; the caller must have authorized it.
+        `site_key` is that site's `get_site_key`."""
         endpoint, token = self._credentials()
 
         # Cloudflare's Browser Integrity Check blocks urllib's default User-Agent with HTTP 403.
         headers = {self.TOKEN_HEADER: token, "User-Agent": "pilot"}
+        if site:
+            headers[self.SITE_HEADER] = site
+        if site and site_key:
+            headers[self.SITE_KEY_HEADER] = site_key
         body = None
         if data is not None:
             # Frappe dispatches a body-level cmd before the method in the URL.
@@ -140,7 +157,7 @@ class CentralClient:
             url = f"{url}?{urllib.parse.urlencode(query)}"
         request = urllib.request.Request(url, data=body, method=http_method, headers=headers)
         try:
-            payload = self._send(request, endpoint)
+            payload = self._send(request, endpoint, timeout)
         except CentralClientError:
             self._record(method_path, "failed")
             raise
@@ -151,10 +168,10 @@ class CentralClient:
         return payload
 
     @staticmethod
-    def _send(request: urllib.request.Request, endpoint: str) -> Any:
+    def _send(request: urllib.request.Request, endpoint: str, timeout: int) -> Any:
         """One request. Raises CentralClientError when Central rejects it or cannot be reached."""
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode())
         except urllib.error.HTTPError as exc:
             body = exc.read()
@@ -189,3 +206,15 @@ class CentralClient:
             raise CentralClientError("This host has no Frappe Cloud credential in its instance metadata.")
 
         return credentials["central_endpoint"].rstrip("/"), credentials["central_auth_token"]
+
+
+def get_site_key(sites_path: Path, site: str) -> str | None:
+    """A key for the site that a rename keeps and a copy changes: a copy, a restore into a new
+    site and a new site each get a new database. Central sees only this hash, not the name."""
+    try:
+        # safe_path refuses a symlinked site, as the token check does.
+        config = json.loads(SiteConfigFile(sites_path, site).safe_path.read_text())
+    except (OSError, ValueError, BenchError):
+        return None
+    database = config.get("db_name") if isinstance(config, dict) else None
+    return hashlib.sha256(f"pilot-site-key:{database}".encode()).hexdigest() if database else None

@@ -230,7 +230,8 @@ def _app_client(bench_root: Path, central: bool = True):
     from admin.backend.internal.session import Session
     from pilot.config.common import CommonConfig
 
-    bench_root.mkdir(parents=True, exist_ok=True)
+    (bench_root / "sites" / "s1.localhost").mkdir(parents=True, exist_ok=True)
+    (bench_root / "sites" / "s1.localhost" / "site_config.json").write_text("{}")
     (bench_root / "bench.toml").write_text(
         BenchConfig.from_flat(bench_root.name, {"admin_enabled": True, "admin_password": "secret"}).dumps()
     )
@@ -301,6 +302,35 @@ def test_cloud_settings_matches_the_not_connected_message() -> None:
     assert f"'{NOT_CONNECTED_MESSAGE}'" in request_ts.read_text()
 
 
+def test_proxy_names_the_authorized_site_to_central(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        response = client.post(
+            "/api/v1/sites/s1.localhost/central/central.api.oauth.disconnect",
+            json={"provider": "quickbooks", "account_id": "1", "site": "s2.localhost"},
+            headers={"X-Pilot-Site": "s2.localhost"},
+        )
+
+    assert response.status_code == 200
+    assert urlopen.call_args.args[0].get_header("X-pilot-site") == "s1.localhost"
+    assert urlopen.call_args.kwargs["timeout"] == 28
+
+
+def test_a_call_for_the_server_names_no_site() -> None:
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        CentralClient().forward("central.api.pilot.heartbeat", "GET")
+
+    assert not urlopen.call_args.args[0].has_header("X-pilot-site")
+
+
 def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
     client = _app_client(tmp_path / "bench")
     method = "central.api.pilot.get_team_identity_token"
@@ -311,18 +341,25 @@ def test_proxy_forwards_a_team_identity_token_request(tmp_path: Path) -> None:
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None)
+    forward.assert_called_once_with(
+        method, "POST", body, None, site="s1.localhost", timeout=10, site_key=None
+    )
 
 
 @pytest.mark.parametrize(
-    "method",
+    ("method", "timeout"),
     [
-        "central.api.email_oauth.get_active_providers",
-        "central.api.email_oauth.start",
-        "central.api.email_oauth.relay_token",
+        ("central.api.email_oauth.get_active_providers", 10),
+        ("central.api.email_oauth.start", 10),
+        ("central.api.email_oauth.relay_token", 10),
+        ("central.api.oauth.get_active_providers", 28),
+        ("central.api.oauth.start", 28),
+        ("central.api.oauth.relay_token", 28),
+        ("central.api.oauth.relay_revoke", 28),
+        ("central.api.oauth.disconnect", 28),
     ],
 )
-def test_proxy_forwards_the_mailbox_connect_calls(tmp_path: Path, method: str) -> None:
+def test_proxy_forwards_the_account_connect_calls(tmp_path: Path, method: str, timeout: int) -> None:
     client = _app_client(tmp_path / "bench")
     body = {"provider": "microsoft", "state": "s1"}
     with patch(
@@ -331,7 +368,9 @@ def test_proxy_forwards_the_mailbox_connect_calls(tmp_path: Path, method: str) -
         response = client.post(f"/api/v1/sites/s1.localhost/central/{method}", json=body)
 
     assert response.status_code == 200
-    forward.assert_called_once_with(method, "POST", body, None)
+    forward.assert_called_once_with(
+        method, "POST", body, None, site="s1.localhost", timeout=timeout, site_key=None
+    )
 
 
 @pytest.mark.parametrize("providers", [["microsoft", "yandex"], []])
@@ -343,14 +382,15 @@ def test_proxy_returns_the_active_providers_list(tmp_path: Path, providers: list
 
     assert response.status_code == 200
     assert response.get_json() == providers
-    forward.assert_called_once_with(method, "POST", {}, None)
+    forward.assert_called_once_with(method, "POST", {}, None, site="s1.localhost", timeout=10, site_key=None)
 
 
-def test_proxy_rejects_the_mailbox_callback(tmp_path: Path) -> None:
+@pytest.mark.parametrize("module", ["email_oauth", "oauth"])
+def test_proxy_rejects_the_provider_callback(tmp_path: Path, module: str) -> None:
     # the browser goes to Central's callback directly; a site never calls it
     client = _app_client(tmp_path / "bench")
     with patch("admin.backend.api.v1.sites.central.CentralClient.forward") as forward:
-        response = client.get("/api/v1/sites/s1.localhost/central/central.api.email_oauth.callback")
+        response = client.get(f"/api/v1/sites/s1.localhost/central/central.api.{module}.callback")
 
     assert response.status_code == 403
     forward.assert_not_called()
@@ -567,3 +607,112 @@ def test_each_call_is_recorded_for_the_monitor() -> None:
 
     [record] = get_central_request_log().read_newest_first()
     assert (record["method"], record["result"]) == ("report_pilot_event", "failed")
+
+
+def _write_site_config(bench_root: Path, site: str, database: str) -> None:
+    (bench_root / "sites" / site).mkdir(parents=True, exist_ok=True)
+    (bench_root / "sites" / site / "site_config.json").write_text(json.dumps({"db_name": database}))
+
+
+def test_proxy_sends_the_site_key(tmp_path: Path) -> None:
+    from pilot.integrations.central.client import get_site_key
+
+    bench_root = tmp_path / "bench"
+    client = _app_client(bench_root)
+    _write_site_config(bench_root, "s1.localhost", "_a1")
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        response = client.post(
+            "/api/v1/sites/s1.localhost/central/central.api.oauth.disconnect",
+            json={"provider": "quickbooks", "account_id": "1"},
+            headers={"X-Pilot-Site-Key": "forged"},
+        )
+
+    assert response.status_code == 200
+    sent = urlopen.call_args.args[0].get_header("X-pilot-site-key")
+    assert sent == get_site_key(bench_root / "sites", "s1.localhost")
+    assert sent != "forged"
+
+
+def test_site_key_survives_a_rename_but_not_a_copy(tmp_path: Path) -> None:
+    from pilot.integrations.central.client import get_site_key
+
+    sites = tmp_path / "sites"
+    _write_site_config(tmp_path, "old.localhost", "_a1")
+    _write_site_config(tmp_path, "new.localhost", "_a1")  # renamed: same database
+    _write_site_config(tmp_path, "copy.localhost", "_b2")  # a copy gets a new database
+
+    assert get_site_key(sites, "old.localhost") == get_site_key(sites, "new.localhost")
+    assert get_site_key(sites, "copy.localhost") != get_site_key(sites, "old.localhost")
+    assert "_a1" not in get_site_key(sites, "old.localhost")
+    assert get_site_key(sites, "missing.localhost") is None
+
+
+def test_a_site_with_no_key_sends_no_key_header(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    _stage_credentials("https://central.test", "tok")
+    with patch(
+        "pilot.integrations.central.client.urllib.request.urlopen",
+        return_value=_FakeResponse({"message": None}),
+    ) as urlopen:
+        client.post("/api/v1/sites/s1.localhost/central/central.api.oauth.get_active_providers", json={})
+
+    assert urlopen.call_args.args[0].get_header("X-pilot-site") == "s1.localhost"
+    assert not urlopen.call_args.args[0].has_header("X-pilot-site-key")
+
+
+def test_proxy_refuses_the_old_name_a_rename_leaves(tmp_path: Path) -> None:
+    """A rename leaves the old name as a symlink to the new folder for a while. The token check
+    refuses it, so the proxy must not send the new site's key under the old name."""
+    from admin.backend.internal.session import Session
+    from pilot.integrations.central.client import get_site_key
+
+    bench_root = tmp_path / "bench"
+    client = _app_client(bench_root)
+    _write_site_config(bench_root, "new.localhost", "_a1")
+    (bench_root / "sites" / "old.localhost").symlink_to("new.localhost")
+    token = Session(Bench(bench_root)).issue_site_token("old.localhost")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value={}) as forward:
+        response = client.post(
+            "/api/v1/sites/old.localhost/central/central.api.oauth.relay_token",
+            json={},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 404
+    assert response.get_json()["error"]["code"] == "site_not_found"
+    forward.assert_not_called()
+    assert get_site_key(bench_root / "sites", "old.localhost") is None
+
+
+def test_proxy_refuses_a_site_the_bench_does_not_have(tmp_path: Path) -> None:
+    client = _app_client(tmp_path / "bench")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value={}) as forward:
+        response = client.post(
+            "/api/v1/sites/missing.localhost/central/central.api.oauth.relay_token", json={}
+        )
+
+    assert response.status_code == 404
+    assert response.get_json()["error"]["code"] == "site_not_found"
+    forward.assert_not_called()
+
+
+def test_proxy_forwards_a_real_site_with_its_own_key(tmp_path: Path) -> None:
+    from pilot.integrations.central.client import get_site_key
+
+    bench_root = tmp_path / "bench"
+    client = _app_client(bench_root)
+    _write_site_config(bench_root, "s1.localhost", "_a1")
+    _write_site_config(bench_root, "s2.localhost", "_b2")
+    with patch("admin.backend.api.v1.sites.central.CentralClient.forward", return_value={}) as forward:
+        response = client.post("/api/v1/sites/s1.localhost/central/central.api.oauth.relay_token", json={})
+
+    assert response.status_code == 200
+    key = get_site_key(bench_root / "sites", "s1.localhost")
+    assert key is not None
+    assert key != get_site_key(bench_root / "sites", "s2.localhost")
+    assert forward.call_args.kwargs["site"] == "s1.localhost"
+    assert forward.call_args.kwargs["site_key"] == key
