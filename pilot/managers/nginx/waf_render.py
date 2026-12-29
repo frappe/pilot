@@ -88,6 +88,11 @@ class ModSecurityRenderer:
         # PowerShell cmdlets. A saved document keeps the PowerShell check.
         'SecRule REQUEST_METHOD "@rx ^(?:POST|QUERY)$" "id:1011,phase:2,pass,nolog,t:none,chain"\n'
         r'    SecRule ARGS:doc "@rx \x22__islocal\x22\s*:\s*1\b" "t:none,ctl:ruleRemoveTargetById=932120;ARGS:doc"',
+        # A link field sends its filters to search_link. Data Import lists every doctype the user can import, and
+        # names such as "Downtime Entry", "Shipping Rule" read as the Unix commands time and sh. Frappe turns
+        # filters into a database query, never a shell command.
+        r'SecRule REQUEST_FILENAME "@rx \.desk\.search\.search_link$" "id:1012,phase:1,pass,nolog,t:none,'
+        't:urlDecodeUni,ctl:ruleRemoveTargetById=932235;ARGS:filters"',
     )
 
     def __init__(self, bench: "Bench") -> None:
