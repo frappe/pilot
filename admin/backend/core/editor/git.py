@@ -203,7 +203,11 @@ class EditorGit:
     def discard(self, workspace, rel: str) -> tuple[bool, str]:
         """Discard a path's changes; delete it when untracked."""
         if not self.is_tracked(rel):
-            workspace.safe(rel).unlink()
+            target = workspace.safe(rel)
+            # macOS answers an unlink of a folder with a permission error.
+            if target.is_dir() and not target.is_symlink():
+                raise IsADirectoryError(rel)
+            target.unlink()
             return True, ""
         return self._combined("restore", "--", rel)
 

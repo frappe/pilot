@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 from functools import wraps
 from pathlib import Path
 
@@ -134,6 +135,14 @@ def _kind_error(_):
 def _exists_error(_):
     """Answer 409 for a path that exists."""
     return error_response("already_exists", "Path already exists.", 409)
+
+
+@editor_bp.errorhandler(OSError)
+def _name_error(error: OSError):
+    """Answer 400 for a name the file system refuses: too long or, on macOS, some Unicode characters."""
+    if error.errno not in (errno.EILSEQ, errno.ENAMETOOLONG):
+        raise error
+    return error_response("invalid_name", "The file system does not allow this name.", 400)
 
 
 # Route modules attach their handlers to editor_bp; import last to avoid a cycle.
