@@ -98,6 +98,7 @@ _DYNAMIC_CARD = json.dumps(
 _POWERSHELL_DOC = json.dumps(
     {"doctype": "ToDo", "name": "abc", "description": "powershell -enc ZQBj ; Invoke-WebRequest http://x"}
 )
+_IMPORTABLE = json.dumps({"name": ["in", ["Downtime Entry", "Shipping Rule"]]}, separators=(",", ":"))
 _FILTER_PAGE = "/desk/sales-order?name=" + urllib.parse.quote('["like","%a%"]')
 _POSTHOG = "ph_phc_key_posthog=" + urllib.parse.quote(
     json.dumps({"distinct_id": "other.example.com", "$initial_person_info": {"r": "https://example.com/"}})
@@ -199,6 +200,11 @@ _FORM = "application/x-www-form-urlencoded"
             {"method": "QUERY", "content_type": _FORM, "doc": _DYNAMIC_CARD},
         ),
         ("/desk/user/someone@example.com", {}),
+        # Data Import's Document Type field filters on every doctype the user can import.
+        (
+            "/api/method/frappe.desk.search.search_link",
+            {"method": "QUERY", "content_type": _FORM, "filters": _IMPORTABLE},
+        ),
     ],
 )
 def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> None:
@@ -244,6 +250,15 @@ def test_waf_accepts_frappe_requests(waf_url: str, path: str, options: dict) -> 
         (
             "/api/method/frappe.desk.doctype.number_card.number_card.get_result",
             {"method": "QUERY", "content_type": _FORM, "doc": _POWERSHELL_DOC},
+        ),
+        # Only the filters of search_link skip the Unix command check.
+        (
+            "/api/method/frappe.desk.search.search_link",
+            {"method": "QUERY", "content_type": _FORM, "txt": _IMPORTABLE},
+        ),
+        (
+            "/api/method/frappe.client.get_list",
+            {"method": "QUERY", "content_type": _FORM, "filters": _IMPORTABLE},
         ),
         # Only a Referer from the site's own desk skips the libinjection SQL check.
         ("/api/method/ping", {"referer": "http://evil.example/desk?q=" + urllib.parse.quote(_SQL)}),
