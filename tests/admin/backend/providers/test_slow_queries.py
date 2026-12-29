@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from admin.backend.providers.database.slow_queries import SlowQueryProvider
+from pilot.config import BenchConfig
+from pilot.core.database.engines import MariaDB
 
 
 def _provider(bench_root: Path, window: str = "1h") -> SlowQueryProvider:
@@ -58,3 +61,14 @@ def test_site_by_db_maps_db_name_to_site_dir(tmp_path: Path) -> None:
 
     provider = _provider(tmp_path)
     assert provider._site_by_db() == {"_abc123": "example.local"}
+
+
+def test_overview_is_off_while_the_database_host_writes_no_slow_log(tmp_path: Path) -> None:
+    (tmp_path / "bench.toml").write_text(BenchConfig.from_flat(tmp_path.name, {"db_type": "mariadb"}).dumps())
+    engine = Mock(spec=MariaDB, **{"is_slow_log_enabled.return_value": False})
+
+    with patch("pilot.core.database.host.handlers.make_database", return_value=engine):
+        overview = _provider(tmp_path).get_overview()
+
+    assert overview == {"enabled": False, "sites": [], "counts": [], "durations": []}
+    engine.is_slow_log_enabled.assert_called_once_with()

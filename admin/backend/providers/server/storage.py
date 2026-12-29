@@ -2,15 +2,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pilot.config import BenchConfig
 from pilot.core.bench import Bench
 from pilot.core.bench.storage.models import BenchBreakdown, SiteStorage
-from pilot.core.database import make_database, site_database_name
+from pilot.core.database import site_database_name
 from pilot.core.database.base import StorageComponent
 from pilot.exceptions import TaskConflictError, TaskNotFoundError
 from pilot.internal.tasks.store import TaskStore
 from pilot.tasks.refresh_bench_storage import RefreshBenchStorageTask
+
+if TYPE_CHECKING:
+    from pilot.core.database.host import DatabaseHost
 
 
 @dataclass
@@ -120,9 +124,9 @@ class StorageProvider:
         if engine not in self.engines_with_schema_sizes:
             return DatabaseBreakdown(engine=engine, supported=False, used_bytes=0, binlog_bytes=0)
 
-        database = make_database(self._config)
-        databases = self._schema_sizes(database)
-        components = database.get_storage_components()
+        database_host = self._bench.database_host
+        databases = self._schema_sizes(database_host)
+        components = database_host.get_storage_components()
         total_bytes = directory_bytes
         accounted_bytes = sum(row.bytes for row in databases) + sum(
             component.bytes for component in components
@@ -138,7 +142,7 @@ class StorageProvider:
             databases=databases,
         )
 
-    def _schema_sizes(self, database) -> list[DatabaseRow]:
+    def _schema_sizes(self, database_host: DatabaseHost) -> list[DatabaseRow]:
         """The size of each schema with its site."""
         site_by_db = self._site_by_database_name()
         return [
@@ -148,7 +152,7 @@ class StorageProvider:
                 system=schema in self.system_schemas,
                 bytes=size,
             )
-            for schema, size in database.get_schema_sizes().items()
+            for schema, size in database_host.get_schema_sizes().items()
         ]
 
     def _site_by_database_name(self) -> dict[str, str]:

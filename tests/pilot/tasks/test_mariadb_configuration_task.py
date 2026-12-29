@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from pilot.core.database.host import DatabaseHost
 from pilot.exceptions import DatabaseError
 from pilot.internal.tasks.authoring import task_argv_suffix
 from pilot.tasks.set_mariadb_configuration import SetMariaDBConfigurationTask
@@ -30,8 +31,9 @@ def test_configuration_task_decodes_typed_json_and_revalidates(
     value_json: str,
     expected,
 ) -> None:
-    bench = Mock()
+    bench = Mock(database_host=DatabaseHost.for_config(Mock(), tmp_path))
     configurations = Mock()
+    configurations.set.return_value = False
     task = SetMariaDBConfigurationTask(
         bench=bench,
         bench_root=tmp_path,
@@ -40,7 +42,7 @@ def test_configuration_task_decodes_typed_json_and_revalidates(
     )
 
     with patch(
-        "pilot.tasks.set_mariadb_configuration.DatabaseConfigurations",
+        "pilot.core.database.host.handlers.DatabaseConfigurations",
         return_value=configurations,
     ):
         task.run()
@@ -49,7 +51,7 @@ def test_configuration_task_decodes_typed_json_and_revalidates(
 
 
 def test_configuration_task_rejects_invalid_json_before_database_call(tmp_path: Path) -> None:
-    bench = Mock()
+    bench = Mock(database_host=DatabaseHost.for_config(Mock(), tmp_path))
     configurations = Mock()
     task = SetMariaDBConfigurationTask(
         bench=bench,
@@ -60,7 +62,7 @@ def test_configuration_task_rejects_invalid_json_before_database_call(tmp_path: 
 
     with (
         patch(
-            "pilot.tasks.set_mariadb_configuration.DatabaseConfigurations",
+            "pilot.core.database.host.handlers.DatabaseConfigurations",
             return_value=configurations,
         ),
         pytest.raises(DatabaseError, match="value is invalid"),

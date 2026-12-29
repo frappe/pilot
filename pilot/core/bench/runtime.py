@@ -15,8 +15,6 @@ if TYPE_CHECKING:
     from pilot.managers.processes.local import ProcessManager
 
 
-
-
 class BenchRuntime:
     dev_restart_message = (
         "Restart is available only for production benches managed by\n"
@@ -31,13 +29,7 @@ class BenchRuntime:
     def is_database_ready(self) -> bool:
         """Whether the database that Pilot runs for this production bench is reachable.
         True for an existing server, SQLite or a development bench."""
-        from pilot.managers.database import MariaDBManager, PostgresManager
-
-        config = self.bench.config
-        if not config.production.enabled or config.db_type == "sqlite":
-            return True
-        manager = PostgresManager(config.postgres) if config.db_type == "postgres" else MariaDBManager(config.mariadb)
-        return manager.config.existing or manager.is_reachable()
+        return self.bench.database_host.is_ready
 
     def start(self, on_progress: Callable[[str], None]) -> None:
         """Start the bench in development, production or setup mode."""

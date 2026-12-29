@@ -86,7 +86,7 @@ class BenchStorage:
         if self.bench.config.db_type not in {"mariadb", "postgres"}:
             return None
         try:
-            path = self.bench.db.get_data_directory()
+            path = self.bench.database_host.get_data_directory()
         except Exception:
             # A stopped server raises its driver's own error; the folder report must not fail with it.
             return None

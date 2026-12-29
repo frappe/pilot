@@ -1031,23 +1031,6 @@ def test_make_site_database_rejects_path_traversal(tmp_path: Path, site_name: st
         secret_dir.rmdir()
 
 
-def test_bench_db_lazy_init(tmp_path: Path) -> None:
-    from pilot.core.bench import Bench
-
-    bench = Bench(_bench_config("mariadb"), tmp_path)
-    assert bench._db is None
-    db = bench.db
-    assert isinstance(db, MariaDB)
-    assert bench._db is db  # cached
-
-
-def test_bench_db_returns_same_instance_on_second_access(tmp_path: Path) -> None:
-    from pilot.core.bench import Bench
-
-    bench = Bench(_bench_config("mariadb"), tmp_path)
-    assert bench.db is bench.db
-
-
 @pytest.mark.parametrize(
     ("host", "socket", "disabled"),
     [("127.0.0.1", None, True), ("", "/run/m.sock", True), ("db.example.com", None, False)],

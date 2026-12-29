@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pilot.core.database.quick_actions import DatabaseQuickActions
 from pilot.tasks import Task, step
 
 
@@ -16,7 +15,7 @@ class RestartDatabaseTask(Task):
     @step("restart", "Restarting MariaDB and checking its health", icon="lucide-refresh-cw")
     def run(self) -> None:
         """Restart the database server."""
-        DatabaseQuickActions(self.bench.config).restart()
+        self.bench.database_host.restart()
 
 
 if __name__ == "__main__":
