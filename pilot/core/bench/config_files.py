@@ -141,6 +141,29 @@ class BenchConfigFiles:
         config["db_host"] = "127.0.0.1"
         config["db_port"] = mariadb.port
 
+    def set_postgres_site_addresses(self, pgbouncer_ports: set[int]) -> list[str]:
+        """Point each site on Pilot's PostgreSQL at PgBouncer or at the server, as `postgres.pgbouncer` says.
+        A site on any port PgBouncer used moves too. A site set to any other address keeps it.
+        A site PgBouncer refuses stays on the server; return those."""
+        from pilot.managers.database import PgBouncerManager, PostgresManager
+
+        postgres = self.bench.config.postgres
+        target = PostgresManager(postgres).site_address
+        server = (postgres.host, postgres.port)
+        managed = {server, *(("127.0.0.1", port) for port in pgbouncer_ports)}
+        pgbouncer = PgBouncerManager(postgres)
+        refused = []
+        for site in self.bench.sites():
+            config = site.config_file.read()
+            address = _database_address(config)
+            if address not in managed - {target}:
+                continue
+            if address == server and not _is_login_accepted(pgbouncer, config):
+                refused.append(site.config.name)
+                continue
+            site.config_file.set_values({"db_host": target[0], "db_port": target[1]})
+        return refused
+
     def set_worker_queues(self, config: dict) -> None:
         """Frappe rejects a queue missing from `workers` and reads each queue's job timeout there.
         Queues no worker group lists are left alone."""
@@ -160,6 +183,18 @@ class BenchConfigFiles:
             config["workers"] = entries
         else:
             config.pop("workers", None)
+
+
+def _database_address(config: dict) -> tuple[str | None, int]:
+    """The host and port a site config connects to."""
+    return config.get("db_host"), int(config.get("db_port") or 0)
+
+
+def _is_login_accepted(pgbouncer, config: dict) -> bool:
+    """Whether PgBouncer logs this site in to its database."""
+    return pgbouncer.is_login_accepted(
+        config.get("db_user") or config["db_name"], config["db_password"], config["db_name"]
+    )
 
 
 def _editable(config: dict) -> dict:

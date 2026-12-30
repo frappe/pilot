@@ -190,6 +190,8 @@ class CommonConfig:
                 "root_password": self.postgres.root_password,
                 "admin_user": self.postgres.admin_user,
                 "existing": self.postgres.existing,
+                "pgbouncer": self.postgres.pgbouncer,
+                "pgbouncer_port": self.postgres.pgbouncer_port,
             },
             "letsencrypt": {
                 "email": self.letsencrypt.email,
