@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from typing import TYPE_CHECKING
 
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.command import run_command
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def stream_database(dump: list[str], restore: list[str], source_env: dict, target_env: dict) -> None:
@@ -47,15 +53,24 @@ class SiteDatabaseClone:
         import json
 
         original = json.loads((self.source.path / "site_config.json").read_text())
-        if self.config["db_type"] == "postgres":
+        db_type = self.config["db_type"]
+        if db_type == "postgres":
             self.postgres(original)
+        elif db_type == "sqlite":
+            self.sqlite(original)
         else:
             self.mariadb(original)
 
     def cleanup(self) -> None:
         """Drop only the generated destination database and its login."""
         name = self.generated_database_name
-        if self.config["db_type"] == "postgres":
+        db_type = self.config["db_type"]
+        if db_type == "sqlite":
+            db_dir = self.destination.path / "db"
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                (db_dir / f"{name}.db{suffix}").unlink(missing_ok=True)
+            return
+        if db_type == "postgres":
             self.postgres_admin_sql(f'DROP DATABASE IF EXISTS "{name}";\nDROP ROLE IF EXISTS "{name}";')
         else:
             from pilot.managers.database import MariaDBManager
@@ -63,6 +78,43 @@ class SiteDatabaseClone:
             MariaDBManager(self.destination.bench.config.mariadb).run_admin_sql(
                 f"DROP DATABASE IF EXISTS `{name}`;\nDROP USER IF EXISTS '{name}'@'%';"
             )
+
+    def sqlite(self, original: dict) -> None:
+        """Back up the source SQLite database atomically into the destination site."""
+        source_db_name = original.get("db_name") or self.source.config.name
+        target_db_name = self.generated_database_name
+        raw_source_dir = self.source.path / "db"
+        source_db = raw_source_dir / f"{source_db_name}.db"
+        if (
+            raw_source_dir.is_symlink()
+            or source_db.is_symlink()
+            or not source_db.is_file()
+            or source_db.resolve().parent != raw_source_dir.resolve()
+        ):
+            raise BenchError(f"Source SQLite database not found: {source_db}")
+        target_db_dir = self.destination.path / "db"
+        target_db_dir.mkdir(mode=0o700, exist_ok=True)
+        target_db = target_db_dir / f"{target_db_name}.db"
+        source_uri = f"{source_db.as_uri()}?mode=ro"
+        with (
+            closing(sqlite3.connect(source_uri, uri=True)) as src,
+            closing(sqlite3.connect(target_db)) as dst,
+        ):
+            dst.execute("PRAGMA synchronous=OFF")
+            dst.execute("PRAGMA journal_mode=OFF")
+            src.backup(dst)
+        self.fsync_path(target_db)
+        self.fsync_path(target_db_dir)
+
+    @staticmethod
+    def fsync_path(path: Path) -> None:
+        """Flush a file or directory descriptor to storage for crash safety."""
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) if path.is_dir() else os.O_RDONLY
+        fd = os.open(path, flags)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     @property
     def generated_database_name(self) -> str:
