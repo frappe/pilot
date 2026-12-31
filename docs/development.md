@@ -55,6 +55,19 @@ git worktree add ../gameplan-search search
 cd ../gameplan-search && pilot dev setup && pilot dev start
 ```
 
+## Shared Git history
+
+On a dev install every bench clones its apps with their full history, so ten benches hold frappe's history ten times, over 1 GB each. Keep one bare store per app in the benches directory's `.pilot/git-reference`, and later clones of that app borrow its objects with `git clone --reference-if-able`. A new frappe clone then holds under 1 MB of its own. Bench clones that exist already are not changed. Release installs never borrow: their clones are shallow, and a production bench must not depend on files outside it.
+
+```sh
+mkdir -p <benches directory>/.pilot/git-reference && cd <benches directory>/.pilot/git-reference
+git clone --bare https://github.com/frappe/frappe frappe.git
+git -C frappe.git config gc.auto 0
+git -C frappe.git config gc.pruneExpire never
+```
+
+Name each store after the app, as in `apps/`. Fetch into it to add history: `git -C frappe.git fetch origin '+refs/heads/*:refs/heads/*'`. A borrowing clone breaks when the store loses an object it uses or moves, so never delete, prune or move a store, and move the benches directory only after `git repack -a -d` and removing `.git/objects/info/alternates` in each borrowing clone. `pilot clone-bench` still copies every object, so its copies do not depend on the store. A sandboxed bench's workload units can read the stores its own clones borrow from, and no other.
+
 ## Other commands
 
 See [Dev Commands](commands.md#dev-commands) for `pilot dev info`, `pilot dev drop`, and how other bench commands find this bench.
